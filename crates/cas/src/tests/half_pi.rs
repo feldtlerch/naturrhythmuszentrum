@@ -14,7 +14,7 @@ use crate::{FaultKind, InvalidCode, Location};
 #[test]
 fn half_pi_policy_version() -> TestResult {
     let policy = crate::cost::CostPolicy::default();
-    assert_eq!(policy.version, 28);
+    assert_eq!(policy.version, 29);
     assert_eq!(policy.rules().len(), 116);
     assert_eq!(
         crate::rule::PRIMITIVES

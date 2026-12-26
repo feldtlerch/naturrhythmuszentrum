@@ -77,8 +77,8 @@ impl CheckedPhasePreparationAuthority {
     /// cumulative on the same ledger, including any failed child prefix.
     ///
     /// # Errors
-    /// Refuses a foreign source, incomplete cover, changed principal statement
-    /// or insufficient cumulative Work and output storage.
+    /// Refuses a foreign source, unjoined oscillation candidate, incomplete
+    /// cover, changed principal statement or insufficient cumulative resources.
     pub fn new(
         store: PhaseAuthorityStore,
         meaning: &CheckedPhaseMeaning,
@@ -198,6 +198,7 @@ impl CheckedPhasePreparationAuthority {
             AT,
         )?;
         let retained = self.input.meaning();
+        // Recheck the retained role even if a future construction path changes.
         if !matches!(
             expected.consumer(),
             PhaseConsumer::Oscillation | PhaseConsumer::Impedance

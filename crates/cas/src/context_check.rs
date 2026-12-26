@@ -205,7 +205,7 @@ fn intersection(
 }
 
 /// Preserve every used assumption when transporting to an independent extended root.
-fn embed_hypotheses(
+pub(crate) fn embed_hypotheses(
     cas: &Cas,
     source: &CheckedApplication,
     target: &Handle,

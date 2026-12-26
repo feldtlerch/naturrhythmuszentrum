@@ -130,7 +130,7 @@ const EXPECTED: [(&str, u64); 116] = [
 #[test]
 fn active_policy_complete_manifest() -> TestResult {
     let policy = CostPolicy::default();
-    assert_eq!(policy.version(), 28);
+    assert_eq!(policy.version(), 29);
     assert_eq!(PRIMITIVES.len(), EXPECTED.len());
     let actual: Vec<_> = PRIMITIVES
         .iter()
@@ -141,6 +141,7 @@ fn active_policy_complete_manifest() -> TestResult {
                 if matches!(
                     *primitive,
                     nrz_cas::proof::Primitive::RegionDecide
+                        | nrz_cas::proof::Primitive::TrigPhaseArgument
                         | nrz_cas::proof::Primitive::Solve(
                             nrz_cas::solving::SolveSchema::TotalPredicateSplit
                         )

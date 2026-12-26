@@ -695,7 +695,7 @@ pub static PRIMITIVE_SCHEMAS: [PrimitiveSchema; 116] = [
         Primitive::TrigPhaseArgument,
         "thm:cas:primitive-trig-phase-argument",
         "A checked nonzero original Real pair or Complex target has one owned principal inverse in (-Pi,Pi], with cosine and sine equal to its components divided by the positive normalization.",
-        "original component Defined theorems, positive normalization and its exact square equation, complete ordered chart signs, Cover, Subset and pairwise Disjoint theorems. The negative real axis owns positive Pi.",
+        "original component Defined theorems, positive normalization and its exact square equation, complete ordered chart signs (direct or transported by checked `DefinedAndEqual` equality), Cover, Subset and pairwise Disjoint theorems. The negative real axis owns positive Pi.",
     ),
     named(
         Primitive::TrigJoint,

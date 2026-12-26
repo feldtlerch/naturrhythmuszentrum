@@ -505,7 +505,7 @@ impl Primitive {
         RuleSpec {
             primitive: self,
             key,
-            version: if matches!(self, Self::RegionDecide) {
+            version: if matches!(self, Self::RegionDecide | Self::TrigPhaseArgument) {
                 2
             } else {
                 1

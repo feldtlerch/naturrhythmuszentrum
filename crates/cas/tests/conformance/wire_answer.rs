@@ -265,6 +265,7 @@ fn complete_answer_registry_inventory() {
         == if matches!(
             *rule,
             Primitive::RegionDecide
+                | Primitive::TrigPhaseArgument
                 | Primitive::Solve(nrz_cas::solving::SolveSchema::TotalPredicateSplit)
         ) {
             2

@@ -8,7 +8,7 @@
 use std::cmp::Ordering;
 
 use crate::budget::{Budget, BudgetKind};
-use crate::error::{Fault, InvalidCode, Location};
+use crate::error::{Fault, FaultKind, InvalidCode, Location};
 use crate::graph::{Cas, Handle, LogicalId};
 use crate::model::{AtomicSort, Field, Operator, Sort};
 use crate::number::Rational;
@@ -363,15 +363,42 @@ fn chart_hypotheses_in_cover(
     context: &Handle,
     budget: &mut Budget,
 ) -> Result<(), Fault> {
-    for sign in [&chart.a_sign, &chart.b_sign].into_iter().flatten() {
+    for sign in [
+        &chart.a_sign,
+        &chart.b_sign,
+        &chart.a_equality,
+        &chart.b_equality,
+    ]
+    .into_iter()
+    .flatten()
+    {
         for hypothesis in sign.hypotheses() {
-            if !crate::context_check::ancestor(
+            if crate::context_check::ancestor(
                 cas,
                 cas.checked(&hypothesis.context, budget)?,
                 cas.checked(context, budget)?,
                 budget,
             )? {
-                return Err(Fault::invalid(InvalidCode::PhaseChartMismatch, COVER_AT));
+                continue;
+            }
+            let mismatch = || Fault::invalid(InvalidCode::PhaseChartMismatch, COVER_AT);
+            if hypothesis.context != chart.context {
+                return Err(mismatch());
+            }
+            let orig = cas
+                .state
+                .context(cas.checked(&hypothesis.context, budget)?, budget)?;
+            let dest = cas.state.context(cas.checked(context, budget)?, budget)?;
+            if orig.parent.is_some()
+                || dest.parent.is_some()
+                || !crate::header::embeds(&cas.state, orig.header_id, dest.header_id, budget)?
+            {
+                return Err(mismatch());
+            }
+            let slot = usize::try_from(hypothesis.slot).map_err(|_| mismatch())?;
+            let assumption = orig.assumptions.get(slot).ok_or_else(mismatch)?;
+            if !dest.assumptions.contains(assumption) {
+                return Err(mismatch());
             }
         }
     }
@@ -405,6 +432,10 @@ pub struct CheckedPhaseChart {
     a_sign: Option<VerifiedWitness>,
     /// Checked exact second-component sign when this chart requires one.
     b_sign: Option<VerifiedWitness>,
+    /// Equality transporting a pure Real first-component sign, if needed.
+    a_equality: Option<VerifiedWitness>,
+    /// Equality transporting a pure Real second-component sign, if needed.
+    b_equality: Option<VerifiedWitness>,
 }
 
 impl CheckedPhaseChart {
@@ -451,6 +482,46 @@ impl CheckedPhaseChart {
         chart_sign(cas, b_sign, context, &region, b, expected, budget)
     }
 
+    /// Check a row sign transported from a pure Real expression to Complex b.
+    ///
+    /// # Errors
+    /// Refuses a changed chart, component, context, region or equality proof.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the sign and its equality are separate proofs"
+    )]
+    pub fn check_row_premise_with_equality(
+        &self,
+        cas: &Cas,
+        source: &CheckedPhaseSource,
+        context: &Handle,
+        premise: PhaseRowPremise,
+        b_sign: &VerifiedWitness,
+        equality: &VerifiedWitness,
+        budget: &mut Budget,
+    ) -> Result<(), Fault> {
+        budget.work(5, CHART_AT)?;
+        if self.source != *source.source()
+            || self.context != *context
+            || self.chart != PhaseChart::PositiveReal
+        {
+            return Err(Fault::invalid(InvalidCode::PhaseChartMismatch, CHART_AT));
+        }
+        let PhaseSource::ComplexTarget { b, .. } = source.source() else {
+            return Err(Fault::invalid(InvalidCode::PhaseChartMismatch, CHART_AT));
+        };
+        let expected = match premise {
+            PhaseRowPremise::PositiveRealAxis => RealSignConclusion::Zero,
+            PhaseRowPremise::PositiveBDenominator => RealSignConclusion::Positive,
+            PhaseRowPremise::NegativeBDenominator => RealSignConclusion::Negative,
+        };
+        let region = cas
+            .admissible_region(context, budget)
+            .map_err(chart_fault)?;
+        transported_chart_sign(cas, b_sign, equality, context, &region, b, expected, budget)
+            .map_err(chart_fault)
+    }
+
     /// Recheck the retained proofs against one expected original chart.
     /// # Errors
     /// Refuses a changed source, context, chart, proof store or sign pattern.
@@ -466,13 +537,15 @@ impl CheckedPhaseChart {
         if self.source != *expected.source() || self.context != *context || self.chart != chart {
             return Err(Fault::invalid(InvalidCode::PhaseChartMismatch, CHART_AT));
         }
-        check_phase_chart_signs(
+        check_phase_chart_signs_inner(
             cas,
             expected,
             context,
             chart,
             self.a_sign.as_ref(),
+            self.a_equality.as_ref(),
             self.b_sign.as_ref(),
+            self.b_equality.as_ref(),
             budget,
         )?;
         Ok(())
@@ -1079,6 +1152,61 @@ fn chart_sign(
     Ok(())
 }
 
+/// Preserve resource failures while normalizing foreign evidence refusals.
+fn chart_fault(fault: Fault) -> Fault {
+    if matches!(fault.kind, FaultKind::Invalid(_)) {
+        Fault::invalid(InvalidCode::PhaseChartMismatch, CHART_AT)
+    } else {
+        fault
+    }
+}
+
+/// Authenticate a pure Real sign and a checked equality to one projection.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the transported proof has exact source roles"
+)]
+fn transported_chart_sign(
+    cas: &Cas,
+    sign: &VerifiedWitness,
+    equality: &VerifiedWitness,
+    context: &Handle,
+    region: &Handle,
+    subject: &Handle,
+    expected: RealSignConclusion,
+    budget: &mut Budget,
+) -> Result<(), Fault> {
+    cas.checked(sign.proof(), budget)?;
+    cas.checked(equality.proof(), budget)?;
+    let Statement::Solve(value) = &sign.judgment().statement else {
+        return Err(Fault::invalid(InvalidCode::PhaseChartMismatch, CHART_AT));
+    };
+    let SolveStatement::RealSign(value) = value.as_ref() else {
+        return Err(Fault::invalid(InvalidCode::PhaseChartMismatch, CHART_AT));
+    };
+    let Statement::Equality {
+        left,
+        right,
+        domain,
+        domain_contract,
+    } = &equality.judgment().statement
+    else {
+        return Err(Fault::invalid(InvalidCode::PhaseChartMismatch, CHART_AT));
+    };
+    if sign.judgment().context != *context
+        || equality.judgment().context != *context
+        || value.region != *region
+        || value.conclusion != expected
+        || *domain != *region
+        || *domain_contract != DomainContract::DefinedAndEqual
+        || !((left == subject && right == &value.subject)
+            || (right == subject && left == &value.subject))
+    {
+        return Err(Fault::invalid(InvalidCode::PhaseChartMismatch, CHART_AT));
+    }
+    Ok(())
+}
+
 /// Bind one chart's strict or exact-axis sign proofs to the original source.
 ///
 /// This checks checked theorem identity in one store and the six chart sign
@@ -1095,6 +1223,61 @@ pub fn check_phase_chart_signs(
     chart: PhaseChart,
     a_sign: Option<&VerifiedWitness>,
     b_sign: Option<&VerifiedWitness>,
+    budget: &mut Budget,
+) -> Result<CheckedPhaseChart, Fault> {
+    check_phase_chart_signs_inner(
+        cas, source, context, chart, a_sign, None, b_sign, None, budget,
+    )
+}
+
+/// Bind Complex projections to checked pure Real signs through exact equality.
+///
+/// Each supplied equality connects the corresponding source projection to the
+/// sign theorem's subject on this chart's context and region. Either equality
+/// orientation is accepted. Direct Real pairs use `check_phase_chart_signs`.
+///
+/// # Errors
+/// Refuses a foreign store, changed context, region, contract or endpoint.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "two ordered sign and equality pairs"
+)]
+pub fn check_phase_chart_signs_with_equalities(
+    cas: &Cas,
+    source: &CheckedPhaseSource,
+    context: &Handle,
+    chart: PhaseChart,
+    a_sign: Option<&VerifiedWitness>,
+    a_equality: Option<&VerifiedWitness>,
+    b_sign: Option<&VerifiedWitness>,
+    b_equality: Option<&VerifiedWitness>,
+    budget: &mut Budget,
+) -> Result<CheckedPhaseChart, Fault> {
+    let supplied = u64::from(a_equality.is_some()) + u64::from(b_equality.is_some());
+    budget.work(1 + 2 * supplied, CHART_AT)?;
+    if !matches!(source.source(), PhaseSource::ComplexTarget { .. }) {
+        return Err(Fault::invalid(InvalidCode::PhaseChartMismatch, CHART_AT));
+    }
+    check_phase_chart_signs_inner(
+        cas, source, context, chart, a_sign, a_equality, b_sign, b_equality, budget,
+    )
+    .map_err(chart_fault)
+}
+
+/// Share exact chart checks between direct and transported sign routes.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "two ordered sign and equality pairs"
+)]
+fn check_phase_chart_signs_inner(
+    cas: &Cas,
+    source: &CheckedPhaseSource,
+    context: &Handle,
+    chart: PhaseChart,
+    a_sign: Option<&VerifiedWitness>,
+    a_equality: Option<&VerifiedWitness>,
+    b_sign: Option<&VerifiedWitness>,
+    b_equality: Option<&VerifiedWitness>,
     budget: &mut Budget,
 ) -> Result<CheckedPhaseChart, Fault> {
     budget.work(1, CHART_AT)?;
@@ -1130,16 +1313,24 @@ pub fn check_phase_chart_signs(
             Some(RealSignConclusion::Negative),
         ),
     };
-    for (required, supplied, subject) in [(required_a, a_sign, a), (required_b, b_sign, b)] {
-        match (required, supplied) {
-            (Some(expected), Some(witness)) => {
+    for (required, supplied, equality, subject) in [
+        (required_a, a_sign, a_equality, a),
+        (required_b, b_sign, b_equality, b),
+    ] {
+        match (required, supplied, equality) {
+            (Some(expected), Some(witness), Some(equal)) => {
+                transported_chart_sign(
+                    cas, witness, equal, context, &region, subject, expected, budget,
+                )?;
+            }
+            (Some(expected), Some(witness), None) => {
                 chart_sign(cas, witness, context, &region, subject, expected, budget)?;
             }
-            (None, None) => {}
+            (None, None, None) => {}
             _ => return Err(Fault::invalid(InvalidCode::PhaseChartMismatch, CHART_AT)),
         }
     }
-    let copied = [a_sign, b_sign]
+    let copied = [a_sign, b_sign, a_equality, b_equality]
         .into_iter()
         .flatten()
         .try_fold(0_u64, |total, witness| {
@@ -1164,6 +1355,8 @@ pub fn check_phase_chart_signs(
         chart,
         a_sign: a_sign.cloned(),
         b_sign: b_sign.cloned(),
+        a_equality: a_equality.cloned(),
+        b_equality: b_equality.cloned(),
     })
 }
 
@@ -1418,6 +1611,309 @@ mod tests {
         let fault = check_phase_atan(wrong_tail, &mut Budget::new(Limits::default())?)
             .expect_err("short Taylor tail");
         assert_eq!(fault.kind, FaultKind::Invalid(InvalidCode::PhaseAtanTail));
+        Ok(())
+    }
+
+    /// A Complex projection accepts a guarded Real sign through proved equality.
+    /// ´test:unit:phase-complex-sign-transport´
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one checked fixture exercises transport and mutations"
+    )]
+    #[test]
+    fn phase_complex_sign_transport() -> Result<(), Box<dyn std::error::Error>> {
+        use crate::Reference;
+        use crate::domain::{AmbientDomain, ContextDraft, RegionDraft, RegionExpr};
+        use crate::model::PredicateKind;
+        use crate::proof_model::{ApplicationDraft, Certificate};
+        use crate::readings::AffineMap;
+        use crate::rule::Primitive;
+        use crate::syntax::Draft;
+
+        let mut fixture = Fixture::new()?;
+        let map = AffineMap::new(
+            1,
+            2,
+            vec![Rational::one(), Rational::one()],
+            vec![Rational::zero(), Rational::zero()],
+            &mut Budget::new(Limits::default())?,
+        )?;
+        let target = fixture.cas.define_reading(
+            &fixture.z,
+            &fixture.x,
+            &map,
+            &mut Budget::new(Limits::default())?,
+        )?;
+        let a = fixture.term(Operator::RealPart, std::slice::from_ref(&target))?;
+        let b = fixture.term(Operator::ImagPart, std::slice::from_ref(&target))?;
+        let mut budget = Budget::new(Limits::default())?;
+        let base = fixture
+            .cas
+            .admit(
+                &[Draft::Region(RegionDraft {
+                    header: Reference::Existing(fixture.header.clone()),
+                    scope: Vec::new(),
+                    ambient: AmbientDomain::Assignments,
+                    expression: RegionExpr::Ambient,
+                })],
+                &mut budget,
+            )?
+            .pop()
+            .ok_or("ambient")?;
+        let positive = fixture
+            .cas
+            .admit(
+                &[Draft::Condition {
+                    header: Reference::Existing(fixture.header.clone()),
+                    scope: Vec::new(),
+                    kind: PredicateKind::Positive,
+                    arguments: vec![Reference::Existing(fixture.x.clone())],
+                }],
+                &mut budget,
+            )?
+            .pop()
+            .ok_or("positive")?;
+        let region = fixture
+            .cas
+            .admit(
+                &[Draft::Region(RegionDraft {
+                    header: Reference::Existing(fixture.header.clone()),
+                    scope: Vec::new(),
+                    ambient: AmbientDomain::Assignments,
+                    expression: RegionExpr::GuardTrue {
+                        base: Reference::Existing(base.clone()),
+                        predicate: Reference::Existing(positive),
+                    },
+                })],
+                &mut budget,
+            )?
+            .pop()
+            .ok_or("guard")?;
+        let context = fixture
+            .cas
+            .admit(
+                &[Draft::Context(ContextDraft::Root {
+                    header: Reference::Existing(fixture.header.clone()),
+                    admissible: Reference::Existing(region),
+                    assumptions: Vec::new(),
+                })],
+                &mut budget,
+            )?
+            .pop()
+            .ok_or("context")?;
+        let equality = fixture
+            .cas
+            .prove_reading_equality(&context, &fixture.x, &a, &mut budget)?;
+        let sign = fixture
+            .cas
+            .prove_strict_sign(&context, &fixture.x, &mut budget)?;
+        let source = check_phase_source(
+            &fixture.cas,
+            PhaseSource::ComplexTarget {
+                target,
+                a: a.clone(),
+                b,
+            },
+            &mut budget,
+        )?;
+        let chart = check_phase_chart_signs_with_equalities(
+            &fixture.cas,
+            &source,
+            &context,
+            PhaseChart::PositiveReal,
+            Some(&sign),
+            Some(&equality),
+            None,
+            None,
+            &mut budget,
+        )?;
+        chart.check_expected(
+            &fixture.cas,
+            &source,
+            &context,
+            PhaseChart::PositiveReal,
+            &mut budget,
+        )?;
+        let PhaseSource::ComplexTarget { b, .. } = source.source() else {
+            return Err("Complex source".into());
+        };
+        let b_equality =
+            fixture
+                .cas
+                .prove_reading_equality(&context, &fixture.x, b, &mut budget)?;
+        chart.check_row_premise_with_equality(
+            &fixture.cas,
+            &source,
+            &context,
+            PhaseRowPremise::PositiveBDenominator,
+            &sign,
+            &b_equality,
+            &mut budget,
+        )?;
+        let wrong_endpoint = fixture
+            .cas
+            .prove_reading_equality(&context, &a, &a, &mut budget)?;
+        let fault = check_phase_chart_signs_with_equalities(
+            &fixture.cas,
+            &source,
+            &context,
+            PhaseChart::PositiveReal,
+            Some(&sign),
+            Some(&wrong_endpoint),
+            None,
+            None,
+            &mut budget,
+        )
+        .expect_err("unrelated equality endpoint");
+        assert_eq!(
+            fault.kind,
+            FaultKind::Invalid(InvalidCode::PhaseChartMismatch)
+        );
+        let base_context = fixture
+            .cas
+            .admit(
+                &[Draft::Context(ContextDraft::Root {
+                    header: Reference::Existing(fixture.header.clone()),
+                    admissible: Reference::Existing(base),
+                    assumptions: Vec::new(),
+                })],
+                &mut budget,
+            )?
+            .pop()
+            .ok_or("base context")?;
+        let wrong_region =
+            fixture
+                .cas
+                .prove_reading_equality(&base_context, &fixture.x, &a, &mut budget)?;
+        let fault = check_phase_chart_signs_with_equalities(
+            &fixture.cas,
+            &source,
+            &context,
+            PhaseChart::PositiveReal,
+            Some(&sign),
+            Some(&wrong_region),
+            None,
+            None,
+            &mut budget,
+        )
+        .expect_err("changed proof context and region");
+        assert_eq!(
+            fault.kind,
+            FaultKind::Invalid(InvalidCode::PhaseChartMismatch)
+        );
+        let mut foreign = Fixture::new()?;
+        let foreign_region = foreign
+            .cas
+            .admit(
+                &[Draft::Region(RegionDraft {
+                    header: Reference::Existing(foreign.header.clone()),
+                    scope: Vec::new(),
+                    ambient: AmbientDomain::Assignments,
+                    expression: RegionExpr::Ambient,
+                })],
+                &mut budget,
+            )?
+            .pop()
+            .ok_or("foreign region")?;
+        let foreign_context = foreign
+            .cas
+            .admit(
+                &[Draft::Context(ContextDraft::Root {
+                    header: Reference::Existing(foreign.header.clone()),
+                    admissible: Reference::Existing(foreign_region.clone()),
+                    assumptions: Vec::new(),
+                })],
+                &mut budget,
+            )?
+            .pop()
+            .ok_or("foreign context")?;
+        let foreign_proof = foreign.cas.check_proof(
+            &foreign_context,
+            &[ApplicationDraft {
+                rule: Primitive::Reflexivity,
+                context: foreign_context.clone(),
+                conclusion: Statement::Equality {
+                    left: foreign.x.clone(),
+                    right: foreign.x.clone(),
+                    domain: foreign_region,
+                    domain_contract: DomainContract::DefinedAndEqual,
+                },
+                premises: Vec::new(),
+                substitutions: Vec::new(),
+                certificate: Certificate::None,
+            }],
+            &mut budget,
+        )?;
+        let fault = check_phase_chart_signs_with_equalities(
+            &fixture.cas,
+            &source,
+            &context,
+            PhaseChart::PositiveReal,
+            Some(&sign),
+            Some(&foreign_proof),
+            None,
+            None,
+            &mut budget,
+        )
+        .expect_err("foreign proof store");
+        assert_eq!(
+            fault.kind,
+            FaultKind::Invalid(InvalidCode::PhaseChartMismatch)
+        );
+        let mut measured = Budget::new(Limits::default())?;
+        measured.work(7, CHART_AT)?;
+        check_phase_chart_signs_with_equalities(
+            &fixture.cas,
+            &source,
+            &context,
+            PhaseChart::PositiveReal,
+            Some(&sign),
+            Some(&equality),
+            None,
+            None,
+            &mut measured,
+        )?;
+        let exact_work = measured.usage().work;
+        let mut exact = Budget::new(Limits {
+            work: exact_work,
+            ..Limits::default()
+        })?;
+        exact.work(7, CHART_AT)?;
+        check_phase_chart_signs_with_equalities(
+            &fixture.cas,
+            &source,
+            &context,
+            PhaseChart::PositiveReal,
+            Some(&sign),
+            Some(&equality),
+            None,
+            None,
+            &mut exact,
+        )?;
+        let mut short = Budget::new(Limits {
+            work: exact_work - 1,
+            ..Limits::default()
+        })?;
+        short.work(7, CHART_AT)?;
+        let fault = check_phase_chart_signs_with_equalities(
+            &fixture.cas,
+            &source,
+            &context,
+            PhaseChart::PositiveReal,
+            Some(&sign),
+            Some(&equality),
+            None,
+            None,
+            &mut short,
+        )
+        .expect_err("one below Work");
+        assert!(matches!(
+            fault.kind,
+            FaultKind::Exhausted {
+                budget: BudgetKind::Work,
+                ..
+            }
+        ));
         Ok(())
     }
 }

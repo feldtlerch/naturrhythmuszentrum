@@ -94,16 +94,19 @@ fn policy_record() -> String {
         .collect();
     assert_eq!(manifest.len(), 116);
     assert!(manifest.iter().all(|(key, version)| *version
-        == if matches!(*key, "region.decide" | "solve.split") {
+        == if matches!(
+            *key,
+            "region.decide" | "solve.split" | "trig.phase-argument"
+        ) {
             2
         } else {
             1
         }));
     assert_eq!(crate::solving::active_schema_bitmap() & 0x1_5fff, 0x1_5fff);
     let policy = crate::cost::CostPolicy::default();
-    assert_eq!((&*policy.key, policy.version), ("logical", 28));
+    assert_eq!((&*policy.key, policy.version), ("logical", 29));
     format!(
-        "policy=logical-v28\nschema_manifest={manifest:?}\nactive_bitmap={}\n",
+        "policy=logical-v29\nschema_manifest={manifest:?}\nactive_bitmap={}\n",
         crate::solving::active_schema_bitmap()
     )
 }

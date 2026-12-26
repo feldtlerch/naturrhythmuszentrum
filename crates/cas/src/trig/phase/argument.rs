@@ -128,6 +128,63 @@ fn sign(
     Ok(())
 }
 
+/// Accept an exact projection sign or a pure Real sign transported by equality.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the ordered chart premise has exact roles"
+)]
+fn chart_sign_premise(
+    premises: &[CheckedApplication],
+    index: &mut usize,
+    context: &Handle,
+    region: &Handle,
+    subject: &Handle,
+    conclusion: RealSignConclusion,
+    complex_source: bool,
+    budget: &mut Budget,
+) -> Result<(), Fault> {
+    let premise = next(premises, index)?;
+    budget.work(1, AT)?;
+    let Statement::Solve(value) = &premise.judgment.statement else {
+        return Err(invalid());
+    };
+    let SolveStatement::RealSign(value) = value.as_ref() else {
+        return Err(invalid());
+    };
+    if premise.judgment.context != *context
+        || value.region != *region
+        || value.conclusion != conclusion
+    {
+        return Err(invalid());
+    }
+    if value.subject == *subject {
+        return Ok(());
+    }
+    if !complex_source {
+        return Err(invalid());
+    }
+    let equality = next(premises, index)?;
+    budget.work(1, AT)?;
+    let Statement::Equality {
+        left,
+        right,
+        domain,
+        domain_contract,
+    } = &equality.judgment.statement
+    else {
+        return Err(invalid());
+    };
+    if equality.judgment.context != *context
+        || *domain != *region
+        || *domain_contract != DomainContract::DefinedAndEqual
+        || !((left == subject && right == &value.subject)
+            || (right == subject && left == &value.subject))
+    {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
 /// Match the exact rho-square equation on the original pair and domain.
 fn normalization(
     cas: &Cas,
@@ -304,12 +361,14 @@ pub(crate) fn check(
         let (a_sign, b_sign) = signs(member.chart);
         for (required, subject) in [(a_sign, a), (b_sign, b)] {
             if let Some(required) = required {
-                sign(
-                    next(premises, &mut index)?,
+                chart_sign_premise(
+                    premises,
+                    &mut index,
                     &member.context,
                     &member.region,
                     subject,
                     required,
+                    target.is_some(),
                     budget,
                 )?;
             }
@@ -360,7 +419,21 @@ pub(crate) fn check(
     }
     let mut conditions = ScopedConditions::default();
     for premise in premises {
-        crate::statement::merge(cas, &mut conditions, &premise.conditions, budget)?;
+        if premise.judgment.context == argument.context
+            || (premise.conditions.hypotheses.is_empty()
+                && premise.conditions.requirements.is_empty()
+                && premise.conditions.residuals.is_empty())
+        {
+            crate::statement::merge(cas, &mut conditions, &premise.conditions, budget)?;
+            continue;
+        }
+        let mut mapped = premise.conditions.clone();
+        mapped.hypotheses =
+            crate::context_check::embed_hypotheses(cas, premise, &argument.context, budget)?;
+        for guarded in mapped.requirements.iter_mut().chain(&mut mapped.residuals) {
+            guarded.home.clone_from(&argument.context);
+        }
+        crate::statement::merge(cas, &mut conditions, &mapped, budget)?;
     }
     Ok(conditions)
 }
@@ -478,6 +551,8 @@ impl Cas {
     /// Premises are source Defined theorems (target first for Complex), rho
     /// positive and square equality, each chart's required signs in a then b
     /// order, Cover, chart-key Subsets, and ordered chart-pair Disjoints.
+    /// A Complex projection sign may be followed by its checked `DefinedAndEqual`
+    /// equality to the pure Real sign subject on the same chart region.
     /// # Errors
     /// Refuses any changed original identity, missing proof or resource limit.
     pub fn trig_phase_argument(
