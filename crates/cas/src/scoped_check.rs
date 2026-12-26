@@ -179,6 +179,7 @@ fn rule_conditions(
     draft: &ApplicationDraft,
     premises: &[CheckedApplication],
     budget: &mut Budget,
+    defined_total_owner: crate::defined_total::Owner,
 ) -> Result<(ScopedConditions, Option<crate::scalar_model::CheckedStep>), Fault> {
     let mut scalar_view = None;
     let conditions = match draft.rule {
@@ -216,7 +217,9 @@ fn rule_conditions(
         Primitive::SinOdd | Primitive::CosEven | Primitive::AtanOdd => {
             crate::trig::parity::check(cas, draft, premises, budget)?
         }
-        Primitive::DefinedTotal => crate::defined_total::check(cas, draft, premises, budget)?,
+        Primitive::DefinedTotal => {
+            crate::defined_total::check(cas, draft, premises, budget, defined_total_owner)?
+        }
         Primitive::TrigDefined => crate::trig::defined::check(cas, draft, premises, budget)?,
         Primitive::TrigJoint => crate::trig::joint::check(cas, draft, premises, budget)?,
         Primitive::TrigSupport => crate::trig::support::check(cas, draft, premises, budget)?,
@@ -330,6 +333,39 @@ pub(crate) fn check_application(
     premises: &[CheckedApplication],
     budget: &mut Budget,
 ) -> Result<CheckedApplication, Fault> {
+    check_application_owned(
+        cas,
+        draft,
+        premises,
+        budget,
+        crate::defined_total::Owner::Independent,
+    )
+}
+
+/// Check a producer-built defined-total application using its lent local tariff.
+pub(crate) fn check_application_with_lent_defined_total(
+    cas: &mut Cas,
+    draft: &ApplicationDraft,
+    premises: &[CheckedApplication],
+    budget: &mut Budget,
+) -> Result<CheckedApplication, Fault> {
+    check_application_owned(
+        cas,
+        draft,
+        premises,
+        budget,
+        crate::defined_total::Owner::Lent,
+    )
+}
+
+/// Keep ordinary checking and the producer's lent owner on one dispatch path.
+fn check_application_owned(
+    cas: &mut Cas,
+    draft: &ApplicationDraft,
+    premises: &[CheckedApplication],
+    budget: &mut Budget,
+    defined_total_owner: crate::defined_total::Owner,
+) -> Result<CheckedApplication, Fault> {
     let _attribution = crate::work_observation::Scope::rule(|| draft.rule.specification().key);
     let owns_phase = matches!(draft.rule, Primitive::Solve(_))
         || matches!(draft.rule, Primitive::RegionDecide)
@@ -339,7 +375,8 @@ pub(crate) fn check_application(
         crate::work_observation::observe!(budget, crate::error::Location::new(""), {
             crate::proof_view::measure(cas, draft, budget)?;
             crate::solving::coefficients::scope::check(cas, draft, premises, budget)?;
-            let (mut conditions, scalar_view) = rule_conditions(cas, draft, premises, budget)?;
+            let (mut conditions, scalar_view) =
+                rule_conditions(cas, draft, premises, budget, defined_total_owner)?;
             conditions.requirements =
                 crate::statement::union(cas, &conditions.requirements, budget)?;
             conditions.residuals = crate::statement::union(cas, &conditions.residuals, budget)?;

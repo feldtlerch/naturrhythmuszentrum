@@ -513,7 +513,9 @@ impl Subscriber for WorkSubscriber {
         metadata.target() == "nrz::work"
             && match metadata.name() {
                 "nrz.work.phase" => self.phases,
-                "nrz.work.ledger" | "nrz.work.transfer" | "nrz.observer.loss" => true,
+                "nrz.work.ledger" | "nrz.work.transfer" | "nrz.observer.loss" | "nrz.layout" => {
+                    true
+                }
                 _ => false,
             }
     }

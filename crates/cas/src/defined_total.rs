@@ -42,7 +42,6 @@ fn frame(
     let region = cas.state.region(context.admissible, budget)?;
     crate::validation::scope_limit(&value.scope, budget)?;
     crate::rule_check::prepay_shape(value, budget)?;
-    budget.work(5, AT)?;
     if value.header != context.header_id || region.header != context.header_id {
         return Err(invalid(InvalidCode::Context));
     }
@@ -64,7 +63,6 @@ fn frame(
 
 /// Recheck declaration identities and retained binder slots, without interpreting display names.
 fn leaf(cas: &Cas, value: &Expression, budget: &mut Budget) -> Result<(), Fault> {
-    budget.work(1, AT)?;
     let valid = match &value.operator {
         Operator::Rational(number) => {
             value.sort != Sort::Value(AtomicSort::Integer) || number.is_integer()
@@ -107,7 +105,6 @@ fn leaf(cas: &Cas, value: &Expression, budget: &mut Budget) -> Result<(), Fault>
 
 /// Only the original literal denominator supplies a nonzero unit in this fragment.
 fn constructor(cas: &Cas, value: &Expression, budget: &mut Budget) -> Result<(), Fault> {
-    budget.work(1, AT)?;
     match (&value.operator, value.operands.as_slice()) {
         (
             Operator::Rational(_)
@@ -147,8 +144,26 @@ fn constructor(cas: &Cas, value: &Expression, budget: &mut Budget) -> Result<(),
     }
 }
 
-/// Every occurrence is visited; a repeated child never gains a memoized totality flag.
+/// Publish one bounded aggregate for the walk, including a refused prefix.
 fn walk(cas: &Cas, function: LogicalId, budget: &mut Budget) -> Result<(), Fault> {
+    let mut visits = 0_u64;
+    let result = visit(cas, function, &mut visits, budget);
+    tracing::event!(name: "nrz.layout", target: "nrz::work", tracing::Level::TRACE,
+        family = "cas.defined-total", operation = "defined total traversal",
+        tariff_revision = 1_u64, phase = "walk", action = "expression-visit",
+        count = visits, unit = "occurrences",
+        outcome = if result.is_ok() { "completed" } else { "refused" },
+        complete = true, loss = false);
+    result
+}
+
+/// Every occurrence is visited; a repeated child never gains a memoized totality flag.
+fn visit(
+    cas: &Cas,
+    function: LogicalId,
+    visits: &mut u64,
+    budget: &mut Budget,
+) -> Result<(), Fault> {
     let root = cas.state.expression(function, budget)?;
     budget.check(BudgetKind::Depth, root.depth, AT)?;
     let capacity =
@@ -162,14 +177,13 @@ fn walk(cas: &Cas, function: LogicalId, budget: &mut Budget) -> Result<(), Fault
         stack
             .try_reserve_exact(capacity)
             .map_err(|_| Fault::allocation(AT))?;
-        budget.work(size(std::mem::size_of::<(LogicalId, usize)>(), AT)?, AT)?;
         stack.push((function, 0_usize));
         while let Some((id, next)) = stack.last_mut() {
             let value = cas.state.expression(*id, budget)?;
             if *next == 0 {
-                budget.condition(1, AT)?;
+                budget.condition(0, AT)?;
+                *visits = visits.saturating_add(1);
                 crate::rule_check::prepay_shape(value, budget)?;
-                budget.work(8, AT)?;
                 if value.space.is_some()
                     || value.binding.is_some()
                     || value.attachment.is_some()
@@ -200,7 +214,6 @@ fn walk(cas: &Cas, function: LogicalId, budget: &mut Budget) -> Result<(), Fault
                 }
             }
             if let Some(child) = value.operands.get(*next) {
-                budget.work(3 + size(std::mem::size_of::<(LogicalId, usize)>(), AT)?, AT)?;
                 let child_value = cas.state.expression(*child, budget)?;
                 let same_sort_required = value.operator != Operator::IntegerEmbed;
                 let different_sort = child_value.sort != value.sort;
@@ -227,13 +240,27 @@ fn walk(cas: &Cas, function: LogicalId, budget: &mut Budget) -> Result<(), Fault
     })
 }
 
+/// Whether this checker owns its local tariff or borrows the producer's payment.
+#[derive(Clone, Copy)]
+pub(crate) enum Owner {
+    /// An independent supplied application.
+    Independent,
+    /// The producer already paid the defined-total tariff.
+    Lent,
+}
+
 /// The ordinary supplied checker and portable importer both repeat this structural induction.
 pub(crate) fn check(
     cas: &Cas,
     draft: &ApplicationDraft,
     premises: &[CheckedApplication],
     budget: &mut Budget,
+    owner: Owner,
 ) -> Result<ScopedConditions, Fault> {
+    let local = matches!(owner, Owner::Independent) && !budget.work_prepaid();
+    if local {
+        budget.with_work_phase("cas.defined-total", "entry", |budget| budget.work(1, AT))?;
+    }
     if draft.certificate != Certificate::None
         || !draft.substitutions.is_empty()
         || !draft.premises.is_empty()
@@ -244,10 +271,14 @@ pub(crate) fn check(
     let Statement::PredicateFact { region, predicate } = &draft.conclusion else {
         return Err(invalid(InvalidCode::Rule));
     };
+    if local {
+        budget.with_work_phase("cas.defined-total", "checker remainder", |budget| {
+            budget.work(3, AT)
+        })?;
+    }
     let context = cas
         .state
         .context(cas.checked(&draft.context, budget)?, budget)?;
-    budget.work(5, AT)?;
     if cas.checked(region, budget)? != context.admissible {
         return Err(invalid(InvalidCode::Rule));
     }
@@ -287,14 +318,23 @@ impl Cas {
         context: &Handle,
         budget: &mut Budget,
     ) -> Result<VerifiedWitness, Fault> {
+        if !budget.work_prepaid() {
+            budget.with_work_phase("cas.defined-total", "entry", |budget| budget.work(1, AT))?;
+        }
         self.proof_limits(budget, |cas, budget| {
             cas.transaction(budget, |cas, budget| {
+                if !budget.work_prepaid() {
+                    budget.with_work_phase(
+                        "cas.defined-total",
+                        "producer remainder",
+                        |budget| budget.work(2, AT),
+                    )?;
+                }
                 frame(cas, cas.checked(function, budget)?, context, budget)?;
                 let pending = std::mem::size_of::<ApplicationDraft>()
                     + std::mem::size_of::<crate::graph::Draft>()
                     + std::mem::size_of::<crate::graph::Reference>();
                 budget.with_retained_payload(size(pending, AT)?, AT, |budget| {
-                    budget.work(size(pending, AT)?, AT)?;
                     let region = cas.handle(
                         cas.state
                             .context(cas.checked(context, budget)?, budget)?
@@ -309,7 +349,12 @@ impl Cas {
                         substitutions: Vec::new(),
                         certificate: Certificate::None,
                     };
-                    let checked = crate::scoped_check::check_application(cas, &draft, &[], budget)?;
+                    let checked = crate::scoped_check::check_application_with_lent_defined_total(
+                        cas,
+                        &draft,
+                        &[],
+                        budget,
+                    )?;
                     let proof = cas.publish_scoped(checked, budget)?;
                     cas.seal_scoped(&proof, budget)
                 })

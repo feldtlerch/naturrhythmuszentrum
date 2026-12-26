@@ -88,11 +88,11 @@ pub(crate) const COPY: u64 = APPLICATION + 4 * APPLICATION + 256;
 /// A literal metadata comparison writes and compares twenty bytes and encodes two one-limb integers.
 pub(crate) const SHAPE: u64 = 2 * (12 + 3 + 4 + 1) + 8 * (1 + 1) * (1 + 1);
 
-/// Exact context/frame matching adds five fixed comparisons to the full metadata comparison.
-pub(crate) const FRAME: u64 = SHAPE + 5;
+/// Frame matching uses the prepaid local tariff and retains its metadata child.
+pub(crate) const FRAME: u64 = SHAPE;
 
-/// One node, no edges: metadata, the visit, eight frame checks, constructor and literal checks.
-pub(crate) const VISIT: u64 = SHAPE + 1 + 8 + 1 + 1;
+/// One leaf retains its separately charged metadata child.
+pub(crate) const VISIT: u64 = SHAPE;
 
 /// The caller owns the original public draft and reference while the producer stages its output.
 pub(crate) const PENDING: u64 = (std::mem::size_of::<crate::test_api::proof::ApplicationDraft>()
@@ -122,5 +122,5 @@ pub(crate) const PUBLICATION: u64 = 2 * (2 + APPLICATION) + 1 + 2 * (1 + 9) + 1;
 /// one draft visit, one argument edge, two typing comparisons, and a 28-byte key and probe.
 pub(crate) const PREDICATE: u64 = 29 + (3 * 29 + 256) + 256 + 1 + 1 + 2 + 28 + 29;
 
-/// Exact native matcher, including the public application preflight and final judgment checks.
-pub(crate) const CHECKER: u64 = MEASURE + 5 + FRAME + VISIT + 24 + 3;
+/// Independent native matcher, including its four-unit local tariff and charged children.
+pub(crate) const CHECKER: u64 = MEASURE + 4 + FRAME + VISIT + 3;

@@ -100,10 +100,10 @@ fn defined_total_independent_charge_inventory() -> TestResult {
     let checker = inventory::CHECKER;
     let seal = inventory::seal_work();
     let produce = 256
+        + 3
         + inventory::FRAME
-        + inventory::PENDING
         + inventory::PREDICATE
-        + checker
+        + (checker - 4)
         + inventory::PUBLICATION
         + seal;
     let bytes = inventory::ENVELOPE + inventory::PAYLOADS.iter().sum::<u64>() + 10 * 11;
@@ -268,7 +268,7 @@ fn depth_boundary(case: DepthCase, needed: u64) -> TestResult {
                 // A supplied Check retains its one prepaid step before either depth refusal.
                 match (operation, case) {
                     (Operation::Produce, DepthCase::Scope) => {
-                        assert_eq!(budget.usage().work, 37 + 256);
+                        assert_eq!(budget.usage().work, 37 + 3 + 256);
                     }
                     (Operation::Check, DepthCase::Scope | DepthCase::Syntax) => {
                         assert_eq!(budget.usage().work, 38);

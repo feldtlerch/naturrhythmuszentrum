@@ -114,7 +114,13 @@ fn defined_total_walk_stack_boundary() -> TestResult {
         budget.work(37, Location::new("prior walk Work"))?;
         let result =
             budget.with_retained_payload(19, Location::new("prior walk payload"), |budget| {
-                crate::defined_total::check(&f.cas, &draft, &[], budget)
+                crate::defined_total::check(
+                    &f.cas,
+                    &draft,
+                    &[],
+                    budget,
+                    crate::defined_total::Owner::Independent,
+                )
             });
         assert_eq!(result.is_ok(), accepted);
         assert_eq!(budget.limits(), &limits);
@@ -128,14 +134,183 @@ fn defined_total_walk_stack_boundary() -> TestResult {
                     needed: metadata,
                 }
             );
-            // Five claim checks, frame shape and checks, stack push, two Neg visits
-            // and descents, then the leaf visit and thirteen successful encoded bytes.
-            let prefix = 5 + (2 * 9 + 5) + slot + 2 * (1 + 2 * 9 + 8 + 3 + slot) + 1 + metadata - 1;
+            // The independent four-unit tariff, frame and two visit metadata children,
+            // then thirteen successful encoded bytes precede refusal.
+            let prefix = 4 + 2 * 9 + 2 * (2 * 9) + metadata - 1;
             assert_eq!(budget.usage().work, 37 + prefix);
             assert_eq!(budget.usage().condition_steps, 3);
         }
         assert_eq!(f.cas.counts(), counts);
         assert_eq!(f.cas.canonical_snapshot(&mut default_budget()?)?, before);
+    }
+    Ok(())
+}
+
+/// Independent and producer entries refuse without partially paying their atomic remainders.
+/// ´test:unit:defined-total-local-tariff-prefixes´
+#[test]
+fn defined_total_local_tariff_prefixes() -> TestResult {
+    use crate::Location;
+    use crate::budget::Budget;
+    use crate::limits::{BudgetKind, Limits};
+    use crate::testing::defined_total_minimal as inventory;
+    let (mut f, function) = inventory::fixture(false)?;
+    let draft = f.draft(&function)?;
+    for (limit, expected) in [(17, 17), (18, 18)] {
+        let mut budget = Budget::new(Limits {
+            work: limit,
+            ..Limits::default()
+        })?;
+        budget.work(17, Location::new("prior totality Work"))?;
+        let result = crate::defined_total::check(
+            &f.cas,
+            &draft,
+            &[],
+            &mut budget,
+            crate::defined_total::Owner::Independent,
+        );
+        assert!(matches!(
+            result,
+            Err(fault) if matches!(
+                fault.kind,
+                FaultKind::Exhausted {
+                    budget: BudgetKind::Work,
+                    ..
+                }
+            )
+        ));
+        assert_eq!(budget.usage().work, expected);
+    }
+    let mut malformed = draft.clone();
+    malformed.premises.push(0);
+    let mut budget = Budget::new(Limits {
+        work: 18,
+        ..Limits::default()
+    })?;
+    budget.work(17, Location::new("prior totality Work"))?;
+    assert!(matches!(
+        crate::defined_total::check(
+            &f.cas,
+            &malformed,
+            &[],
+            &mut budget,
+            crate::defined_total::Owner::Independent,
+        ),
+        Err(fault) if fault.kind == FaultKind::Invalid(InvalidCode::Rule)
+    ));
+    assert_eq!(budget.usage().work, 18);
+    let run_checker = |owner: crate::defined_total::Owner, limit| -> TestResult<(bool, u64)> {
+        let mut budget = Budget::new(Limits {
+            work: limit,
+            ..Limits::default()
+        })?;
+        budget.work(17, Location::new("prior totality Work"))?;
+        let accepted = crate::defined_total::check(&f.cas, &draft, &[], &mut budget, owner).is_ok();
+        Ok((accepted, budget.usage().work))
+    };
+    let (_, independent) = run_checker(crate::defined_total::Owner::Independent, u64::MAX)?;
+    let (_, lent) = run_checker(crate::defined_total::Owner::Lent, u64::MAX)?;
+    assert_eq!(independent - lent, 4);
+    assert_eq!(
+        run_checker(crate::defined_total::Owner::Independent, independent)?,
+        (true, independent)
+    );
+    assert_eq!(independent, 17 + 4 + inventory::FRAME + inventory::VISIT);
+    // The last debit compares the literal's twenty encoded metadata bytes.
+    assert_eq!(
+        run_checker(crate::defined_total::Owner::Independent, independent - 1)?,
+        (false, independent - 20)
+    );
+    for (limit, expected) in [(17, 17), (274, 274)] {
+        let mut budget = Budget::new(Limits {
+            work: limit,
+            ..Limits::default()
+        })?;
+        budget.work(17, Location::new("prior totality Work"))?;
+        let result = f.cas.defined_total(&function, &f.context, &mut budget);
+        assert!(matches!(
+            result,
+            Err(fault) if matches!(
+                fault.kind,
+                FaultKind::Exhausted {
+                    budget: BudgetKind::Work,
+                    ..
+                }
+            )
+        ));
+        assert_eq!(budget.usage().work, expected);
+    }
+    Ok(())
+}
+
+/// Observation preserves receipts, ceilings and rollback on acceptance and each refusal.
+/// ´test:unit:defined-total-observation-equivalence´
+#[test]
+fn defined_total_observation_equivalence() -> TestResult {
+    use crate::budget::Budget;
+    use crate::limits::{BudgetKind, Limits};
+    use crate::testing::defined_total_minimal as inventory;
+    use crate::testing::work_trace::{observed, without_observation};
+    let run = |limits: &Limits| -> TestResult<(Result<bool, FaultKind>, u64, u64)> {
+        let (mut f, function) = inventory::fixture(false)?;
+        let before = f.cas.canonical_snapshot(&mut default_budget()?)?;
+        let counts = f.cas.counts();
+        let mut budget = Budget::new(limits.clone())?;
+        let result = f
+            .cas
+            .defined_total(&function, &f.context, &mut budget)
+            .map(|witness| witness.is_unconditional())
+            .map_err(|fault| fault.kind);
+        if result.is_err() {
+            assert_eq!(f.cas.counts(), counts);
+            assert_eq!(f.cas.canonical_snapshot(&mut default_budget()?)?, before);
+        }
+        Ok((result, budget.usage().work, budget.usage().condition_steps))
+    };
+    let (_, exact, _) = run(&Limits::default())?;
+    for (limits, refused) in [
+        (Limits::default(), None),
+        (
+            Limits {
+                work: exact - 1,
+                ..Limits::default()
+            },
+            Some(BudgetKind::Work),
+        ),
+        (
+            Limits {
+                condition_steps: 1,
+                ..Limits::default()
+            },
+            Some(BudgetKind::ConditionSteps),
+        ),
+        (
+            Limits {
+                depth: 0,
+                ..Limits::default()
+            },
+            Some(BudgetKind::Depth),
+        ),
+        (
+            Limits {
+                staged_payload_bytes: inventory::PENDING - 1,
+                ..Limits::default()
+            },
+            Some(BudgetKind::StagedPayloadBytes),
+        ),
+    ] {
+        let (enabled, report) = observed(4096, || run(&limits));
+        let disabled = without_observation(|| run(&limits));
+        let enabled = enabled?;
+        assert_eq!(enabled, disabled?);
+        match refused {
+            None => assert_eq!(enabled.0, Ok(true)),
+            Some(kind) => assert!(matches!(
+                enabled.0,
+                Err(FaultKind::Exhausted { budget, .. }) if budget == kind
+            )),
+        }
+        assert!(report.complete && !report.ledgers.is_empty());
     }
     Ok(())
 }
