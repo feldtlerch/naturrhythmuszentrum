@@ -96,6 +96,8 @@ trait Prior {
     fn depth(&self) -> u64;
     /// Original independent coordinate.
     fn coordinate(&self) -> Option<&str>;
+    /// Whether the cited source proves the published first cell.
+    fn source_matches(&self, coordinate: &str) -> bool;
 }
 
 impl Prior for CheckedSensitivity {
@@ -117,6 +119,10 @@ impl Prior for CheckedSensitivity {
     fn coordinate(&self) -> Option<&str> {
         self.coordinates().first().map(String::as_str)
     }
+
+    fn source_matches(&self, coordinate: &str) -> bool {
+        self.first_proof_matches(coordinate)
+    }
 }
 
 impl Prior for CheckedSymbolicChain {
@@ -134,6 +140,10 @@ impl Prior for CheckedSymbolicChain {
 
     fn coordinate(&self) -> Option<&str> {
         Some(&self.coordinate)
+    }
+
+    fn source_matches(&self, _coordinate: &str) -> bool {
+        true
     }
 }
 
@@ -182,6 +192,9 @@ fn check(
     caller.work(1, AT)?;
     if previous.coordinate() != Some(coordinate) {
         return Err(SensitivityError::Coordinates);
+    }
+    if !previous.source_matches(coordinate) {
+        return Err(SensitivityError::WitnessMismatch);
     }
     let checks = builder.check_all_cumulative(caller)?;
     let checked = builder.check_cumulative(original, caller)?;
@@ -506,6 +519,97 @@ mod tests {
             Statement::DerivativeOn { .. }
         ));
         assert_eq!(chain.guards(), &[]);
+        Ok(())
+    }
+
+    /// A published Jacobian with several cells may supply its first cell.
+    /// ´test:unit:derivative-chain-first-of-several-cells´
+    #[test]
+    fn derivative_chain_first_of_several_cells() -> Result<(), Box<dyn std::error::Error>> {
+        let make = || -> Result<Context, Box<dyn std::error::Error>> {
+            let mut context = Context::with_real_symbols(
+                Registry::new(ExponentPolicy::Rational),
+                Limits::default(),
+                &["x", "y"],
+            )?;
+            for name in ["x", "y"] {
+                context.declare(
+                    name.into(),
+                    Declaration::Input {
+                        descriptor: Descriptor::ratio(),
+                        nonzero: false,
+                        evidence: Evidence::default(),
+                    },
+                )?;
+            }
+            Ok(context)
+        };
+        let first = make()?;
+        let originals = [first.parse("first", "x^2")?, first.parse("second", "y^2")?];
+        let previous = first.check_sensitivity(
+            SensitivityRecipe::Square,
+            &originals,
+            &["x".into(), "y".into()],
+            &LimitsOverride::default(),
+        )?;
+        let second = make()?;
+        let next = second.parse("fourth", "(x^2)^2")?;
+        let mut caller = Budget::new(Limits::default())?;
+        let chain = second.check_chain_from_sensitivity(
+            &previous,
+            &next,
+            "x",
+            &LimitsOverride::default(),
+            &mut caller,
+        )?;
+        assert_eq!(chain.depth, 1);
+        assert_eq!(chain.guards(), &[]);
+        Ok(())
+    }
+
+    /// A relation-root theorem proves a derivative of its defining relation,
+    /// and refuses before the receiving store checks any algebra.
+    /// ´test:unit:derivative-chain-relation-root-refusal´
+    #[test]
+    fn derivative_chain_relation_root_refusal() -> Result<(), Box<dyn std::error::Error>> {
+        let make = || -> Result<Context, Box<dyn std::error::Error>> {
+            let mut context = Context::with_real_symbols(
+                Registry::new(ExponentPolicy::Rational),
+                Limits::default(),
+                &["x", "t"],
+            )?;
+            for name in ["x", "t"] {
+                context.declare(
+                    name.into(),
+                    Declaration::Input {
+                        descriptor: Descriptor::ratio(),
+                        nonzero: false,
+                        evidence: Evidence::default(),
+                    },
+                )?;
+            }
+            Ok(context)
+        };
+        let first = make()?;
+        let relation = first.parse("relation root", "sqrt(x)")?;
+        let previous = first.check_root_sensitivity(
+            &[relation],
+            &["x".into()],
+            &["t".into()],
+            &LimitsOverride::default(),
+        )?;
+        let second = make()?;
+        let original = second.parse("continued root", "sqrt(x)^2")?;
+        let mut caller = Budget::new(Limits::default())?;
+        let refusal = second.check_chain_from_sensitivity(
+            &previous,
+            &original,
+            "x",
+            &LimitsOverride::default(),
+            &mut caller,
+        );
+        assert!(matches!(refusal, Err(SensitivityError::WitnessMismatch)));
+        assert_eq!(caller.usage().work, 1);
         Ok(())
     }
 

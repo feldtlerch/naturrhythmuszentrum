@@ -375,16 +375,9 @@ impl Context {
             {
                 return Err(SensitivityError::Coordinates);
             }
-            // JacobianEvidence seals these original and coordinate identities
-            // with its proofs. An implicit root instead proves a derivative of
-            // its defining relation, not of its published root original.
-            let [source] = previous.jacobian().originals() else {
-                return Err(SensitivityError::WitnessMismatch);
-            };
-            if source.original().syntax != previous.originals()[0].original().syntax
-                || previous.jacobian().coordinates().len() != 1
-                || previous.jacobian().coordinates()[0] != coordinate
-            {
+            // The scalar shape is checked above; the proved first cell must
+            // also name the published original and coordinate.
+            if !previous.first_proof_matches(coordinate) {
                 return Err(SensitivityError::WitnessMismatch);
             }
             self.check_all_cumulative(caller)?;

@@ -164,6 +164,18 @@ pub struct CheckedSensitivity {
 }
 
 impl CheckedSensitivity {
+    /// Whether the first proved original and coordinate are the first published ones.
+    /// An implicit recipe proves the derivatives of a defining relation instead.
+    pub(super) fn first_proof_matches(&self, coordinate: &str) -> bool {
+        let (Some(proved), Some(published)) =
+            (self.jacobian.originals.first(), self.originals.first())
+        else {
+            return false;
+        };
+        proved.original().syntax == published.original().syntax
+            && self.jacobian.coordinates.first().map(String::as_str) == Some(coordinate)
+    }
+
     /// Frozen declaration, rule and graph owner; no mutable CAS access escapes.
     #[must_use]
     pub const fn declarations(&self) -> &CheckedDeclarations {
