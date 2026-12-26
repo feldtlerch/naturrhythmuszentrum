@@ -307,7 +307,7 @@ impl Heap {
         if request.input.pin.record.account != identity || request.destination.account != identity {
             return Err(LoanError::ForeignAccount.into());
         }
-        let law = NativeUnaryLaw::for_member(request.symbols.member())?;
+        let law = NativeUnaryLaw::for_member(request.symbols.member());
         if !law.matches(&request.operation) {
             return Err(UnaryPairError::Authority);
         }
@@ -567,7 +567,7 @@ impl OwnedUnaryPairContinuation {
         context: &ArithmeticContext,
     ) -> Result<(), UnaryPairError> {
         let source = self.request.input.pin.historical_reader(account)?;
-        let law = NativeUnaryLaw::for_member(self.request.symbols.member())?;
+        let law = NativeUnaryLaw::for_member(self.request.symbols.member());
         for cell in 0..self.request.destination.extent.rows() {
             if !self.loan.root_selected(cell)? {
                 continue;
@@ -660,6 +660,14 @@ fn unary_continued_readings(
     } else {
         None
     };
+    let root_boxes = if law == NativeUnaryLaw::PositiveRoot {
+        Some((
+            super::positive_root_box(finite_center, total, cell, context)?,
+            super::positive_root_box(finite_center, error, cell, context)?,
+        ))
+    } else {
+        None
+    };
     let (derivative_box, nominal_box, candidate) = match law {
         NativeUnaryLaw::Square => {
             let box_for = |value: Finite<f64>,
@@ -703,6 +711,25 @@ fn unary_continued_readings(
                 Finite::new(-(q * q) * derivative).map_err(UnaryPairNumericalError::Derivative)?;
             (derivative_box, nominal_box, candidate)
         }
+        NativeUnaryLaw::PositiveRoot => {
+            let (whole_box, nominal_box) =
+                root_boxes.ok_or(UnaryPairNumericalError::PredecessorReading)?;
+            let box_for = |radius| -> Result<Enclosure<f64>, UnaryPairNumericalError> {
+                super::outward_box(finite_derivative, radius, context)
+                    .map_err(UnaryPairNumericalError::Derivative)
+            };
+            let partial = super::positive_root_partial(whole_box, context)?;
+            let nominal_partial = super::positive_root_partial(nominal_box, context)?;
+            let derivative_box = partial
+                .mul(box_for(derivative_total)?, context)
+                .map_err(UnaryPairNumericalError::Derivative)?;
+            let nominal_box = nominal_partial
+                .mul(box_for(derivative_error)?, context)
+                .map_err(UnaryPairNumericalError::Derivative)?;
+            let candidate = Finite::new((1.0 / (2.0 * whole.center)) * derivative)
+                .map_err(UnaryPairNumericalError::Derivative)?;
+            (derivative_box, nominal_box, candidate)
+        }
     };
     let next_error = nominal_box
         .displacement_from(candidate, context)
@@ -727,6 +754,145 @@ fn unary_continued_readings(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Value refusal precedes the strict-positive derivative screen in a continuation.
+    /// ´test:unit:unary-continued-positive-root-refusal-order´
+    #[test]
+    fn unary_continued_positive_root_refusal_order() -> Result<(), Box<dyn std::error::Error>> {
+        let context = ArithmeticContext::new()?;
+        for (center, total, expected) in [
+            (0.5, 1.0, crate::DomainReason::NegativeRoot),
+            (f64::MAX, 0.0, crate::DomainReason::UnboundedImage),
+        ] {
+            let result = unary_continued_readings(
+                NativeUnaryLaw::PositiveRoot,
+                [center, total, 0.0, 1.0, 0.0, 0.0],
+                0,
+                &context,
+            );
+            assert!(
+                matches!(&result, Err(UnaryPairNumericalError::Value(crate::KernelError::Domain { reason, .. })) if *reason == expected),
+                "{result:?}"
+            );
+        }
+        for (center, total) in [(1.0, 1.0), (f64::from_bits(1), 0.0)] {
+            let result = unary_continued_readings(
+                NativeUnaryLaw::PositiveRoot,
+                [center, total, 0.0, 1.0, 0.0, 0.0],
+                0,
+                &context,
+            );
+            assert!(
+                matches!(
+                    &result,
+                    Err(UnaryPairNumericalError::DerivativeDomain(
+                        crate::KernelError::Domain {
+                            reason: crate::DomainReason::NonpositiveInput,
+                            ..
+                        }
+                    ))
+                ),
+                "{result:?}"
+            );
+        }
+        Ok(())
+    }
+
+    /// Five roots of 2⁻¹⁰⁷³ retain finite values; the fifth derivative is not finite.
+    /// ´test:unit:unary-continued-positive-root-fifth-derivative´
+    #[test]
+    fn unary_continued_positive_root_fifth_derivative() -> Result<(), Box<dyn std::error::Error>> {
+        let context = ArithmeticContext::new()?;
+        let mut previous = [f64::from_bits(2), 0.0, 0.0, 1.0, 0.0, 0.0];
+        for depth in 1..=5 {
+            let result =
+                unary_continued_readings(NativeUnaryLaw::PositiveRoot, previous, 0, &context);
+            if depth < 5 {
+                previous = result?;
+                assert!(previous.iter().all(|reading| reading.is_finite()));
+            } else {
+                assert!(
+                    matches!(
+                        &result,
+                        Err(UnaryPairNumericalError::Derivative(
+                            nrz_scalar::ArithmeticFailure::Overflow
+                        ))
+                    ),
+                    "{result:?}"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// The operand's domain comes first, also for a zero derivative and for one whose own box
+    /// overflows; with a valid operand that overflow stays on the derivative channel.
+    /// ´test:unit:unary-continued-positive-root-refusal-precedence´
+    #[test]
+    fn unary_continued_positive_root_refusal_precedence() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let context = ArithmeticContext::new()?;
+        for derivative in [0.0, f64::MAX] {
+            let result = unary_continued_readings(
+                NativeUnaryLaw::PositiveRoot,
+                [1.0, 1.0, 0.0, derivative, 0.0, 0.0],
+                0,
+                &context,
+            );
+            assert!(
+                matches!(
+                    &result,
+                    Err(UnaryPairNumericalError::DerivativeDomain(
+                        crate::KernelError::Domain {
+                            reason: crate::DomainReason::NonpositiveInput,
+                            ..
+                        }
+                    ))
+                ),
+                "{result:?}"
+            );
+        }
+        let result = unary_continued_readings(
+            NativeUnaryLaw::PositiveRoot,
+            [1.0, 0.0, 0.0, f64::MAX, 0.0, 0.0],
+            0,
+            &context,
+        );
+        assert!(
+            matches!(
+                &result,
+                Err(UnaryPairNumericalError::Derivative(
+                    nrz_scalar::ArithmeticFailure::Overflow
+                ))
+            ),
+            "{result:?}"
+        );
+        Ok(())
+    }
+
+    /// Each continued bound uses its own operand box and its own incoming derivative box.
+    /// For u=4 and u'=4 the squared upper ends are 5²/(4·7/4) and (9/2)²/(4·47/16).
+    /// ´test:unit:unary-continued-positive-root-close-bounds´
+    #[test]
+    fn unary_continued_positive_root_close_bounds() -> Result<(), Box<dyn std::error::Error>> {
+        let context = ArithmeticContext::new()?;
+        let [_, _, _, slope, total, nominal] = unary_continued_readings(
+            NativeUnaryLaw::PositiveRoot,
+            [4.0, 2.25, 1.0625, 4.0, 1.0, 0.5],
+            0,
+            &context,
+        )?;
+        for (upper, squared) in [
+            (slope + total, 25.0 / 7.0),
+            (slope + nominal, 20.25 / 11.75),
+        ] {
+            assert!(
+                (upper * upper / squared - 1.0).abs() < 1e-12,
+                "{upper} against the root of {squared}"
+            );
+        }
+        Ok(())
+    }
 
     /// An overflowing reciprocal predecessor reports the member's value cause.
     /// ´test:unit:unary-continued-reciprocal-unbounded-image´

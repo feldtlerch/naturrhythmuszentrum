@@ -33,17 +33,17 @@ enum NativeUnaryLaw {
     Square,
     /// Binary64 outward Reciprocal and shared-q derivative schedules.
     Reciprocal,
+    /// Binary64 strict-real root and shared-t derivative schedules.
+    PositiveRoot,
 }
 
 impl NativeUnaryLaw {
     /// Resolve each admitted member arm to its native schedule.
-    const fn for_member(member: LocalUnaryMember) -> Result<Self, UnaryPairError> {
+    const fn for_member(member: LocalUnaryMember) -> Self {
         match member {
-            LocalUnaryMember::Square => Ok(Self::Square),
-            LocalUnaryMember::Reciprocal => Ok(Self::Reciprocal),
-            LocalUnaryMember::PositiveRoot => {
-                Err(UnaryPairError::Loan(LoanError::UnsupportedContract))
-            }
+            LocalUnaryMember::Square => Self::Square,
+            LocalUnaryMember::Reciprocal => Self::Reciprocal,
+            LocalUnaryMember::PositiveRoot => Self::PositiveRoot,
         }
     }
 
@@ -66,6 +66,14 @@ impl NativeUnaryLaw {
             {
                 Ok(Self::Reciprocal)
             }
+            crate::binding::NativeRecipe::Kernel(contract)
+                if matches!(
+                    contract.recipe,
+                    crate::kernels::contract::Recipe::Elementwise(crate::Elementwise::SquareRoot)
+                ) =>
+            {
+                Ok(Self::PositiveRoot)
+            }
             _ => Err(UnaryPairError::Loan(LoanError::UnsupportedContract)),
         }
     }
@@ -75,6 +83,7 @@ impl NativeUnaryLaw {
         match self {
             Self::Square => LocalUnaryMember::Square,
             Self::Reciprocal => LocalUnaryMember::Reciprocal,
+            Self::PositiveRoot => LocalUnaryMember::PositiveRoot,
         }
     }
 
@@ -88,6 +97,7 @@ impl NativeUnaryLaw {
         match self {
             Self::Square => crate::Elementwise::Square,
             Self::Reciprocal => crate::Elementwise::Reciprocal,
+            Self::PositiveRoot => crate::Elementwise::SquareRoot,
         }
     }
 
@@ -138,7 +148,7 @@ impl UnaryPairRequest {
         symbolic
             .work(1, Location::new("unary pair request entry"))
             .map_err(UnaryPairError::from)?;
-        let law = NativeUnaryLaw::for_member(symbols.member())?;
+        let law = NativeUnaryLaw::for_member(symbols.member());
         if !law.matches(&value.operation) {
             return Err(UnaryPairError::Authority);
         }
@@ -224,6 +234,9 @@ pub enum UnaryPairNumericalError {
     /// The outward derivative or displacement refused.
     #[error("unary member derivative: {0}")]
     Derivative(ArithmeticFailure),
+    /// The derivative's domain obligation refused after value evaluation.
+    #[error("unary member derivative domain: {0}")]
+    DerivativeDomain(crate::KernelError),
     /// The host reading did not satisfy its original total/error relation.
     #[error("host numerical error exceeds its total bound")]
     HostReading,
@@ -510,7 +523,12 @@ fn authenticate_proof(
         NativeUnaryLaw::Reciprocal if request.symbols.identity_seed() => {
             SensitivityKernel::PairedReciprocal { coordinate: 0 }
         }
-        NativeUnaryLaw::Square | NativeUnaryLaw::Reciprocal => SensitivityKernel::Zero,
+        NativeUnaryLaw::PositiveRoot if request.symbols.identity_seed() => {
+            SensitivityKernel::PairedPositiveRoot { coordinate: 0 }
+        }
+        NativeUnaryLaw::Square | NativeUnaryLaw::Reciprocal | NativeUnaryLaw::PositiveRoot => {
+            SensitivityKernel::Zero
+        }
     };
     let expected = nrz_bindings::PairingWitness::sensitivity(output, coordinate)
         .map_err(|_| UnaryPairError::Authority)?;
@@ -518,6 +536,7 @@ fn authenticate_proof(
     let recipe = match law {
         NativeUnaryLaw::Square => SensitivityRecipe::Square,
         NativeUnaryLaw::Reciprocal => SensitivityRecipe::Reciprocal,
+        NativeUnaryLaw::PositiveRoot => SensitivityRecipe::PositiveRoot,
     };
     let obligations_match = match law {
         NativeUnaryLaw::Square => proof.obligations().is_empty(),
@@ -529,6 +548,17 @@ fn authenticate_proof(
             };
             proof.obligations()
                 == [SensitivityObligation::Nonzero {
+                    operand: expected_operand,
+                }]
+        }
+        NativeUnaryLaw::PositiveRoot => {
+            let expected_operand = if request.symbols.identity_seed() {
+                SensitivityOperand::Coordinate(0)
+            } else {
+                SensitivityOperand::FixedInput(String::from("x"))
+            };
+            proof.obligations()
+                == [SensitivityObligation::PositiveOperand {
                     operand: expected_operand,
                 }]
         }
@@ -657,7 +687,7 @@ impl Heap {
         let identity = account.identity;
         let budget = &mut account.ledger;
         budget.with_work_phase(super::FAMILY, "unary pair admission", |budget| {
-            let law = NativeUnaryLaw::for_member(request.symbols.member())?;
+            let law = NativeUnaryLaw::for_member(request.symbols.member());
             let mut borrowed = prepared::Request::from(&request.value);
             borrowed.expected = crate::KernelKind::Elementwise(law.function());
             contract::check(self, &borrowed, identity, super::chain::Input::Host, budget)?;
@@ -810,26 +840,26 @@ fn unary_readings(
         context,
     )
     .map_err(UnaryPairNumericalError::Value)?;
-    let reciprocal_boxes = if law == NativeUnaryLaw::Reciprocal {
-        Some((
-            reciprocal_box(center, total, cell, context)?,
-            reciprocal_box(center, error, cell, context)?,
-        ))
-    } else {
-        None
-    };
     let value_error = nominal.total;
     let value_total = whole.total.max(value_error);
     // Even a fixed seed checks the selected partial. A nonfinite q² is a
     // conservative derivative-channel refusal before its zero seed is published.
-    let reciprocal_partials = reciprocal_boxes
-        .map(|(whole_box, nominal_box)| {
-            Ok::<_, UnaryPairNumericalError>((
-                reciprocal_partial(whole_box, context)?,
-                reciprocal_partial(nominal_box, context)?,
-            ))
-        })
-        .transpose()?;
+    let reciprocal_partials = if law == NativeUnaryLaw::Reciprocal {
+        Some(reciprocal_partials(center, total, error, cell, context)?)
+    } else {
+        None
+    };
+    let root_partials = if law == NativeUnaryLaw::PositiveRoot {
+        Some(positive_root_partials(
+            finite_center,
+            total,
+            error,
+            cell,
+            context,
+        )?)
+    } else {
+        None
+    };
     if !identity_seed {
         return Ok([whole.center, value_total, value_error, 0.0, 0.0, 0.0]);
     }
@@ -855,6 +885,13 @@ fn unary_readings(
                 reciprocal_partials.ok_or(UnaryPairNumericalError::HostReading)?;
             let q = 1.0 / center;
             let candidate = Finite::new(-(q * q)).map_err(UnaryPairNumericalError::Derivative)?;
+            (derivative, nominal, candidate)
+        }
+        NativeUnaryLaw::PositiveRoot => {
+            let (derivative, nominal) =
+                root_partials.ok_or(UnaryPairNumericalError::HostReading)?;
+            let candidate = Finite::new(1.0 / (2.0 * whole.center))
+                .map_err(UnaryPairNumericalError::Derivative)?;
             (derivative, nominal, candidate)
         }
     };
@@ -904,6 +941,60 @@ fn reciprocal_box(
     Ok(working)
 }
 
+/// Discharge strict positivity on the represented root operand box.
+fn positive_root_box(
+    center: Finite<f64>,
+    radius: f64,
+    cell: usize,
+    context: &ArithmeticContext,
+) -> Result<Enclosure<f64>, UnaryPairNumericalError> {
+    let working =
+        outward_box(center, radius, context).map_err(UnaryPairNumericalError::Derivative)?;
+    if working.lower().get() <= 0.0 {
+        return Err(UnaryPairNumericalError::DerivativeDomain(
+            crate::KernelError::Domain {
+                function: crate::Elementwise::SquareRoot,
+                entry: cell,
+                reason: crate::DomainReason::NonpositiveInput,
+            },
+        ));
+    }
+    Ok(working)
+}
+
+/// Enclose 1/(2√u) after the operand's positive lower bound is certified.
+fn positive_root_partial(
+    working: Enclosure<f64>,
+    context: &ArithmeticContext,
+) -> Result<Enclosure<f64>, UnaryPairNumericalError> {
+    let root = working
+        .sqrt(context)
+        .map_err(UnaryPairNumericalError::Derivative)?;
+    let two = Enclosure::new(2.0, 2.0).map_err(UnaryPairNumericalError::Derivative)?;
+    let twice = two
+        .mul(root, context)
+        .map_err(UnaryPairNumericalError::Derivative)?;
+    let one = Enclosure::new(1.0, 1.0).map_err(UnaryPairNumericalError::Derivative)?;
+    one.div(twice, context)
+        .map_err(UnaryPairNumericalError::Derivative)
+}
+
+/// Keep both root working boxes ahead of the selected partial evaluations.
+fn positive_root_partials(
+    center: Finite<f64>,
+    total: f64,
+    error: f64,
+    cell: usize,
+    context: &ArithmeticContext,
+) -> Result<(Enclosure<f64>, Enclosure<f64>), UnaryPairNumericalError> {
+    let whole = positive_root_box(center, total, cell, context)?;
+    let nominal = positive_root_box(center, error, cell, context)?;
+    Ok((
+        positive_root_partial(whole, context)?,
+        positive_root_partial(nominal, context)?,
+    ))
+}
+
 /// Form the box around a finite center outward; the caller names the refusal channel.
 fn outward_box(
     center: Finite<f64>,
@@ -930,6 +1021,22 @@ fn reciprocal_partial(
         .square(context)
         .map_err(UnaryPairNumericalError::Derivative)?;
     Ok(q_squared.negated())
+}
+
+/// Keep both reciprocal working boxes ahead of the selected partial evaluations.
+fn reciprocal_partials(
+    center: f64,
+    total: f64,
+    error: f64,
+    cell: usize,
+    context: &ArithmeticContext,
+) -> Result<(Enclosure<f64>, Enclosure<f64>), UnaryPairNumericalError> {
+    let whole = reciprocal_box(center, total, cell, context)?;
+    let nominal = reciprocal_box(center, error, cell, context)?;
+    Ok((
+        reciprocal_partial(whole, context)?,
+        reciprocal_partial(nominal, context)?,
+    ))
 }
 
 impl OwnedUnaryPair {
@@ -968,7 +1075,7 @@ impl OwnedUnaryPair {
             .as_ref()
             .map(|pin| pin.historical_reader(account))
             .transpose()?;
-        let law = NativeUnaryLaw::for_member(self.request.symbols.member())?;
+        let law = NativeUnaryLaw::for_member(self.request.symbols.member());
         for cell in 0..self.request.value.destination.extent.rows() {
             if !self.loan.root_selected(cell)? {
                 continue;
@@ -1084,5 +1191,141 @@ impl Heap {
                 },
             ),
         }
+    }
+}
+
+#[cfg(test)]
+mod positive_root_tests {
+    use super::{NativeUnaryLaw, UnaryPairNumericalError, positive_root_partial, unary_readings};
+    use crate::{DomainReason, KernelError};
+    use nrz_scalar::{ArithmeticContext, Enclosure};
+
+    /// Value evaluation precedes the paired derivative's strict-positive screen.
+    /// ´test:unit:unary-pair-positive-root-refusal-order´
+    #[test]
+    fn unary_pair_positive_root_refusal_order() -> Result<(), Box<dyn std::error::Error>> {
+        let context = ArithmeticContext::new()?;
+        let below_zero = unary_readings(
+            NativeUnaryLaw::PositiveRoot,
+            0.5,
+            1.0,
+            0.0,
+            true,
+            0,
+            &context,
+        );
+        assert!(matches!(
+            below_zero,
+            Err(UnaryPairNumericalError::Value(KernelError::Domain {
+                reason: DomainReason::NegativeRoot,
+                ..
+            }))
+        ));
+        let touches_zero = unary_readings(
+            NativeUnaryLaw::PositiveRoot,
+            1.0,
+            1.0,
+            0.0,
+            true,
+            0,
+            &context,
+        );
+        assert!(
+            crate::kernels::nonlinear::evaluate_selected(
+                1.0,
+                nrz_accuracy::Nonnegative::new(1.0)?,
+                crate::Elementwise::SquareRoot,
+                0,
+                &context,
+            )
+            .is_ok()
+        );
+        assert!(matches!(
+            touches_zero,
+            Err(UnaryPairNumericalError::DerivativeDomain(
+                KernelError::Domain {
+                    reason: DomainReason::NonpositiveInput,
+                    ..
+                }
+            ))
+        ));
+        let largest = unary_readings(
+            NativeUnaryLaw::PositiveRoot,
+            f64::MAX,
+            0.0,
+            0.0,
+            true,
+            0,
+            &context,
+        );
+        assert!(matches!(
+            largest,
+            Err(UnaryPairNumericalError::Value(KernelError::Domain {
+                reason: DomainReason::UnboundedImage,
+                ..
+            }))
+        ));
+        let smallest = unary_readings(
+            NativeUnaryLaw::PositiveRoot,
+            f64::from_bits(1),
+            0.0,
+            0.0,
+            true,
+            0,
+            &context,
+        );
+        assert!(matches!(
+            smallest,
+            Err(UnaryPairNumericalError::DerivativeDomain(
+                KernelError::Domain {
+                    reason: DomainReason::NonpositiveInput,
+                    ..
+                }
+            ))
+        ));
+        Ok(())
+    }
+
+    /// At u=2 the partial 1/(2√2) is irrational, so an outward schedule separates both ends
+    /// from it. Each fused product gives the exact sign of the end's square minus 1/8.
+    /// ´test:unit:unary-pair-positive-root-partial-outward´
+    #[test]
+    fn unary_pair_positive_root_partial_outward() -> Result<(), Box<dyn std::error::Error>> {
+        let context = ArithmeticContext::new()?;
+        let partial = positive_root_partial(Enclosure::new(2.0, 2.0)?, &context)?;
+        let (lower, upper) = (partial.lower().get(), partial.upper().get());
+        assert!(lower.mul_add(lower, -0.125) < 0.0);
+        assert!(upper.mul_add(upper, -0.125) > 0.0);
+        assert!(upper - lower < 1e-15);
+        Ok(())
+    }
+
+    /// Both derivative ends stay close to the true range, each on its own box.
+    /// On U=[1,64] the upper end is 1/2, and on the nominal U=[16,49] it is 1/8.
+    /// ´test:unit:unary-pair-positive-root-close-bounds´
+    #[test]
+    fn unary_pair_positive_root_close_bounds() -> Result<(), Box<dyn std::error::Error>> {
+        let context = ArithmeticContext::new()?;
+        let [center, total, nominal, slope, slope_total, slope_nominal] = unary_readings(
+            NativeUnaryLaw::PositiveRoot,
+            32.5,
+            31.5,
+            16.5,
+            true,
+            0,
+            &context,
+        )?;
+        for (reading, expected) in [
+            (center - total, 1.0),
+            (center - nominal, 4.0),
+            (slope + slope_total, 0.5),
+            (slope + slope_nominal, 0.125),
+        ] {
+            assert!(
+                (reading / expected - 1.0).abs() < 1e-12,
+                "{reading} against {expected}"
+            );
+        }
+        Ok(())
     }
 }
