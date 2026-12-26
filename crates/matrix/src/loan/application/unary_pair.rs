@@ -37,10 +37,13 @@ enum NativeUnaryLaw {
 
 impl NativeUnaryLaw {
     /// Resolve each admitted member arm to its native schedule.
-    const fn for_member(member: LocalUnaryMember) -> Self {
+    const fn for_member(member: LocalUnaryMember) -> Result<Self, UnaryPairError> {
         match member {
-            LocalUnaryMember::Square => Self::Square,
-            LocalUnaryMember::Reciprocal => Self::Reciprocal,
+            LocalUnaryMember::Square => Ok(Self::Square),
+            LocalUnaryMember::Reciprocal => Ok(Self::Reciprocal),
+            LocalUnaryMember::PositiveRoot => {
+                Err(UnaryPairError::Loan(LoanError::UnsupportedContract))
+            }
         }
     }
 
@@ -135,7 +138,7 @@ impl UnaryPairRequest {
         symbolic
             .work(1, Location::new("unary pair request entry"))
             .map_err(UnaryPairError::from)?;
-        let law = NativeUnaryLaw::for_member(symbols.member());
+        let law = NativeUnaryLaw::for_member(symbols.member())?;
         if !law.matches(&value.operation) {
             return Err(UnaryPairError::Authority);
         }
@@ -654,7 +657,7 @@ impl Heap {
         let identity = account.identity;
         let budget = &mut account.ledger;
         budget.with_work_phase(super::FAMILY, "unary pair admission", |budget| {
-            let law = NativeUnaryLaw::for_member(request.symbols.member());
+            let law = NativeUnaryLaw::for_member(request.symbols.member())?;
             let mut borrowed = prepared::Request::from(&request.value);
             borrowed.expected = crate::KernelKind::Elementwise(law.function());
             contract::check(self, &borrowed, identity, super::chain::Input::Host, budget)?;
@@ -965,7 +968,7 @@ impl OwnedUnaryPair {
             .as_ref()
             .map(|pin| pin.historical_reader(account))
             .transpose()?;
-        let law = NativeUnaryLaw::for_member(self.request.symbols.member());
+        let law = NativeUnaryLaw::for_member(self.request.symbols.member())?;
         for cell in 0..self.request.value.destination.extent.rows() {
             if !self.loan.root_selected(cell)? {
                 continue;

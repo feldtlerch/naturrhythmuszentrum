@@ -351,14 +351,7 @@ fn premises(
             } else {
                 return Err(SensitivityError::Coordinates);
             };
-            let key = match &operand {
-                SensitivityOperand::Coordinate(index) => {
-                    format!("bindings:sensitivity:positive:coordinate:{index}")
-                }
-                SensitivityOperand::FixedInput(name) => {
-                    format!("bindings:sensitivity:positive:fixed:{name}")
-                }
-            };
+            let key = positive_operand_key(&operand);
             terms.push((key, original.coordinates.clone()));
             obligations.push(SensitivityObligation::PositiveOperand { operand });
         }
@@ -401,6 +394,18 @@ fn premises(
         }
     }
     Ok(obligations)
+}
+
+/// Stable assumption key shared by paired-root proof production and chain import.
+pub(super) fn positive_operand_key(operand: &SensitivityOperand) -> String {
+    match operand {
+        SensitivityOperand::Coordinate(index) => {
+            format!("bindings:sensitivity:positive:coordinate:{index}")
+        }
+        SensitivityOperand::FixedInput(name) => {
+            format!("bindings:sensitivity:positive:fixed:{name}")
+        }
+    }
 }
 
 /// Keep the root's value node shared between its checked formula and native law.

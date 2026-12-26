@@ -307,7 +307,7 @@ impl Heap {
         if request.input.pin.record.account != identity || request.destination.account != identity {
             return Err(LoanError::ForeignAccount.into());
         }
-        let law = NativeUnaryLaw::for_member(request.symbols.member());
+        let law = NativeUnaryLaw::for_member(request.symbols.member())?;
         if !law.matches(&request.operation) {
             return Err(UnaryPairError::Authority);
         }
@@ -567,7 +567,7 @@ impl OwnedUnaryPairContinuation {
         context: &ArithmeticContext,
     ) -> Result<(), UnaryPairError> {
         let source = self.request.input.pin.historical_reader(account)?;
-        let law = NativeUnaryLaw::for_member(self.request.symbols.member());
+        let law = NativeUnaryLaw::for_member(self.request.symbols.member())?;
         for cell in 0..self.request.destination.extent.rows() {
             if !self.loan.root_selected(cell)? {
                 continue;

@@ -1685,6 +1685,9 @@ fn unary_pair_reciprocal_builder_work_boundaries() -> TestResult {
                 (_, LocalUnaryMember::Square) => 17_025,
                 (false, LocalUnaryMember::Reciprocal) => 18_177,
                 (true, LocalUnaryMember::Reciprocal) => 17_313,
+                (_, LocalUnaryMember::PositiveRoot) => {
+                    return Err("root law waits for matrix admission".into());
+                }
             };
             for (allowance, success) in [(expected, true), (expected - 1, false)] {
                 let (_, _, used) = continuation_setup_members_using(

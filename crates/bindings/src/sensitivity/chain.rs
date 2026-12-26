@@ -368,6 +368,15 @@ fn rebuild_expression(
     Ok(admitted)
 }
 
+/// Rebuild one source value in the receiving store with canonical syntax admission.
+pub(super) fn rebuild_source_expression(
+    graph: &mut Graph<'_>,
+    old: &Cas,
+    source: &Handle,
+) -> Result<Handle, SensitivityError> {
+    rebuild_expression(graph, old, source, &mut BTreeMap::new(), 1)
+}
+
 /// Build the complete expected theorem before accepting the portable witness.
 pub(super) fn rebuild_judgment(
     graph: &mut Graph<'_>,
