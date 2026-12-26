@@ -983,6 +983,35 @@ fn covered_union_direction_refusals() -> TestResult {
     Ok(())
 }
 
+/// Nested unions can flatten more branches than there are supplied forms.
+#[test]
+fn nested_union_branches_exceed_form_count() -> TestResult {
+    let leaves = [authority(&[0], &[0], Direction::OriginalToCover)];
+    let mut forms = vec![leaf(0, &[0], &[0], Direction::OriginalToCover)];
+    for positive in [false, true] {
+        forms.push(Form::Restriction {
+            child: 0,
+            guard: Guard {
+                predicate: 1,
+                positive,
+            },
+            original_constraint: false,
+            direction: Direction::OriginalToCover,
+        });
+    }
+    for children in [[1, 2], [1, 2], [3, 4], [3, 4], [5, 6], [5, 6], [7, 8]] {
+        forms.push(Form::CoveredUnion {
+            children: children.to_vec(),
+            coverage: None,
+            direction: Direction::OriginalToCover,
+        });
+    }
+    let relation = replay_relation(1, 1, 2, &leaves, &forms, 16, &mut budget()?)?;
+    assert_eq!(forms.len(), 10);
+    assert_eq!(relation.alternatives.len(), 16);
+    Ok(())
+}
+
 /// Synthetic checked leaves isolate the finite exclusion-face combiner.
 /// ´test:unit:lc-joint-exclusion-union-covers-every-face´
 #[test]
@@ -3641,6 +3670,46 @@ fn checked_source_subquestions_join() -> TestResult {
     let checked = check(&cas, &question, &authorities, &nodes, 4, &mut budget()?)
         .expect("checked reordered child slots must agree on original coordinates");
     assert_eq!(checked, Direction::OriginalToCover);
+    let mut measured_budget = budget()?;
+    measured_budget.work(7, super::AT)?;
+    assert_eq!(
+        check(
+            &cas,
+            &question,
+            &authorities,
+            &nodes,
+            4,
+            &mut measured_budget
+        )?,
+        Direction::OriginalToCover
+    );
+    let exact_work = measured_budget.usage().work;
+    let mut exact_budget = Budget::new(Limits {
+        work: exact_work,
+        ..Limits::default()
+    })?;
+    exact_budget.work(7, super::AT)?;
+    assert_eq!(
+        check(&cas, &question, &authorities, &nodes, 4, &mut exact_budget)?,
+        Direction::OriginalToCover
+    );
+    let mut below_budget = Budget::new(Limits {
+        work: exact_work - 1,
+        ..Limits::default()
+    })?;
+    below_budget.work(7, super::AT)?;
+    assert!(
+        check(&cas, &question, &authorities, &nodes, 4, &mut below_budget).is_err_and(
+            |fault| matches!(
+                fault.kind,
+                FaultKind::Exhausted {
+                    budget: BudgetKind::Work,
+                    ..
+                }
+            )
+        )
+    );
+    assert!(below_budget.usage().work >= 8);
     let measured = super::intake::typed(&cas, &question, &authorities, &nodes, &mut budget()?)?;
     let transcripts = left.authenticated_transcript_byte_len(&cas, &mut budget()?)?
         + right.authenticated_transcript_byte_len(&cas, &mut budget()?)?;
@@ -3655,7 +3724,52 @@ fn checked_source_subquestions_join() -> TestResult {
             positive: true
         }]
     );
+    let uncited = [
+        Authority::SourceSubstitution(&left),
+        Authority::SourceSubstitution(&right),
+        Authority::SourceSubstitution(&right),
+    ];
+    assert_eq!(
+        check(&cas, &question, &uncited, &nodes, 4, &mut budget()?)?,
+        Direction::OriginalToCover
+    );
+    let (observed_acceptance, _) = crate::testing::work_trace::observed(1024, || {
+        let mut caller = budget()?;
+        let result = check(&cas, &question, &authorities, &nodes, 4, &mut caller)?;
+        Ok::<_, Fault>((result, caller.usage()))
+    });
+    let observed_acceptance = observed_acceptance?;
+    let disabled_acceptance = crate::testing::work_trace::without_observation(|| {
+        let mut caller = budget()?;
+        let result = check(&cas, &question, &authorities, &nodes, 4, &mut caller)?;
+        Ok::<_, Fault>((result, caller.usage()))
+    })?;
+    assert_eq!(observed_acceptance.0, disabled_acceptance.0);
+    assert_eq!(observed_acceptance.1.work, disabled_acceptance.1.work);
+    assert_eq!(
+        observed_acceptance.1.condition_steps,
+        disabled_acceptance.1.condition_steps
+    );
+    let mut byte_limited = Budget::new(Limits {
+        staged_payload_bytes: 1,
+        ..Limits::default()
+    })?;
+    assert!(
+        cas.check_lc_joint(&question, &authorities, &nodes, 4, &mut byte_limited)
+            .is_err_and(|fault| matches!(
+                fault.kind,
+                FaultKind::Exhausted {
+                    budget: BudgetKind::StagedPayloadBytes,
+                    ..
+                }
+            ))
+    );
     let receipt = cas.check_lc_joint(&question, &authorities, &nodes, 4, &mut budget()?)?;
+    let repeated = cas.check_lc_joint(&question, &authorities, &nodes, 4, &mut budget()?)?;
+    assert_eq!(
+        repeated.judgment().logical_id(),
+        receipt.judgment().logical_id()
+    );
     let (retained_root, retained_direction, retained_relation) =
         receipt.claim(&cas, &mut budget()?)?;
     assert_eq!(retained_root, &question);
@@ -3696,6 +3810,16 @@ fn checked_source_subquestions_join() -> TestResult {
         )?,
         Direction::OriginalToCover
     );
+    let before_rollback = cas.state.graph.node_count();
+    let rolled_back: Result<(), Fault> = cas.transaction(&mut budget()?, |cas, budget| {
+        cas.check_lc_joint(&changed_scope, &authorities, &nodes, 4, budget)?;
+        Err(Fault::invalid(
+            InvalidCode::UnsupportedCertificate,
+            super::AT,
+        ))
+    });
+    assert!(rolled_back.is_err());
+    assert_eq!(cas.state.graph.node_count(), before_rollback);
     let fault = cas
         .check_lc_joint_certificate(
             &changed_scope,
@@ -3709,6 +3833,31 @@ fn checked_source_subquestions_join() -> TestResult {
         fault.kind,
         FaultKind::Invalid(InvalidCode::UnsupportedCertificate)
     );
+    let before_nodes = cas.state.graph.node_count();
+    let (observed_run, _) = crate::testing::work_trace::observed(1024, || {
+        let mut caller = budget()?;
+        caller.work(7, super::AT)?;
+        let fault = cas
+            .check_lc_joint_certificate(&changed_scope, &authorities, &certificate, 4, &mut caller)
+            .expect_err("changed portable scope refuses");
+        Ok::<_, Fault>((fault.kind, caller.usage()))
+    });
+    let observed_run = observed_run?;
+    let disabled_run = crate::testing::work_trace::without_observation(|| {
+        let mut caller = budget()?;
+        caller.work(7, super::AT)?;
+        let fault = cas
+            .check_lc_joint_certificate(&changed_scope, &authorities, &certificate, 4, &mut caller)
+            .expect_err("changed portable scope refuses");
+        Ok::<_, Fault>((fault.kind, caller.usage()))
+    })?;
+    assert_eq!(observed_run.0, disabled_run.0);
+    assert_eq!(observed_run.1.work, disabled_run.1.work);
+    assert_eq!(
+        observed_run.1.condition_steps,
+        disabled_run.1.condition_steps
+    );
+    assert_eq!(cas.state.graph.node_count(), before_nodes);
     let reversed_request = lc_source_substitution::Request {
         constraints: vec![predicates[1].clone(), predicates[0].clone()],
         ..left_request

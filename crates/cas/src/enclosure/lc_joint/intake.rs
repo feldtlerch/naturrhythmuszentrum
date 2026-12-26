@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Bounded measures for the supplied joint replay and portable transcript.
-#![expect(dead_code, reason = "joint replay intake awaits the tariff switch")]
 
 use super::{AT, Authority, Form, Question};
 use crate::budget::{Budget, BudgetKind};
@@ -23,6 +22,22 @@ fn length(budget: &Budget, kind: BudgetKind, value: usize) -> Result<u64, Fault>
     let count = number(value)?;
     budget.check(kind, count, AT)?;
     Ok(count)
+}
+
+/// Count the original question's ordered handles under per-vector ceilings.
+fn question_slots(
+    budget: &Budget,
+    vector_lengths: [usize; 5],
+    optional: [bool; 2],
+) -> Result<u64, Fault> {
+    let mut q = 1_u64;
+    for count in vector_lengths {
+        q = sum(q, length(budget, BudgetKind::MatrixEntries, count)?)?;
+    }
+    for present in optional {
+        q = sum(q, u64::from(present))?;
+    }
+    Ok(q)
 }
 
 /// Supplied logical quantities, excluding generated relation and storage bytes.
@@ -69,19 +84,20 @@ pub(super) fn typed(
     budget.work(1, AT)?;
     let f = length(budget, BudgetKind::ProofNodes, forms.len())?;
     let a = length(budget, BudgetKind::ProofNodes, authorities.len())?;
-    let mut q = 1_u64;
-    for count in [
-        question.variables.len(),
-        question.constraints.len(),
-        question.predicates.len(),
-        question.denominators.len(),
-        question.queries.len(),
-    ] {
-        q = sum(q, length(budget, BudgetKind::MatrixEntries, count)?)?;
-    }
-    q = sum(q, u64::from(question.solve_problem.is_some()))?;
-    q = sum(q, u64::from(question.solve_domain.is_some()))?;
-    budget.check(BudgetKind::ProofNodes, q, AT)?;
+    let q = question_slots(
+        budget,
+        [
+            question.variables.len(),
+            question.constraints.len(),
+            question.predicates.len(),
+            question.denominators.len(),
+            question.queries.len(),
+        ],
+        [
+            question.solve_problem.is_some(),
+            question.solve_domain.is_some(),
+        ],
+    )?;
     budget.check(
         BudgetKind::StagedPayloadBytes,
         size_of::<JointMeasure>() as u64,
@@ -236,6 +252,46 @@ mod tests {
         assert!(overflow.remainder().is_err());
     }
 
+    /// Typed remainder preserves prior spend and refuses one unit below its boundary.
+    #[test]
+    fn typed_remainder_keeps_prior_spend() -> Result<(), Fault> {
+        let measure = JointMeasure {
+            q: 8,
+            a: 2,
+            f: 3,
+            i: 9,
+            b: 12,
+        };
+        let mut exact = Budget::new(Limits {
+            work: 42,
+            ..Limits::default()
+        })?;
+        exact.work(7, AT)?;
+        exact.work(1, AT)?;
+        measure.debit_remainder(&mut exact)?;
+        assert_eq!(exact.usage().work, 42);
+
+        let mut below = Budget::new(Limits {
+            work: 41,
+            ..Limits::default()
+        })?;
+        below.work(7, AT)?;
+        below.work(1, AT)?;
+        assert!(
+            measure
+                .debit_remainder(&mut below)
+                .is_err_and(|fault| matches!(
+                    fault.kind,
+                    crate::FaultKind::Exhausted {
+                        budget: BudgetKind::Work,
+                        ..
+                    }
+                ))
+        );
+        assert_eq!(below.usage().work, 8);
+        Ok(())
+    }
+
     /// An oversized supplied header refuses under its own ceiling.
     #[test]
     fn oversized_header_names_its_ceiling() -> Result<(), Fault> {
@@ -248,6 +304,23 @@ mod tests {
                 fault.kind,
                 crate::FaultKind::Exhausted {
                     budget: BudgetKind::ProofNodes,
+                    ..
+                }
+            ))
+        );
+        Ok(())
+    }
+
+    /// Combined question occurrences retain the individual vector ceilings.
+    #[test]
+    fn question_slots_can_exceed_proof_nodes() -> Result<(), Fault> {
+        let budget = Budget::new(Limits::default())?;
+        assert_eq!(question_slots(&budget, [4096; 5], [true; 2])?, 20_483);
+        assert!(
+            question_slots(&budget, [4097, 0, 0, 0, 0], [false; 2]).is_err_and(|fault| matches!(
+                fault.kind,
+                crate::FaultKind::Exhausted {
+                    budget: BudgetKind::MatrixEntries,
                     ..
                 }
             ))

@@ -13,7 +13,17 @@ pub(super) fn scope(
     question: &original::Question,
     budget: &mut Budget,
 ) -> Result<Vec<u8>, Fault> {
-    original::authenticate(cas, question, budget)?;
+    scope_with_owner(cas, question, budget, super::JointOwner::Ordinary)
+}
+
+/// Construct scope under an explicit local replay owner.
+pub(super) fn scope_with_owner(
+    cas: &Cas,
+    question: &original::Question,
+    budget: &mut Budget,
+    owner: super::JointOwner,
+) -> Result<Vec<u8>, Fault> {
+    original::authenticate_with_owner(cas, question, budget, owner)?;
     let count = question
         .variables
         .len()
@@ -26,7 +36,7 @@ pub(super) fn scope(
         .saturating_add(usize::from(question.solve_domain.is_some()));
     let headers = (count as u64).saturating_mul(size_of::<Vec<u8>>() as u64);
     budget.check(BudgetKind::StagedPayloadBytes, headers, AT)?;
-    budget.work(1, AT)?;
+    super::local_work(budget, 1, owner)?;
     let mut blobs = Vec::new();
     blobs
         .try_reserve_exact(count)

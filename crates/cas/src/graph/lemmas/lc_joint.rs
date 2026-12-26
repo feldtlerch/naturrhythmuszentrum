@@ -3,7 +3,7 @@
 
 use super::{AnonymousLemma, Cas, Edge, EdgeIndex, LogicalId, Undo, Vertex, VertexKind};
 use crate::budget::{Budget, BudgetKind};
-use crate::enclosure::lc_joint::{Direction, Form, Question, Relation};
+use crate::enclosure::lc_joint::{Direction, Form, JointOwner, Question, Relation};
 use crate::graph::{Handle, NodeIndex, StoredKey, size, storage_check};
 use crate::{Fault, InvalidCode, Location};
 use std::sync::Arc;
@@ -77,10 +77,7 @@ impl Cas {
     }
 
     /// Publish only a claim already replayed against the independent expected root.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "atomic graph preflight and append share one owner"
-    )]
+    #[expect(dead_code, reason = "independent publication keeps its local tariff")]
     pub(crate) fn retain_lc_joint(
         &mut self,
         question: Question,
@@ -90,10 +87,37 @@ impl Cas {
         wire: &[u8],
         budget: &mut Budget,
     ) -> Result<Handle, Fault> {
+        self.retain_lc_joint_with_owner(
+            question,
+            forms,
+            relation,
+            authorities,
+            wire,
+            budget,
+            JointOwner::Ordinary,
+        )
+    }
+
+    /// Retain the graph claim under an explicitly lent local admission owner.
+    #[expect(
+        clippy::too_many_lines,
+        clippy::too_many_arguments,
+        reason = "atomic graph preflight and append share one owner"
+    )]
+    pub(crate) fn retain_lc_joint_with_owner(
+        &mut self,
+        question: Question,
+        forms: Vec<Form>,
+        relation: Relation,
+        authorities: &[Handle],
+        wire: &[u8],
+        budget: &mut Budget,
+        owner: JointOwner,
+    ) -> Result<Handle, Fault> {
         let count = question.handles().count().saturating_add(authorities.len());
         let slots = u32::try_from(count).map_err(|_| Fault::capacity(BudgetKind::Edges, AT))?;
         let key_bytes = (wire.len() as u64).saturating_add(2);
-        let relation_bytes = relation.retained_bytes(budget)?;
+        let relation_bytes = relation.retained_bytes_owned(budget, owner)?;
         let bytes = size_of::<AnonymousLemma>() as u64
             + size_of::<LcJointLemma>() as u64
             + size_of::<Question>() as u64
@@ -109,7 +133,9 @@ impl Cas {
             bytes.saturating_add(scratch).saturating_add(key_bytes),
             AT,
         )?;
-        budget.work(bytes.saturating_add(count as u64), AT)?;
+        if owner == JointOwner::Ordinary {
+            budget.work(bytes.saturating_add(count as u64), AT)?;
+        }
         let mut key = Vec::new();
         key.try_reserve_exact(wire.len().saturating_add(2))
             .map_err(|_| Fault::allocation(AT))?;
@@ -146,7 +172,9 @@ impl Cas {
             .try_reserve_exact(count)
             .map_err(|_| Fault::allocation(AT))?;
         for handle in question.handles().chain(authorities) {
-            budget.work(1, AT)?;
+            if owner == JointOwner::Ordinary {
+                budget.work(1, AT)?;
+            }
             dependencies.push(self.state.index(self.checked(handle, budget)?, budget)?);
         }
         let source = self.state.index(question.context.logical_id(), budget)?;

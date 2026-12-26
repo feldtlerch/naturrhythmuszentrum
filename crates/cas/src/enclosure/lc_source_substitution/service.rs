@@ -247,10 +247,6 @@ impl Receipt {
     /// Borrow the authenticated transcript length without exporting it.
     /// # Errors
     /// Refuses a foreign or stale receipt or exhausted caller resources.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "joint replay intake awaits the tariff switch")
-    )]
     pub(crate) fn authenticated_transcript_byte_len(
         &self,
         cas: &Cas,

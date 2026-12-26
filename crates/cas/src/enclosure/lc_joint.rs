@@ -190,6 +190,24 @@ pub(crate) struct ScopedValue {
 /// Resource fault location for checked composition metadata.
 const AT: Location = Location::new("LC joint composition");
 
+/// Local joint replay charges are paid by either this helper or its typed owner.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(crate) enum JointOwner {
+    /// Charge local visits normally.
+    Ordinary,
+    /// Local visits belong to the enclosing typed tariff.
+    Lent,
+}
+
+/// Charge a joint-local step without suppressing a separately charged child.
+fn local_work(budget: &mut Budget, amount: u64, owner: JointOwner) -> Result<(), Fault> {
+    if owner == JointOwner::Ordinary {
+        budget.work(amount, AT)
+    } else {
+        Ok(())
+    }
+}
+
 /// One implication, never interchangeable with another direction.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Direction {
@@ -316,12 +334,21 @@ pub(crate) struct Relation {
 impl Relation {
     /// Count the boxed root and every retained vector allocation, including branches.
     pub(crate) fn retained_bytes(&self, budget: &mut Budget) -> Result<u64, Fault> {
+        self.retained_bytes_owned(budget, JointOwner::Ordinary)
+    }
+
+    /// Count concrete storage while lending the local traversal charge.
+    pub(crate) fn retained_bytes_owned(
+        &self,
+        budget: &mut Budget,
+        owner: JointOwner,
+    ) -> Result<u64, Fault> {
         budget.check(
             BudgetKind::StagedPayloadBytes,
             size_of::<&Self>() as u64,
             AT,
         )?;
-        budget.work(1, AT)?;
+        local_work(budget, 1, owner)?;
         let mut pending = Vec::new();
         pending.try_reserve(1).map_err(|_| Fault::allocation(AT))?;
         pending.push(self);
@@ -333,7 +360,11 @@ impl Relation {
                 (next as u64).saturating_mul(size_of::<&Self>() as u64),
                 AT,
             )?;
-            budget.work((node.alternatives.len() as u64).saturating_add(1), AT)?;
+            local_work(
+                budget,
+                (node.alternatives.len() as u64).saturating_add(1),
+                owner,
+            )?;
             pending
                 .try_reserve(node.alternatives.len())
                 .map_err(|_| Fault::allocation(AT))?;
@@ -380,10 +411,6 @@ const fn invalid() -> Fault {
 }
 
 /// Bound the simultaneously live proposal, checked nodes and temporary copies.
-#[expect(
-    clippy::too_many_lines,
-    reason = "the five forms share one topological record and proposal preflight"
-)]
 fn preflight(
     variables: u32,
     constraints: u32,
@@ -391,6 +418,31 @@ fn preflight(
     leaves: &[Leaf],
     nodes: &[Form],
     budget: &mut Budget,
+) -> Result<(), Fault> {
+    preflight_owned(
+        variables,
+        constraints,
+        predicates,
+        leaves,
+        nodes,
+        budget,
+        JointOwner::Ordinary,
+    )
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "the five forms share one topological record and proposal preflight"
+)]
+/// Apply the local step with explicit tariff ownership.
+fn preflight_owned(
+    variables: u32,
+    constraints: u32,
+    predicates: u32,
+    leaves: &[Leaf],
+    nodes: &[Form],
+    budget: &mut Budget,
+    owner: JointOwner,
 ) -> Result<(), Fault> {
     let overflow = || Fault::capacity(BudgetKind::StagedPayloadBytes, AT);
     let base_record = (size_of::<Relation>() as u64)
@@ -402,7 +454,7 @@ fn preflight(
         .checked_mul(size_of::<[u64; 4]>() as u64)
         .ok_or_else(overflow)?;
     budget.check(BudgetKind::StagedPayloadBytes, count_bytes, AT)?;
-    budget.work((nodes.len() as u64).saturating_add(2), AT)?;
+    local_work(budget, (nodes.len() as u64).saturating_add(2), owner)?;
     let mut counts: Vec<[u64; 4]> = Vec::new();
     counts
         .try_reserve_exact(nodes.len())
@@ -411,7 +463,7 @@ fn preflight(
     let mut largest_record = 0_u64;
     let mut proposal = (nodes.len() as u64).saturating_mul(size_of::<Form>() as u64);
     for form in nodes {
-        visit(budget)?;
+        local_work(budget, 1, owner)?;
         let prior = |index: u32| counts.get(index as usize).copied().ok_or_else(invalid);
         let count = match form {
             Form::Leaf { authority, .. } => [
@@ -436,7 +488,7 @@ fn preflight(
                 let mut total = first;
                 total[3] = 0;
                 for child in children {
-                    visit(budget)?;
+                    local_work(budget, 1, owner)?;
                     let branch = prior(*child)?;
                     for index in 0..3 {
                         total[index] = total[index]
@@ -543,7 +595,7 @@ fn preflight(
     }
     let mut authority = (leaves.len() as u64).saturating_mul(size_of::<Leaf>() as u64);
     for leaf in leaves {
-        visit(budget)?;
+        local_work(budget, 1, owner)?;
         authority = authority
             .saturating_add(leaf.premise.capacity() as u64)
             .saturating_add((leaf.variables.capacity() as u64).saturating_mul(4))
@@ -584,7 +636,17 @@ fn executed_coefficient_algebra(
     handle: &Handle,
     budget: &mut Budget,
 ) -> Result<(), Fault> {
-    visit(budget)?;
+    executed_coefficient_algebra_owned(cas, handle, budget, JointOwner::Ordinary)
+}
+
+/// Apply the local step with explicit tariff ownership.
+fn executed_coefficient_algebra_owned(
+    cas: &Cas,
+    handle: &Handle,
+    budget: &mut Budget,
+    owner: JointOwner,
+) -> Result<(), Fault> {
+    local_work(budget, 1, owner)?;
     let crate::solving::SolveDraft::CoefficientDomain(algebra) =
         crate::solving::graph::object(&cas.state, cas.checked(handle, budget)?, budget)?
     else {
@@ -603,7 +665,16 @@ fn executed_coefficient_algebra(
 
 /// Prepay temporary backing and each copied record before fallible acquisition.
 fn copy_items<T: Copy>(source: &[T], budget: &mut Budget) -> Result<Vec<T>, Fault> {
-    budget.work((source.len() as u64).saturating_add(2), AT)?;
+    copy_items_owned(source, budget, JointOwner::Ordinary)
+}
+
+/// Apply the local copy with explicit tariff ownership.
+fn copy_items_owned<T: Copy>(
+    source: &[T],
+    budget: &mut Budget,
+    owner: JointOwner,
+) -> Result<Vec<T>, Fault> {
+    local_work(budget, (source.len() as u64).saturating_add(2), owner)?;
     let mut result = Vec::new();
     result
         .try_reserve_exact(source.len())
@@ -614,7 +685,16 @@ fn copy_items<T: Copy>(source: &[T], budget: &mut Budget) -> Result<Vec<T>, Faul
 
 /// Copy checked retaining edges after reserving the complete destination and cleanup.
 fn clone_items<T: Clone>(source: &[T], budget: &mut Budget) -> Result<Vec<T>, Fault> {
-    budget.work((source.len() as u64).saturating_add(2), AT)?;
+    clone_items_owned(source, budget, JointOwner::Ordinary)
+}
+
+/// Apply the local copy with explicit tariff ownership.
+fn clone_items_owned<T: Clone>(
+    source: &[T],
+    budget: &mut Budget,
+    owner: JointOwner,
+) -> Result<Vec<T>, Fault> {
+    local_work(budget, (source.len() as u64).saturating_add(2), owner)?;
     let mut result = Vec::new();
     result
         .try_reserve_exact(source.len())
@@ -629,7 +709,17 @@ fn append_items<T: Copy>(
     source: &[T],
     budget: &mut Budget,
 ) -> Result<(), Fault> {
-    budget.work((source.len() as u64).saturating_add(2), AT)?;
+    append_items_owned(target, source, budget, JointOwner::Ordinary)
+}
+
+/// Apply the local copy with explicit tariff ownership.
+fn append_items_owned<T: Copy>(
+    target: &mut Vec<T>,
+    source: &[T],
+    budget: &mut Budget,
+    owner: JointOwner,
+) -> Result<(), Fault> {
+    local_work(budget, (source.len() as u64).saturating_add(2), owner)?;
     target
         .try_reserve(source.len())
         .map_err(|_| Fault::allocation(AT))?;
@@ -643,7 +733,17 @@ fn append_clones<T: Clone>(
     source: &[T],
     budget: &mut Budget,
 ) -> Result<(), Fault> {
-    budget.work((source.len() as u64).saturating_add(2), AT)?;
+    append_clones_owned(target, source, budget, JointOwner::Ordinary)
+}
+
+/// Apply the local copy with explicit tariff ownership.
+fn append_clones_owned<T: Clone>(
+    target: &mut Vec<T>,
+    source: &[T],
+    budget: &mut Budget,
+    owner: JointOwner,
+) -> Result<(), Fault> {
+    local_work(budget, (source.len() as u64).saturating_add(2), owner)?;
     target
         .try_reserve(source.len())
         .map_err(|_| Fault::allocation(AT))?;
@@ -653,12 +753,21 @@ fn append_clones<T: Clone>(
 
 /// Require every child parameter slot to carry a checked original reconstruction.
 fn reconstruction_complete(relation: &Relation, budget: &mut Budget) -> Result<(), Fault> {
-    visit(budget)?;
+    reconstruction_complete_owned(relation, budget, JointOwner::Ordinary)
+}
+
+/// Apply the local step with explicit tariff ownership.
+fn reconstruction_complete_owned(
+    relation: &Relation,
+    budget: &mut Budget,
+    owner: JointOwner,
+) -> Result<(), Fault> {
+    local_work(budget, 1, owner)?;
     if relation.domains.is_empty() || relation.values.len() != relation.parameter_map.len() {
         return Err(invalid());
     }
     for (value, original) in relation.values.iter().zip(&relation.parameter_map) {
-        visit(budget)?;
+        local_work(budget, 1, owner)?;
         if value.original != *original || value.family as usize >= relation.domains.len() {
             return Err(invalid());
         }
@@ -673,15 +782,27 @@ fn checked_permutation(
     entries: &[Handle],
     budget: &mut Budget,
 ) -> Result<Option<Vec<u32>>, Fault> {
-    visit(budget)?;
+    checked_permutation_owned(cas, family, entries, budget, JointOwner::Ordinary)
+}
+
+/// Apply the local step with explicit tariff ownership.
+fn checked_permutation_owned(
+    cas: &Cas,
+    family: &Handle,
+    entries: &[Handle],
+    budget: &mut Budget,
+    owner: JointOwner,
+) -> Result<Option<Vec<u32>>, Fault> {
+    local_work(budget, 1, owner)?;
     let coordinates = crate::solving::elementary::proof::coordinates(cas, family, budget)?;
     if coordinates.coordinates.len() != entries.len() {
         return Ok(None);
     }
     budget.check(BudgetKind::MatrixEntries, entries.len() as u64, AT)?;
-    budget.work(
+    local_work(
+        budget,
         (entries.len() as u64).saturating_mul(2).saturating_add(4),
-        AT,
+        owner,
     )?;
     let mut positions = Vec::new();
     let mut seen = Vec::new();
@@ -692,7 +813,7 @@ fn checked_permutation(
         .map_err(|_| Fault::allocation(AT))?;
     seen.resize(entries.len(), false);
     for entry in entries {
-        visit(budget)?;
+        local_work(budget, 1, owner)?;
         let expression = cas.state.expression(cas.checked(entry, budget)?, budget)?;
         let Operator::Bound { depth: 0, slot } = expression.operator else {
             return Ok(None);
@@ -721,6 +842,18 @@ fn original_faces(
     live: u64,
     budget: &mut Budget,
 ) -> Result<Vec<Guard>, Fault> {
+    original_faces_owned(cas, question, region, live, budget, JointOwner::Ordinary)
+}
+
+/// Apply the local step with explicit tariff ownership.
+fn original_faces_owned(
+    cas: &Cas,
+    question: &original::Question,
+    region: &Handle,
+    live: u64,
+    budget: &mut Budget,
+    owner: JointOwner,
+) -> Result<Vec<Guard>, Fault> {
     budget.check(
         BudgetKind::StagedPayloadBytes,
         live.saturating_add(
@@ -728,7 +861,7 @@ fn original_faces(
         ),
         AT,
     )?;
-    budget.work(2, AT)?;
+    local_work(budget, 2, owner)?;
     let mut guards = Vec::new();
     guards
         .try_reserve_exact(question.predicates.len())
@@ -739,7 +872,7 @@ fn original_faces(
         .admissible;
     let mut current = cas.checked(region, budget)?;
     for _ in 0..=question.predicates.len() {
-        visit(budget)?;
+        local_work(budget, 1, owner)?;
         if current == root {
             return Ok(guards);
         }
@@ -749,25 +882,27 @@ fn original_faces(
             RegionExpr::GuardFalse { base, predicate } => (*base, *predicate, false),
             _ => return Err(invalid()),
         };
-        budget.work(question.predicates.len() as u64, AT)?;
+        local_work(budget, question.predicates.len() as u64, owner)?;
         let index = question
             .predicates
             .iter()
             .position(|candidate| candidate.logical_id() == predicate)
             .ok_or_else(invalid)?;
-        original::predicate_support(
+        original::predicate_support_with_owner(
             cas,
             question,
             u32::try_from(index).map_err(|_| invalid())?,
             budget,
+            owner,
         )?;
-        add_guard(
+        add_guard_owned(
             &mut guards,
             Guard {
                 predicate: u32::try_from(index).map_err(|_| invalid())?,
                 positive,
             },
             budget,
+            owner,
         )?;
         current = base;
     }
@@ -776,34 +911,52 @@ fn original_faces(
 
 /// Copy a flat branch list with prepaid records and retaining edges.
 fn copy_alternatives(source: &[Relation], budget: &mut Budget) -> Result<Vec<Relation>, Fault> {
+    copy_alternatives_owned(source, budget, JointOwner::Ordinary)
+}
+
+/// Apply the local step with explicit tariff ownership.
+fn copy_alternatives_owned(
+    source: &[Relation],
+    budget: &mut Budget,
+    owner: JointOwner,
+) -> Result<Vec<Relation>, Fault> {
     budget.check(BudgetKind::MatrixEntries, source.len() as u64, AT)?;
-    budget.work((source.len() as u64).saturating_add(2), AT)?;
+    local_work(budget, (source.len() as u64).saturating_add(2), owner)?;
     let mut copies = Vec::new();
     copies
         .try_reserve_exact(source.len())
         .map_err(|_| Fault::allocation(AT))?;
     for branch in source {
-        visit(budget)?;
+        local_work(budget, 1, owner)?;
         if !branch.alternatives.is_empty() {
             return Err(invalid());
         }
-        copies.push(copy_relation(branch, budget)?);
+        copies.push(copy_relation_owned(branch, budget, owner)?);
     }
     Ok(copies)
 }
 
 /// Copy a checked node without unmetered vector allocations or visits.
 fn copy_relation(source: &Relation, budget: &mut Budget) -> Result<Relation, Fault> {
+    copy_relation_owned(source, budget, JointOwner::Ordinary)
+}
+
+/// Apply the local step with explicit tariff ownership.
+fn copy_relation_owned(
+    source: &Relation,
+    budget: &mut Budget,
+    owner: JointOwner,
+) -> Result<Relation, Fault> {
     Ok(Relation {
-        variables: copy_items(&source.variables, budget)?,
-        parameter_map: copy_items(&source.parameter_map, budget)?,
-        agreements: copy_items(&source.agreements, budget)?,
-        domains: clone_items(&source.domains, budget)?,
-        values: clone_items(&source.values, budget)?,
-        equalities: clone_items(&source.equalities, budget)?,
-        constraints: copy_items(&source.constraints, budget)?,
-        guards: copy_items(&source.guards, budget)?,
-        alternatives: copy_alternatives(&source.alternatives, budget)?,
+        variables: copy_items_owned(&source.variables, budget, owner)?,
+        parameter_map: copy_items_owned(&source.parameter_map, budget, owner)?,
+        agreements: copy_items_owned(&source.agreements, budget, owner)?,
+        domains: clone_items_owned(&source.domains, budget, owner)?,
+        values: clone_items_owned(&source.values, budget, owner)?,
+        equalities: clone_items_owned(&source.equalities, budget, owner)?,
+        constraints: copy_items_owned(&source.constraints, budget, owner)?,
+        guards: copy_items_owned(&source.guards, budget, owner)?,
+        alternatives: copy_alternatives_owned(&source.alternatives, budget, owner)?,
         scale: source
             .scale
             .as_ref()
@@ -815,9 +968,19 @@ fn copy_relation(source: &Relation, budget: &mut Budget) -> Result<Relation, Fau
 
 /// Check a complete strictly ascending index inventory.
 fn ordered(values: &[u32], bound: u32, budget: &mut Budget) -> Result<(), Fault> {
+    ordered_owned(values, bound, budget, JointOwner::Ordinary)
+}
+
+/// Apply the local step with explicit tariff ownership.
+fn ordered_owned(
+    values: &[u32],
+    bound: u32,
+    budget: &mut Budget,
+    owner: JointOwner,
+) -> Result<(), Fault> {
     let mut previous = None;
     for &value in values {
-        visit(budget)?;
+        local_work(budget, 1, owner)?;
         if value >= bound || previous.is_some_and(|p| value <= p) {
             return Err(invalid());
         }
@@ -828,14 +991,24 @@ fn ordered(values: &[u32], bound: u32, budget: &mut Budget) -> Result<(), Fault>
 
 /// Merge ordered original inventories without losing repeated child incidence.
 fn merge(left: &[u32], right: &[u32], budget: &mut Budget) -> Result<Vec<u32>, Fault> {
-    budget.work(2, AT)?;
+    merge_owned(left, right, budget, JointOwner::Ordinary)
+}
+
+/// Apply the local step with explicit tariff ownership.
+fn merge_owned(
+    left: &[u32],
+    right: &[u32],
+    budget: &mut Budget,
+    owner: JointOwner,
+) -> Result<Vec<u32>, Fault> {
+    local_work(budget, 2, owner)?;
     let mut output = Vec::new();
     output
         .try_reserve_exact(left.len().saturating_add(right.len()))
         .map_err(|_| Fault::allocation(AT))?;
     let (mut l, mut r) = (0, 0);
     while l < left.len() || r < right.len() {
-        visit(budget)?;
+        local_work(budget, 1, owner)?;
         match (left.get(l), right.get(r)) {
             (Some(&a), Some(&b)) if a < b => {
                 output.push(a);
@@ -866,12 +1039,22 @@ fn merge(left: &[u32], right: &[u32], budget: &mut Budget) -> Result<Vec<u32>, F
 
 /// Retain a compatible original Boolean face at its key position.
 fn add_guard(guards: &mut Vec<Guard>, guard: Guard, budget: &mut Budget) -> Result<(), Fault> {
-    budget.work((guards.len() as u64).saturating_add(1), AT)?;
+    add_guard_owned(guards, guard, budget, JointOwner::Ordinary)
+}
+
+/// Apply the local step with explicit tariff ownership.
+fn add_guard_owned(
+    guards: &mut Vec<Guard>,
+    guard: Guard,
+    budget: &mut Budget,
+    owner: JointOwner,
+) -> Result<(), Fault> {
+    local_work(budget, (guards.len() as u64).saturating_add(1), owner)?;
     match guards.binary_search_by_key(&guard.predicate, |item| item.predicate) {
         Ok(position) if guards[position] == guard => Ok(()),
         Ok(_) => Err(invalid()),
         Err(position) => {
-            budget.work(2, AT)?;
+            local_work(budget, 2, owner)?;
             guards.try_reserve(1).map_err(|_| Fault::allocation(AT))?;
             guards.insert(position, guard);
             Ok(())
@@ -880,10 +1063,6 @@ fn add_guard(guards: &mut Vec<Guard>, guard: Guard, budget: &mut Budget) -> Resu
 }
 
 /// Verify every finite guard assignment has a covering child.
-#[expect(
-    clippy::too_many_lines,
-    reason = "the retained branches and cited family theorem share one exhaustive coverage check"
-)]
 fn covered_union(
     children: &[u32],
     coverage: Option<u32>,
@@ -892,6 +1071,37 @@ fn covered_union(
     direction: Direction,
     max_expansion: u64,
     budget: &mut Budget,
+) -> Result<Relation, Fault> {
+    covered_union_owned(
+        children,
+        coverage,
+        leaves,
+        prior,
+        direction,
+        max_expansion,
+        budget,
+        JointOwner::Ordinary,
+    )
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "the retained branches and cited family theorem share one exhaustive coverage check"
+)]
+/// Apply the local step with explicit tariff ownership.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "coverage inputs have distinct roles"
+)]
+fn covered_union_owned(
+    children: &[u32],
+    coverage: Option<u32>,
+    leaves: &[Leaf],
+    prior: &[Relation],
+    direction: Direction,
+    max_expansion: u64,
+    budget: &mut Budget,
+    owner: JointOwner,
 ) -> Result<Relation, Fault> {
     if !matches!(
         direction,
@@ -902,24 +1112,26 @@ fn covered_union(
     ) {
         return Err(invalid());
     }
-    ordered(
+    ordered_owned(
         children,
         u32::try_from(prior.len()).map_err(|_| invalid())?,
         budget,
+        owner,
     )?;
     let first = prior.get(*children.first().ok_or_else(invalid)? as usize);
     let first = first.ok_or_else(invalid)?;
     let mut predicates = Vec::new();
     let mut alternatives = Vec::new();
     for &index in children {
-        visit(budget)?;
+        local_work(budget, 1, owner)?;
         let child = prior.get(index as usize).ok_or_else(invalid)?;
-        budget.work(
+        local_work(
+            budget,
             child
                 .variables
                 .len()
                 .saturating_add(child.constraints.len()) as u64,
-            AT,
+            owner,
         )?;
         if child.variables != first.variables || child.constraints != first.constraints {
             return Err(invalid());
@@ -930,7 +1142,7 @@ fn covered_union(
             child.alternatives.as_slice()
         };
         for branch in branches {
-            visit(budget)?;
+            local_work(budget, 1, owner)?;
             let branch_direction = if coverage.is_some() {
                 Direction::ParameterToOriginal
             } else {
@@ -939,34 +1151,35 @@ fn covered_union(
             if !branch.alternatives.is_empty() || branch.direction != branch_direction {
                 return Err(invalid());
             }
-            let mut retained = copy_relation(branch, budget)?;
+            let mut retained = copy_relation_owned(branch, budget, owner)?;
             if !child.alternatives.is_empty() {
                 for guard in &child.guards {
-                    add_guard(&mut retained.guards, *guard, budget)?;
+                    add_guard_owned(&mut retained.guards, *guard, budget, owner)?;
                 }
             }
             for guard in &retained.guards {
-                budget.work((predicates.len() as u64).saturating_add(1), AT)?;
+                local_work(budget, (predicates.len() as u64).saturating_add(1), owner)?;
                 if predicates.contains(&guard.predicate) {
                     continue;
                 }
-                budget.work(2, AT)?;
+                local_work(budget, 2, owner)?;
                 predicates
                     .try_reserve(1)
                     .map_err(|_| Fault::allocation(AT))?;
                 predicates.push(guard.predicate);
             }
             budget.check(BudgetKind::MatrixEntries, alternatives.len() as u64 + 1, AT)?;
-            budget.work(2, AT)?;
+            local_work(budget, 2, owner)?;
             alternatives
                 .try_reserve(1)
                 .map_err(|_| Fault::allocation(AT))?;
             alternatives.push(retained);
         }
     }
-    budget.work(
+    local_work(
+        budget,
         (predicates.len() as u64).saturating_mul(predicates.len() as u64),
-        AT,
+        owner,
     )?;
     predicates.sort_unstable();
     if let Some(authority) = coverage {
@@ -985,13 +1198,14 @@ fn covered_union(
         let expected_original = &theorem.variables;
         let mut found = false;
         for branch in &alternatives {
-            budget.work(
+            local_work(
+                budget,
                 (branch.guards.len() as u64)
                     .saturating_add(branch.domains.len().max(theorem.domains.len()) as u64)
                     .saturating_add(branch.values.len().max(theorem.values.len()) as u64)
                     .saturating_add(branch.parameter_map.len().max(expected_original.len()) as u64)
                     .saturating_add(1),
-                AT,
+                owner,
             )?;
             found |= branch.guards.is_empty()
                 && branch.domains == theorem.domains
@@ -1011,10 +1225,10 @@ fn covered_union(
         for assignment in 0..assignments {
             let mut covered = false;
             for branch in &alternatives {
-                visit(budget)?;
+                local_work(budget, 1, owner)?;
                 let mut matches = true;
                 for guard in &branch.guards {
-                    visit(budget)?;
+                    local_work(budget, 1, owner)?;
                     let bit = predicates
                         .binary_search(&guard.predicate)
                         .map_err(|_| invalid())?;
@@ -1033,13 +1247,13 @@ fn covered_union(
         }
     }
     Ok(Relation {
-        variables: copy_items(&first.variables, budget)?,
+        variables: copy_items_owned(&first.variables, budget, owner)?,
         parameter_map: Vec::new(),
         agreements: Vec::new(),
         domains: Vec::new(),
         values: Vec::new(),
         equalities: Vec::new(),
-        constraints: copy_items(&first.constraints, budget)?,
+        constraints: copy_items_owned(&first.constraints, budget, owner)?,
         guards: Vec::new(),
         alternatives,
         scale: None,
@@ -1050,12 +1264,8 @@ fn covered_union(
 /// Replay structural directions against counts fixed by the independent root.
 /// This private check cannot itself mint a graph-owned theorem or a physical witness.
 #[expect(
-    clippy::too_many_lines,
-    reason = "the five forms share one bounded child-before-parent traversal"
-)]
-#[expect(
     clippy::too_many_arguments,
-    reason = "independent root counts and original handles are checked separately"
+    reason = "root and counts are independent inputs"
 )]
 fn replay_relation_with_root(
     variables: u32,
@@ -1067,19 +1277,60 @@ fn replay_relation_with_root(
     max_expansion: u64,
     budget: &mut Budget,
 ) -> Result<Relation, Fault> {
-    visit(budget)?;
+    replay_relation_with_root_owned(
+        variables,
+        constraints,
+        predicates,
+        root,
+        leaves,
+        nodes,
+        max_expansion,
+        budget,
+        JointOwner::Ordinary,
+    )
+}
+
+/// Replay under explicit ownership of only the joint-local visits.
+#[expect(
+    clippy::too_many_lines,
+    reason = "the five forms share one bounded child-before-parent traversal"
+)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "independent root counts and original handles are checked separately"
+)]
+fn replay_relation_with_root_owned(
+    variables: u32,
+    constraints: u32,
+    predicates: u32,
+    root: Option<(&[Handle], &Handle)>,
+    leaves: &[Leaf],
+    nodes: &[Form],
+    max_expansion: u64,
+    budget: &mut Budget,
+    owner: JointOwner,
+) -> Result<Relation, Fault> {
+    local_work(budget, 1, owner)?;
     if nodes.is_empty() || constraints > predicates {
         return Err(invalid());
     }
     budget.check(BudgetKind::ProofNodes, nodes.len() as u64, AT)?;
-    preflight(variables, constraints, predicates, leaves, nodes, budget)?;
-    budget.work(2, AT)?;
+    preflight_owned(
+        variables,
+        constraints,
+        predicates,
+        leaves,
+        nodes,
+        budget,
+        owner,
+    )?;
+    local_work(budget, 2, owner)?;
     let mut checked: Vec<Relation> = Vec::new();
     checked
         .try_reserve_exact(nodes.len())
         .map_err(|_| Fault::allocation(AT))?;
     for form in nodes {
-        visit(budget)?;
+        local_work(budget, 1, owner)?;
         let relation = match form {
             Form::Leaf {
                 authority,
@@ -1089,17 +1340,18 @@ fn replay_relation_with_root(
                 constraints: conditions,
                 direction,
             } => {
-                ordered(inventory, variables, budget)?;
-                ordered(conditions, constraints, budget)?;
-                visit(budget)?;
+                ordered_owned(inventory, variables, budget, owner)?;
+                ordered_owned(conditions, constraints, budget, owner)?;
+                local_work(budget, 1, owner)?;
                 let leaf = leaves.get(*authority as usize).ok_or_else(invalid)?;
-                budget.work(
+                local_work(
+                    budget,
                     premise
                         .len()
                         .max(leaf.premise.len())
                         .saturating_add(inventory.len())
                         .saturating_add(conditions.len()) as u64,
-                    AT,
+                    owner,
                 )?;
                 if leaf.variables != *inventory
                     || leaf.constraints != *conditions
@@ -1110,14 +1362,14 @@ fn replay_relation_with_root(
                     return Err(invalid());
                 }
                 Relation {
-                    variables: copy_items(inventory, budget)?,
-                    parameter_map: copy_items(&leaf.parameter_map, budget)?,
+                    variables: copy_items_owned(inventory, budget, owner)?,
+                    parameter_map: copy_items_owned(&leaf.parameter_map, budget, owner)?,
                     agreements: Vec::new(),
-                    domains: clone_items(&leaf.domains, budget)?,
-                    values: clone_items(&leaf.values, budget)?,
+                    domains: clone_items_owned(&leaf.domains, budget, owner)?,
+                    values: clone_items_owned(&leaf.values, budget, owner)?,
                     equalities: Vec::new(),
-                    constraints: copy_items(conditions, budget)?,
-                    guards: copy_items(&leaf.guards, budget)?,
+                    constraints: copy_items_owned(conditions, budget, owner)?,
+                    guards: copy_items_owned(&leaf.guards, budget, owner)?,
                     alternatives: Vec::new(),
                     scale: leaf
                         .scale
@@ -1133,9 +1385,12 @@ fn replay_relation_with_root(
                 original_constraint,
                 direction,
             } => {
-                let mut relation =
-                    copy_relation(checked.get(*child as usize).ok_or_else(invalid)?, budget)?;
-                visit(budget)?;
+                let mut relation = copy_relation_owned(
+                    checked.get(*child as usize).ok_or_else(invalid)?,
+                    budget,
+                    owner,
+                )?;
+                local_work(budget, 1, owner)?;
                 if guard.predicate >= predicates || relation.direction != *direction {
                     return Err(invalid());
                 }
@@ -1150,10 +1405,10 @@ fn replay_relation_with_root(
                         return Err(invalid());
                     }
                     if relation.alternatives.is_empty() {
-                        reconstruction_complete(&relation, budget)?;
+                        reconstruction_complete_owned(&relation, budget, owner)?;
                     } else {
                         for branch in &relation.alternatives {
-                            reconstruction_complete(branch, budget)?;
+                            reconstruction_complete_owned(branch, budget, owner)?;
                         }
                     }
                     if relation.variables.len() != variables as usize {
@@ -1165,9 +1420,9 @@ fn replay_relation_with_root(
                         return Err(invalid());
                     }
                     relation.constraints =
-                        merge(&relation.constraints, &[guard.predicate], budget)?;
+                        merge_owned(&relation.constraints, &[guard.predicate], budget, owner)?;
                 }
-                add_guard(&mut relation.guards, *guard, budget)?;
+                add_guard_owned(&mut relation.guards, *guard, budget, owner)?;
                 relation
             }
             Form::ChangeOfCoordinates {
@@ -1177,8 +1432,11 @@ fn replay_relation_with_root(
                 theorem,
                 direction,
             } => {
-                let mut relation =
-                    copy_relation(checked.get(*child as usize).ok_or_else(invalid)?, budget)?;
+                let mut relation = copy_relation_owned(
+                    checked.get(*child as usize).ok_or_else(invalid)?,
+                    budget,
+                    owner,
+                )?;
                 if *direction == Direction::Projection || relation.scale.is_some() {
                     return Err(invalid());
                 }
@@ -1186,7 +1444,7 @@ fn replay_relation_with_root(
                     return Err(invalid());
                 }
                 if let Some(authority) = theorem {
-                    visit(budget)?;
+                    local_work(budget, 1, owner)?;
                     let theorem = leaves.get(*authority as usize).ok_or_else(invalid)?;
                     let Some(Form::Leaf {
                         authority: child_authority,
@@ -1196,7 +1454,8 @@ fn replay_relation_with_root(
                         return Err(invalid());
                     };
                     let child_leaf = leaves.get(*child_authority as usize).ok_or_else(invalid)?;
-                    budget.work(
+                    local_work(
+                        budget,
                         theorem
                             .premise
                             .len()
@@ -1205,7 +1464,7 @@ fn replay_relation_with_root(
                             .saturating_add(relation.constraints.len())
                             .saturating_add(relation.parameter_map.len())
                             as u64,
-                        AT,
+                        owner,
                     )?;
                     if theorem.recipe != Recipe::SolveTransport
                         || child_leaf.recipe != Recipe::SolveTransport
@@ -1220,8 +1479,8 @@ fn replay_relation_with_root(
                     {
                         return Err(invalid());
                     }
-                    relation.domains = clone_items(&theorem.domains, budget)?;
-                    relation.values = clone_items(&theorem.values, budget)?;
+                    relation.domains = clone_items_owned(&theorem.domains, budget, owner)?;
+                    relation.values = clone_items_owned(&theorem.values, budget, owner)?;
                     if !forward.is_empty() || !reverse.is_empty() {
                         let n = theorem.variables.len();
                         if theorem.permutation.as_deref() != Some(forward.as_slice())
@@ -1231,7 +1490,11 @@ fn replay_relation_with_root(
                         {
                             return Err(invalid());
                         }
-                        budget.work((n as u64).saturating_mul(2).saturating_add(4), AT)?;
+                        local_work(
+                            budget,
+                            (n as u64).saturating_mul(2).saturating_add(4),
+                            owner,
+                        )?;
                         let mut mapped = Vec::new();
                         let mut reconstructed = Vec::new();
                         mapped
@@ -1241,7 +1504,7 @@ fn replay_relation_with_root(
                             .try_reserve_exact(n)
                             .map_err(|_| Fault::allocation(AT))?;
                         for (slot, &source) in reverse.iter().enumerate() {
-                            visit(budget)?;
+                            local_work(budget, 1, owner)?;
                             let source = source as usize;
                             if source >= n || forward[source] as usize != slot {
                                 return Err(invalid());
@@ -1260,7 +1523,7 @@ fn replay_relation_with_root(
                 if relation.direction != *direction {
                     return Err(invalid());
                 }
-                budget.work(forward.len() as u64, AT)?;
+                local_work(budget, forward.len() as u64, owner)?;
                 if *direction != Direction::OriginalToCover
                     && forward.iter().enumerate().any(|(i, &j)| i != j as usize)
                 {
@@ -1271,25 +1534,25 @@ fn replay_relation_with_root(
                     return Err(invalid());
                 }
                 let mut seen = Vec::new();
-                budget.work(2, AT)?;
+                local_work(budget, 2, owner)?;
                 seen.try_reserve_exact(n)
                     .map_err(|_| Fault::allocation(AT))?;
                 seen.resize(n, false);
                 for (i, &j) in forward.iter().enumerate() {
-                    visit(budget)?;
+                    local_work(budget, 1, owner)?;
                     let j = j as usize;
                     if j >= n || seen[j] || reverse[j] as usize != i {
                         return Err(invalid());
                     }
                     seen[j] = true;
                 }
-                let previous = copy_items(&relation.parameter_map, budget)?;
+                let previous = copy_items_owned(&relation.parameter_map, budget, owner)?;
                 for (slot, &source) in forward.iter().enumerate() {
-                    visit(budget)?;
+                    local_work(budget, 1, owner)?;
                     relation.parameter_map[slot] = previous[source as usize];
                 }
                 for agreement in &mut relation.agreements {
-                    visit(budget)?;
+                    local_work(budget, 1, owner)?;
                     agreement[0] = reverse[agreement[0] as usize];
                     agreement[1] = reverse[agreement[1] as usize];
                     if agreement[0] > agreement[1] {
@@ -1302,7 +1565,7 @@ fn replay_relation_with_root(
                 children,
                 coverage,
                 direction,
-            } => covered_union(
+            } => covered_union_owned(
                 children,
                 *coverage,
                 leaves,
@@ -1310,6 +1573,7 @@ fn replay_relation_with_root(
                 *direction,
                 max_expansion,
                 budget,
+                owner,
             )?,
             Form::Join {
                 left,
@@ -1331,7 +1595,7 @@ fn replay_relation_with_root(
                     // admitted coefficient point. Complete reverse recovery of
                     // that same tuple places a parameter in the guarded family.
                     // Both leaf embeddings were checked against this root.
-                    visit(budget)?;
+                    local_work(budget, 1, owner)?;
                     let member = matches!(
                         left_node,
                         Form::Leaf {
@@ -1348,9 +1612,10 @@ fn replay_relation_with_root(
                             ..
                         }
                     );
-                    budget.work(
+                    local_work(
+                        budget,
                         (left.variables.len() as u64).saturating_add(left.constraints.len() as u64),
-                        AT,
+                        owner,
                     )?;
                     let same_root = left.variables == right.variables
                         && left.constraints == right.constraints
@@ -1370,7 +1635,7 @@ fn replay_relation_with_root(
                     if !member || !recovery || !same_root || !exact_children || !plain_join {
                         return Err(invalid());
                     }
-                    let mut relation = copy_relation(right, budget)?;
+                    let mut relation = copy_relation_owned(right, budget, owner)?;
                     relation.direction = Direction::Existence;
                     checked.push(relation);
                     continue;
@@ -1385,16 +1650,16 @@ fn replay_relation_with_root(
                 if *direction != Direction::OriginalToCover && !reconstructing {
                     return Err(invalid());
                 }
-                ordered(omitted, variables, budget)?;
-                ordered(residuals, constraints, budget)?;
-                let children = merge(&left.variables, &right.variables, budget)?;
-                budget.work(2, AT)?;
+                ordered_owned(omitted, variables, budget, owner)?;
+                ordered_owned(residuals, constraints, budget, owner)?;
+                let children = merge_owned(&left.variables, &right.variables, budget, owner)?;
+                local_work(budget, 2, owner)?;
                 let mut common = Vec::new();
                 common
                     .try_reserve_exact(left.variables.len().min(right.variables.len()))
                     .map_err(|_| Fault::allocation(AT))?;
                 for &variable in &left.variables {
-                    budget.work(right.variables.len() as u64 + 1, AT)?;
+                    local_work(budget, right.variables.len() as u64 + 1, owner)?;
                     if right.variables.contains(&variable) {
                         common.push(variable);
                     }
@@ -1403,7 +1668,7 @@ fn replay_relation_with_root(
                     return Err(invalid());
                 }
                 for (pair, original) in shared.iter().zip(&common) {
-                    visit(budget)?;
+                    local_work(budget, 1, owner)?;
                     let left_coordinate = left.parameter_map.get(pair[0] as usize);
                     let right_coordinate = right.parameter_map.get(pair[1] as usize);
                     if left_coordinate != Some(original) || right_coordinate != Some(original) {
@@ -1411,19 +1676,19 @@ fn replay_relation_with_root(
                     }
                 }
                 for variable in omitted {
-                    visit(budget)?;
+                    local_work(budget, 1, owner)?;
                     if children.binary_search(variable).is_ok() {
                         return Err(invalid());
                     }
                 }
                 let right_offset = u32::try_from(left.parameter_map.len())
                     .map_err(|_| Fault::capacity(BudgetKind::MatrixEntries, AT))?;
-                let mut parameter_map = copy_items(&left.parameter_map, budget)?;
-                append_items(&mut parameter_map, &right.parameter_map, budget)?;
-                append_items(&mut parameter_map, omitted, budget)?;
-                let mut agreements = copy_items(&left.agreements, budget)?;
+                let mut parameter_map = copy_items_owned(&left.parameter_map, budget, owner)?;
+                append_items_owned(&mut parameter_map, &right.parameter_map, budget, owner)?;
+                append_items_owned(&mut parameter_map, omitted, budget, owner)?;
+                let mut agreements = copy_items_owned(&left.agreements, budget, owner)?;
                 let additional = right.agreements.len().saturating_add(shared.len());
-                budget.work((additional as u64).saturating_add(2), AT)?;
+                local_work(budget, (additional as u64).saturating_add(2), owner)?;
                 agreements
                     .try_reserve(additional)
                     .map_err(|_| Fault::allocation(AT))?;
@@ -1445,39 +1710,42 @@ fn replay_relation_with_root(
                             .ok_or_else(|| Fault::capacity(BudgetKind::MatrixEntries, AT))?,
                     ]);
                 }
-                budget.work(
+                local_work(
+                    budget,
                     (agreements.len() as u64).saturating_mul(agreements.len() as u64),
-                    AT,
+                    owner,
                 )?;
                 agreements.sort_unstable();
                 agreements.dedup();
-                let mut guards = copy_items(&left.guards, budget)?;
+                let mut guards = copy_items_owned(&left.guards, budget, owner)?;
                 for &guard in &right.guards {
-                    add_guard(&mut guards, guard, budget)?;
+                    add_guard_owned(&mut guards, guard, budget, owner)?;
                 }
                 for &predicate in residuals {
-                    add_guard(
+                    add_guard_owned(
                         &mut guards,
                         Guard {
                             predicate,
                             positive: true,
                         },
                         budget,
+                        owner,
                     )?;
                 }
-                let child_constraints = merge(&left.constraints, &right.constraints, budget)?;
+                let child_constraints =
+                    merge_owned(&left.constraints, &right.constraints, budget, owner)?;
                 let mut domains = Vec::new();
                 let mut values = Vec::new();
                 let mut equalities = Vec::new();
                 if reconstructing {
-                    reconstruction_complete(left, budget)?;
-                    reconstruction_complete(right, budget)?;
-                    domains = clone_items(&left.domains, budget)?;
-                    append_clones(&mut domains, &right.domains, budget)?;
-                    values = clone_items(&left.values, budget)?;
+                    reconstruction_complete_owned(left, budget, owner)?;
+                    reconstruction_complete_owned(right, budget, owner)?;
+                    domains = clone_items_owned(&left.domains, budget, owner)?;
+                    append_clones_owned(&mut domains, &right.domains, budget, owner)?;
+                    values = clone_items_owned(&left.values, budget, owner)?;
                     let family_offset = u32::try_from(left.domains.len())
                         .map_err(|_| Fault::capacity(BudgetKind::MatrixEntries, AT))?;
-                    budget.work((right.values.len() as u64).saturating_add(2), AT)?;
+                    local_work(budget, (right.values.len() as u64).saturating_add(2), owner)?;
                     values
                         .try_reserve(right.values.len())
                         .map_err(|_| Fault::allocation(AT))?;
@@ -1489,12 +1757,13 @@ fn replay_relation_with_root(
                             .ok_or_else(|| Fault::capacity(BudgetKind::MatrixEntries, AT))?;
                         values.push(renamed);
                     }
-                    equalities = clone_items(&left.equalities, budget)?;
-                    budget.work(
+                    equalities = clone_items_owned(&left.equalities, budget, owner)?;
+                    local_work(
+                        budget,
                         (right.equalities.len() as u64)
                             .saturating_add(shared.len() as u64)
                             .saturating_add(2),
-                        AT,
+                        owner,
                     )?;
                     equalities
                         .try_reserve(right.equalities.len().saturating_add(shared.len()))
@@ -1510,7 +1779,7 @@ fn replay_relation_with_root(
                         equalities.push(renamed);
                     }
                     for (pair, original) in shared.iter().zip(&common) {
-                        visit(budget)?;
+                        local_work(budget, 1, owner)?;
                         let left_value = left.values.get(pair[0] as usize).ok_or_else(invalid)?;
                         let right_value = values
                             .get(left.values.len().saturating_add(pair[1] as usize))
@@ -1520,17 +1789,19 @@ fn replay_relation_with_root(
                         }
                         equalities.push([left_value.clone(), right_value.clone()]);
                     }
-                    budget.work(
+                    local_work(
+                        budget,
                         (equalities.len() as u64).saturating_mul(equalities.len() as u64),
-                        AT,
+                        owner,
                     )?;
                     equalities
                         .sort_by_key(|pair| (pair[0].original, pair[0].family, pair[1].family));
                     if !omitted.is_empty() {
                         let (root_variables, root_region) = root.ok_or_else(invalid)?;
-                        budget.work(
+                        local_work(
+                            budget,
                             (omitted.len() as u64).saturating_mul(2).saturating_add(4),
-                            AT,
+                            owner,
                         )?;
                         domains
                             .try_reserve(omitted.len())
@@ -1561,13 +1832,13 @@ fn replay_relation_with_root(
                     budget.check(BudgetKind::MatrixEntries, equalities.len() as u64, AT)?;
                 }
                 Relation {
-                    variables: merge(&children, omitted, budget)?,
+                    variables: merge_owned(&children, omitted, budget, owner)?,
                     parameter_map,
                     agreements,
                     domains,
                     values,
                     equalities,
-                    constraints: merge(&child_constraints, residuals, budget)?,
+                    constraints: merge_owned(&child_constraints, residuals, budget, owner)?,
                     guards,
                     alternatives: Vec::new(),
                     scale: None,
@@ -1578,7 +1849,7 @@ fn replay_relation_with_root(
         checked.push(relation);
     }
     let root = checked.last().ok_or_else(invalid)?;
-    budget.work(root.guards.len() as u64, AT)?;
+    local_work(budget, root.guards.len() as u64, owner)?;
     let unresolved_guard = root.direction != Direction::ParameterToOriginal
         && root
             .guards
@@ -1668,27 +1939,38 @@ fn replay(
 }
 
 /// Authenticate child authority against the independently supplied original question.
-#[expect(
-    clippy::too_many_lines,
-    reason = "both checked child recipes retain their independent closure and root embedding"
-)]
 fn checked_leaves(
     cas: &Cas,
     question: &original::Question,
     authorities: &[Authority<'_>],
     budget: &mut Budget,
 ) -> Result<Vec<Leaf>, Fault> {
-    visit(budget)?;
+    checked_leaves_with_owner(cas, question, authorities, budget, JointOwner::Ordinary)
+}
+
+/// Authenticate child authority while lending only joint-local visits.
+#[expect(
+    clippy::too_many_lines,
+    reason = "both checked child recipes retain their independent closure and root embedding"
+)]
+fn checked_leaves_with_owner(
+    cas: &Cas,
+    question: &original::Question,
+    authorities: &[Authority<'_>],
+    budget: &mut Budget,
+    owner: JointOwner,
+) -> Result<Vec<Leaf>, Fault> {
+    local_work(budget, 1, owner)?;
     budget.check(BudgetKind::ProofNodes, authorities.len() as u64, AT)?;
     let mut live = (authorities.len() as u64).saturating_mul(size_of::<Leaf>() as u64);
     budget.check(BudgetKind::StagedPayloadBytes, live, AT)?;
     let mut leaves = Vec::new();
-    budget.work(2, AT)?;
+    local_work(budget, 2, owner)?;
     leaves
         .try_reserve_exact(authorities.len())
         .map_err(|_| Fault::allocation(AT))?;
     for authority in authorities {
-        visit(budget)?;
+        local_work(budget, 1, owner)?;
         match authority {
             Authority::SourceSubstitution(receipt) => {
                 budget.check(
@@ -1722,7 +2004,7 @@ fn checked_leaves(
                     )
                     .saturating_add(source.targets.len())
                     .saturating_add(1);
-                budget.work(fixed as u64, AT)?;
+                local_work(budget, fixed as u64, owner)?;
                 if source.context != question.context
                     || source.targets.as_slice() != question.queries
                     || source
@@ -1734,7 +2016,7 @@ fn checked_leaves(
                 }
                 let mut variables = Vec::new();
                 let mut parameter_map = Vec::new();
-                budget.work(2, AT)?;
+                local_work(budget, 2, owner)?;
                 variables
                     .try_reserve_exact(question.variables.len())
                     .map_err(|_| Fault::allocation(AT))?;
@@ -1742,7 +2024,7 @@ fn checked_leaves(
                     .try_reserve_exact(source.sources.len())
                     .map_err(|_| Fault::allocation(AT))?;
                 for handle in &source.sources {
-                    visit(budget)?;
+                    local_work(budget, 1, owner)?;
                     let index = question
                         .variables
                         .iter()
@@ -1751,19 +2033,19 @@ fn checked_leaves(
                     parameter_map.push(u32::try_from(index).map_err(|_| invalid())?);
                 }
                 for (index, handle) in question.variables.iter().enumerate() {
-                    budget.work(source.sources.len() as u64 + 1, AT)?;
+                    local_work(budget, source.sources.len() as u64 + 1, owner)?;
                     if source.sources.contains(handle) {
                         variables.push(u32::try_from(index).map_err(|_| invalid())?);
                     }
                 }
                 let mut constraints = Vec::new();
-                budget.work(2, AT)?;
+                local_work(budget, 2, owner)?;
                 constraints
                     .try_reserve_exact(question.constraints.len())
                     .map_err(|_| Fault::allocation(AT))?;
                 let mut next: usize = 0;
                 for constraint in &source.constraints {
-                    visit(budget)?;
+                    local_work(budget, 1, owner)?;
                     let Some(offset) = question.constraints[next..]
                         .iter()
                         .position(|original| original == constraint)
@@ -1825,11 +2107,22 @@ fn checked_leaves(
                 let SolveStatement::Member(member) = statement.as_ref() else {
                     return Err(invalid());
                 };
-                original::solve_embedding(cas, question, &member.problem, budget)?;
+                original::solve_embedding_with_owner(
+                    cas,
+                    question,
+                    &member.problem,
+                    budget,
+                    owner,
+                )?;
                 let problem =
                     crate::solving::elementary::proof::problem(cas, &member.problem, budget)?;
                 if *direction == Direction::Existence {
-                    executed_coefficient_algebra(cas, &problem.coefficient_domain, budget)?;
+                    executed_coefficient_algebra_owned(
+                        cas,
+                        &problem.coefficient_domain,
+                        budget,
+                        owner,
+                    )?;
                 }
                 let tuple = crate::solving::elementary::proof::tuple(cas, &member.tuple, budget)?;
                 let region = cas
@@ -1861,10 +2154,14 @@ fn checked_leaves(
                     live.saturating_add(coefficient_count.saturating_mul(384)),
                     AT,
                 )?;
-                budget.work(coefficient_count.saturating_mul(2).saturating_add(1), AT)?;
+                local_work(
+                    budget,
+                    coefficient_count.saturating_mul(2).saturating_add(1),
+                    owner,
+                )?;
                 let mut allowed = std::collections::BTreeSet::new();
                 for coordinate in &coefficients.coordinates {
-                    visit(budget)?;
+                    local_work(budget, 1, owner)?;
                     if *direction == Direction::Existence
                         && !matches!(
                             coordinate.field,
@@ -1876,7 +2173,7 @@ fn checked_leaves(
                     allowed.insert(coordinate.key.as_str());
                 }
                 for expression in &tuple.entries {
-                    visit(budget)?;
+                    local_work(budget, 1, owner)?;
                     crate::solving::graph::free_keys(
                         &cas.state, expression, &allowed, true, budget,
                     )
@@ -1897,8 +2194,8 @@ fn checked_leaves(
                         )
                         .saturating_add(size_of::<FamilyDomain>() as u64);
                 budget.check(BudgetKind::StagedPayloadBytes, next_live, AT)?;
-                budget.work(8, AT)?;
-                let premise = copy_items(&witness.bytes, budget)?;
+                local_work(budget, 8, owner)?;
+                let premise = copy_items_owned(&witness.bytes, budget, owner)?;
                 let mut variables = Vec::new();
                 let mut constraints = Vec::new();
                 let mut values = Vec::new();
@@ -1916,7 +2213,7 @@ fn checked_leaves(
                     .try_reserve_exact(1)
                     .map_err(|_| Fault::allocation(AT))?;
                 for (index, expression) in tuple.entries.iter().enumerate() {
-                    visit(budget)?;
+                    local_work(budget, 1, owner)?;
                     let original = u32::try_from(index).map_err(|_| invalid())?;
                     variables.push(original);
                     values.push(ScopedValue {
@@ -1926,7 +2223,7 @@ fn checked_leaves(
                     });
                 }
                 for index in 0..question.constraints.len() {
-                    visit(budget)?;
+                    local_work(budget, 1, owner)?;
                     constraints.push(u32::try_from(index).map_err(|_| invalid())?);
                 }
                 domains.push(FamilyDomain::Member {
@@ -1937,7 +2234,7 @@ fn checked_leaves(
                 leaves.push(Leaf {
                     recipe: Recipe::SolveMembership,
                     premise,
-                    parameter_map: copy_items(&variables, budget)?,
+                    parameter_map: copy_items_owned(&variables, budget, owner)?,
                     variables,
                     constraints,
                     guards: Vec::new(),
@@ -1976,7 +2273,13 @@ fn checked_leaves(
                 let SolveStatement::Equivalent(equivalence) = statement.as_ref() else {
                     return Err(invalid());
                 };
-                original::solve_embedding(cas, question, &equivalence.source, budget)?;
+                original::solve_embedding_with_owner(
+                    cas,
+                    question,
+                    &equivalence.source,
+                    budget,
+                    owner,
+                )?;
                 let source =
                     crate::solving::elementary::proof::problem(cas, &equivalence.source, budget)?;
                 let reconstruction =
@@ -2019,10 +2322,10 @@ fn checked_leaves(
                         0
                     });
                 budget.check(BudgetKind::StagedPayloadBytes, next_live, AT)?;
-                let premise = copy_items(&witness.bytes, budget)?;
+                let premise = copy_items_owned(&witness.bytes, budget, owner)?;
                 let mut variables = Vec::new();
                 let mut constraints = Vec::new();
-                budget.work(4, AT)?;
+                local_work(budget, 4, owner)?;
                 variables
                     .try_reserve_exact(question.variables.len())
                     .map_err(|_| Fault::allocation(AT))?;
@@ -2030,20 +2333,25 @@ fn checked_leaves(
                     .try_reserve_exact(question.constraints.len())
                     .map_err(|_| Fault::allocation(AT))?;
                 for index in 0..question.variables.len() {
-                    visit(budget)?;
+                    local_work(budget, 1, owner)?;
                     variables.push(u32::try_from(index).map_err(|_| invalid())?);
                 }
                 for index in 0..question.constraints.len() {
-                    visit(budget)?;
+                    local_work(budget, 1, owner)?;
                     constraints.push(u32::try_from(index).map_err(|_| invalid())?);
                 }
                 let mut domains = Vec::new();
                 let mut values = Vec::new();
                 let mut permutation = None;
                 if value_count > 0 {
-                    permutation =
-                        checked_permutation(cas, &reconstruction.family, &body.entries, budget)?;
-                    budget.work((value_count as u64).saturating_add(5), AT)?;
+                    permutation = checked_permutation_owned(
+                        cas,
+                        &reconstruction.family,
+                        &body.entries,
+                        budget,
+                        owner,
+                    )?;
+                    local_work(budget, (value_count as u64).saturating_add(5), owner)?;
                     domains
                         .try_reserve_exact(1)
                         .map_err(|_| Fault::allocation(AT))?;
@@ -2068,7 +2376,7 @@ fn checked_leaves(
                 leaves.push(Leaf {
                     recipe: Recipe::SolveTransport,
                     premise,
-                    parameter_map: copy_items(&variables, budget)?,
+                    parameter_map: copy_items_owned(&variables, budget, owner)?,
                     variables,
                     constraints,
                     guards: Vec::new(),
@@ -2107,7 +2415,13 @@ fn checked_leaves(
                 let SolveStatement::FamilyCoverage(coverage) = statement.as_ref() else {
                     return Err(invalid());
                 };
-                original::solve_embedding(cas, question, &coverage.problem, budget)?;
+                original::solve_embedding_with_owner(
+                    cas,
+                    question,
+                    &coverage.problem,
+                    budget,
+                    owner,
+                )?;
                 let problem =
                     crate::solving::elementary::proof::problem(cas, &coverage.problem, budget)?;
                 let family =
@@ -2131,7 +2445,12 @@ fn checked_leaves(
                     {
                         return Err(invalid());
                     }
-                    executed_coefficient_algebra(cas, &problem.coefficient_domain, budget)?;
+                    executed_coefficient_algebra_owned(
+                        cas,
+                        &problem.coefficient_domain,
+                        budget,
+                        owner,
+                    )?;
                     // Ambient products of executed fields are inhabited. A guarded
                     // coefficient or parameter region needs separate nonemptiness
                     // evidence before this universal family proves existence. The
@@ -2142,7 +2461,7 @@ fn checked_leaves(
                         (&problem.region, &problem.coefficients, &[][..]),
                         (&family.region, &family.family, body.scope.as_slice()),
                     ] {
-                        visit(budget)?;
+                        local_work(budget, 1, owner)?;
                         let region = cas.state.region(cas.checked(handle, budget)?, budget)?;
                         if region.scope != scope
                             || !matches!(region.expression, RegionExpr::Ambient)
@@ -2160,7 +2479,7 @@ fn checked_leaves(
                             budget,
                         )?;
                         for coordinate in &product.coordinates {
-                            visit(budget)?;
+                            local_work(budget, 1, owner)?;
                             if !matches!(
                                 coordinate.field,
                                 Field::Rational | Field::Real | Field::Complex
@@ -2180,12 +2499,12 @@ fn checked_leaves(
                     )
                     .saturating_add(size_of::<FamilyDomain>() as u64);
                 budget.check(BudgetKind::StagedPayloadBytes, next_live, AT)?;
-                let premise = copy_items(&witness.bytes, budget)?;
+                let premise = copy_items_owned(&witness.bytes, budget, owner)?;
                 let mut variables = Vec::new();
                 let mut constraints = Vec::new();
                 let mut values = Vec::new();
                 let mut domains = Vec::new();
-                budget.work(8, AT)?;
+                local_work(budget, 8, owner)?;
                 variables
                     .try_reserve_exact(question.variables.len())
                     .map_err(|_| Fault::allocation(AT))?;
@@ -2199,7 +2518,7 @@ fn checked_leaves(
                     .try_reserve_exact(1)
                     .map_err(|_| Fault::allocation(AT))?;
                 for (index, expression) in body.entries.iter().enumerate() {
-                    visit(budget)?;
+                    local_work(budget, 1, owner)?;
                     let original = u32::try_from(index).map_err(|_| invalid())?;
                     variables.push(original);
                     values.push(ScopedValue {
@@ -2209,7 +2528,7 @@ fn checked_leaves(
                     });
                 }
                 for index in 0..question.constraints.len() {
-                    visit(budget)?;
+                    local_work(budget, 1, owner)?;
                     constraints.push(u32::try_from(index).map_err(|_| invalid())?);
                 }
                 domains.push(FamilyDomain::Checked {
@@ -2219,11 +2538,12 @@ fn checked_leaves(
                     region: family.region.clone(),
                     recovery: coverage.recovery.clone(),
                 });
-                let permutation = checked_permutation(cas, &family.family, &body.entries, budget)?;
+                let permutation =
+                    checked_permutation_owned(cas, &family.family, &body.entries, budget, owner)?;
                 leaves.push(Leaf {
                     recipe: Recipe::FamilyCoverage,
                     premise,
-                    parameter_map: copy_items(&variables, budget)?,
+                    parameter_map: copy_items_owned(&variables, budget, owner)?,
                     variables,
                     constraints,
                     guards: Vec::new(),
@@ -2265,8 +2585,15 @@ fn checked_leaves(
                 let SolveStatement::Coverage(coverage) = statement.as_ref() else {
                     return Err(invalid());
                 };
-                original::solve_embedding(cas, question, &coverage.problem, budget)?;
-                let guards = original_faces(cas, question, &coverage.region, live, budget)?;
+                original::solve_embedding_with_owner(
+                    cas,
+                    question,
+                    &coverage.problem,
+                    budget,
+                    owner,
+                )?;
+                let guards =
+                    original_faces_owned(cas, question, &coverage.region, live, budget, owner)?;
                 let crate::solving::SolveDraft::SolutionSet(set) = crate::solving::graph::object(
                     &cas.state,
                     cas.checked(&coverage.set, budget)?,
@@ -2279,7 +2606,7 @@ fn checked_leaves(
                     return Err(invalid());
                 }
                 for branch in &set.branches {
-                    visit(budget)?;
+                    local_work(budget, 1, owner)?;
                     let crate::solving::SolveDraft::SolutionBranch(branch) =
                         crate::solving::graph::object(
                             &cas.state,
@@ -2310,8 +2637,8 @@ fn checked_leaves(
                         (guards.capacity() as u64).saturating_mul(size_of::<Guard>() as u64),
                     );
                 budget.check(BudgetKind::StagedPayloadBytes, next_live, AT)?;
-                budget.work(4, AT)?;
-                let premise = copy_items(&witness.bytes, budget)?;
+                local_work(budget, 4, owner)?;
+                let premise = copy_items_owned(&witness.bytes, budget, owner)?;
                 let mut variables = Vec::new();
                 let mut constraints = Vec::new();
                 variables
@@ -2321,11 +2648,11 @@ fn checked_leaves(
                     .try_reserve_exact(question.constraints.len())
                     .map_err(|_| Fault::allocation(AT))?;
                 for index in 0..question.variables.len() {
-                    visit(budget)?;
+                    local_work(budget, 1, owner)?;
                     variables.push(u32::try_from(index).map_err(|_| invalid())?);
                 }
                 for index in 0..question.constraints.len() {
-                    visit(budget)?;
+                    local_work(budget, 1, owner)?;
                     constraints.push(u32::try_from(index).map_err(|_| invalid())?);
                 }
                 leaves.push(Leaf {
@@ -2358,7 +2685,7 @@ fn checked_leaves(
                             .saturating_mul(size_of::<u32>() as u64),
                     );
                 budget.check(BudgetKind::StagedPayloadBytes, next_live, AT)?;
-                budget.work(4, AT)?;
+                local_work(budget, 4, owner)?;
                 let mut variables = Vec::new();
                 let mut constraints = Vec::new();
                 variables
@@ -2368,11 +2695,11 @@ fn checked_leaves(
                     .try_reserve_exact(question.constraints.len())
                     .map_err(|_| Fault::allocation(AT))?;
                 for index in 0..question.variables.len() {
-                    visit(budget)?;
+                    local_work(budget, 1, owner)?;
                     variables.push(u32::try_from(index).map_err(|_| invalid())?);
                 }
                 for index in 0..question.constraints.len() {
-                    visit(budget)?;
+                    local_work(budget, 1, owner)?;
                     constraints.push(u32::try_from(index).map_err(|_| invalid())?);
                 }
                 leaves.push(Leaf {
@@ -2405,7 +2732,7 @@ fn checked_leaves(
                             .saturating_mul(size_of::<u32>() as u64),
                     );
                 budget.check(BudgetKind::StagedPayloadBytes, next_live, AT)?;
-                budget.work(4, AT)?;
+                local_work(budget, 4, owner)?;
                 let mut variables = Vec::new();
                 let mut constraints = Vec::new();
                 variables
@@ -2415,11 +2742,11 @@ fn checked_leaves(
                     .try_reserve_exact(question.constraints.len())
                     .map_err(|_| Fault::allocation(AT))?;
                 for index in 0..question.variables.len() {
-                    visit(budget)?;
+                    local_work(budget, 1, owner)?;
                     variables.push(u32::try_from(index).map_err(|_| invalid())?);
                 }
                 for index in 0..question.constraints.len() {
-                    visit(budget)?;
+                    local_work(budget, 1, owner)?;
                     constraints.push(u32::try_from(index).map_err(|_| invalid())?);
                 }
                 leaves.push(Leaf {
@@ -2451,13 +2778,42 @@ pub(crate) fn checked_relation(
     max_expansion: u64,
     budget: &mut Budget,
 ) -> Result<Relation, Fault> {
-    original::authenticate(cas, question, budget)?;
-    let leaves = checked_leaves(cas, question, authorities, budget)?;
+    let measure = intake::typed(cas, question, authorities, nodes, budget)?;
+    measure.debit_remainder(budget)?;
+    checked_relation_owned(
+        cas,
+        question,
+        authorities,
+        nodes,
+        max_expansion,
+        budget,
+        JointOwner::Lent,
+    )
+}
+
+/// Replay a typed relation under the supplied local owner.
+pub(super) fn checked_relation_owned(
+    cas: &Cas,
+    question: &original::Question,
+    authorities: &[Authority<'_>],
+    nodes: &[Form],
+    max_expansion: u64,
+    budget: &mut Budget,
+    owner: JointOwner,
+) -> Result<Relation, Fault> {
+    original::authenticate_with_owner(cas, question, budget, owner)?;
+    let leaves = checked_leaves_with_owner(cas, question, authorities, budget, owner)?;
     for form in nodes {
-        visit(budget)?;
+        local_work(budget, 1, owner)?;
         match form {
             Form::Restriction { guard, .. } => {
-                original::predicate_support(cas, question, guard.predicate, budget)?;
+                original::predicate_support_with_owner(
+                    cas,
+                    question,
+                    guard.predicate,
+                    budget,
+                    owner,
+                )?;
             }
             Form::Join {
                 residuals,
@@ -2465,7 +2821,9 @@ pub(crate) fn checked_relation(
                 ..
             } => {
                 for predicate in residuals {
-                    original::predicate_support(cas, question, *predicate, budget)?;
+                    original::predicate_support_with_owner(
+                        cas, question, *predicate, budget, owner,
+                    )?;
                 }
             }
             _ => {}
@@ -2478,7 +2836,7 @@ pub(crate) fn checked_relation(
         .state
         .context(cas.checked(&question.context, budget)?, budget)?;
     let root_region = cas.handle(context.admissible);
-    replay_relation_with_root(
+    replay_relation_with_root_owned(
         variables,
         constraints,
         predicates,
@@ -2487,6 +2845,7 @@ pub(crate) fn checked_relation(
         nodes,
         max_expansion,
         budget,
+        owner,
     )
 }
 

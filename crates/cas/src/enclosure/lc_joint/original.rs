@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Authenticate the independently expected original joint question.
-use super::{AT, invalid, visit};
+use super::{AT, invalid};
 use crate::budget::{Budget, BudgetKind};
 use crate::graph::Vertex;
 use crate::model::{AtomicSort, Operator, PredicateKind, Sort};
@@ -64,7 +64,17 @@ pub(super) fn authenticate(
     question: &Question,
     budget: &mut Budget,
 ) -> Result<(), Fault> {
-    visit(budget)?;
+    authenticate_with_owner(cas, question, budget, super::JointOwner::Ordinary)
+}
+
+/// Authenticate originals while retaining separately charged graph children.
+pub(super) fn authenticate_with_owner(
+    cas: &Cas,
+    question: &Question,
+    budget: &mut Budget,
+    owner: super::JointOwner,
+) -> Result<(), Fault> {
+    super::local_work(budget, 1, owner)?;
     let counts = [
         question.variables.len(),
         question.constraints.len(),
@@ -91,7 +101,7 @@ pub(super) fn authenticate(
     }
     let header = context.header_id;
     for (index, variable) in question.variables.iter().enumerate() {
-        budget.work(index as u64 + 1, AT)?;
+        super::local_work(budget, index as u64 + 1, owner)?;
         let expression = cas
             .state
             .expression(cas.checked(variable, budget)?, budget)?;
@@ -109,7 +119,7 @@ pub(super) fn authenticate(
         }
     }
     for predicate in &question.predicates {
-        visit(budget)?;
+        super::local_work(budget, 1, owner)?;
         let expression = cas
             .state
             .expression(cas.checked(predicate, budget)?, budget)?;
@@ -121,7 +131,7 @@ pub(super) fn authenticate(
         }
     }
     for denominator in &question.denominators {
-        visit(budget)?;
+        super::local_work(budget, 1, owner)?;
         let expression = cas
             .state
             .expression(cas.checked(denominator, budget)?, budget)?;
@@ -133,7 +143,7 @@ pub(super) fn authenticate(
         }
     }
     for target in &question.queries {
-        visit(budget)?;
+        super::local_work(budget, 1, owner)?;
         let expression = cas.state.expression(cas.checked(target, budget)?, budget)?;
         if expression.header != header || !expression.scope.is_empty() {
             return Err(invalid());
@@ -146,10 +156,6 @@ pub(super) fn authenticate(
 }
 
 /// A conditional expression is defined on the expected tuple and its retained nonzero guards.
-#[expect(
-    clippy::too_many_lines,
-    reason = "the original support walk checks coordinate keys and every conditional operator"
-)]
 pub(super) fn expression_support(
     cas: &Cas,
     question: &Question,
@@ -158,9 +164,34 @@ pub(super) fn expression_support(
     forbidden: &[crate::LogicalId],
     budget: &mut Budget,
 ) -> Result<(), Fault> {
-    visit(budget)?;
+    expression_support_with_owner(
+        cas,
+        question,
+        root,
+        allow_coefficients,
+        forbidden,
+        budget,
+        super::JointOwner::Ordinary,
+    )
+}
+
+/// Walk expression support under its explicit local owner.
+#[expect(
+    clippy::too_many_lines,
+    reason = "the original support walk checks coordinate keys and every conditional operator"
+)]
+pub(super) fn expression_support_with_owner(
+    cas: &Cas,
+    question: &Question,
+    root: &Handle,
+    allow_coefficients: bool,
+    forbidden: &[crate::LogicalId],
+    budget: &mut Budget,
+    owner: super::JointOwner,
+) -> Result<(), Fault> {
+    super::local_work(budget, 1, owner)?;
     let mut stack = Vec::new();
-    budget.work(2, AT)?;
+    super::local_work(budget, 2, owner)?;
     stack
         .try_reserve_exact(1)
         .map_err(|_| Fault::allocation(AT))?;
@@ -169,8 +200,8 @@ pub(super) fn expression_support(
     while let Some(node) = stack.pop() {
         visited = visited.checked_add(1).ok_or_else(invalid)?;
         budget.check(BudgetKind::ProofNodes, visited, AT)?;
-        visit(budget)?;
-        budget.work(forbidden.len() as u64, AT)?;
+        super::local_work(budget, 1, owner)?;
+        super::local_work(budget, forbidden.len() as u64, owner)?;
         if forbidden.contains(&node) {
             return Err(invalid());
         }
@@ -179,7 +210,7 @@ pub(super) fn expression_support(
             return Err(invalid());
         }
         if matches!(expression.operator, Operator::Free(_)) {
-            budget.work(question.variables.len() as u64, AT)?;
+            super::local_work(budget, question.variables.len() as u64, owner)?;
             let original_variable = question
                 .variables
                 .iter()
@@ -192,7 +223,7 @@ pub(super) fn expression_support(
                     &problem.coefficients,
                     budget,
                 )?;
-                budget.work(coefficients.coordinates.len() as u64, AT)?;
+                super::local_work(budget, coefficients.coordinates.len() as u64, owner)?;
                 let Operator::Free(key) = &expression.operator else {
                     return Err(invalid());
                 };
@@ -226,7 +257,7 @@ pub(super) fn expression_support(
             | Operator::IntegerPower(0..) => {}
             Operator::Div => {
                 let denominator = *expression.operands.get(1).ok_or_else(invalid)?;
-                budget.work(question.denominators.len() as u64, AT)?;
+                super::local_work(budget, question.denominators.len() as u64, owner)?;
                 if !question
                     .denominators
                     .iter()
@@ -237,7 +268,7 @@ pub(super) fn expression_support(
             }
             Operator::IntegerPower(..0) => {
                 let base = *expression.operands.first().ok_or_else(invalid)?;
-                budget.work(question.denominators.len() as u64, AT)?;
+                super::local_work(budget, question.denominators.len() as u64, owner)?;
                 if !question
                     .denominators
                     .iter()
@@ -248,7 +279,11 @@ pub(super) fn expression_support(
             }
             _ => return Err(invalid()),
         }
-        budget.work((expression.operands.len() as u64).saturating_add(2), AT)?;
+        super::local_work(
+            budget,
+            (expression.operands.len() as u64).saturating_add(2),
+            owner,
+        )?;
         let next = stack
             .len()
             .checked_add(expression.operands.len())
@@ -274,11 +309,22 @@ pub(super) fn predicate_support(
     index: u32,
     budget: &mut Budget,
 ) -> Result<(), Fault> {
+    predicate_support_with_owner(cas, question, index, budget, super::JointOwner::Ordinary)
+}
+
+/// Apply the same check under a lent local owner.
+pub(super) fn predicate_support_with_owner(
+    cas: &Cas,
+    question: &Question,
+    index: u32,
+    budget: &mut Budget,
+    owner: super::JointOwner,
+) -> Result<(), Fault> {
     let predicate = question
         .predicates
         .get(index as usize)
         .ok_or_else(invalid)?;
-    expression_support(cas, question, predicate, true, &[], budget)
+    expression_support_with_owner(cas, question, predicate, true, &[], budget, owner)
 }
 
 /// A conditional energy endpoint cannot depend on energy or its amplitudes.
@@ -289,8 +335,27 @@ pub(super) fn independent_endpoint(
     coordinates: [&Handle; 3],
     budget: &mut Budget,
 ) -> Result<(), Fault> {
+    independent_endpoint_with_owner(
+        cas,
+        question,
+        endpoint,
+        coordinates,
+        budget,
+        super::JointOwner::Ordinary,
+    )
+}
+
+/// Apply the same check under a lent local owner.
+pub(super) fn independent_endpoint_with_owner(
+    cas: &Cas,
+    question: &Question,
+    endpoint: &Handle,
+    coordinates: [&Handle; 3],
+    budget: &mut Budget,
+    owner: super::JointOwner,
+) -> Result<(), Fault> {
     let forbidden = coordinates.map(Handle::logical_id);
-    expression_support(cas, question, endpoint, true, &forbidden, budget)
+    expression_support_with_owner(cas, question, endpoint, true, &forbidden, budget, owner)
 }
 
 /// Embed a checked solver relation into the independently expected closed LC root.
@@ -304,7 +369,18 @@ pub(super) fn solve_embedding(
     source: &Handle,
     budget: &mut Budget,
 ) -> Result<(), Fault> {
-    visit(budget)?;
+    solve_embedding_with_owner(cas, question, source, budget, super::JointOwner::Ordinary)
+}
+
+/// Apply the same check under a lent local owner.
+pub(super) fn solve_embedding_with_owner(
+    cas: &Cas,
+    question: &Question,
+    source: &Handle,
+    budget: &mut Budget,
+    owner: super::JointOwner,
+) -> Result<(), Fault> {
+    super::local_work(budget, 1, owner)?;
     if question.solve_problem.as_ref() != Some(source) {
         return Err(invalid());
     }
@@ -322,10 +398,10 @@ pub(super) fn solve_embedding(
         return Err(invalid());
     }
     for denominator in &question.denominators {
-        expression_support(cas, question, denominator, false, &[], budget)?;
+        expression_support_with_owner(cas, question, denominator, false, &[], budget, owner)?;
     }
     for query in &question.queries {
-        expression_support(cas, question, query, false, &[], budget)?;
+        expression_support_with_owner(cas, question, query, false, &[], budget, owner)?;
     }
     let coordinates =
         crate::solving::elementary::proof::coordinates(cas, &problem.unknowns, budget)?;
@@ -333,7 +409,7 @@ pub(super) fn solve_embedding(
         return Err(invalid());
     }
     for (coordinate, variable) in coordinates.coordinates.iter().zip(&question.variables) {
-        visit(budget)?;
+        super::local_work(budget, 1, owner)?;
         let expression = cas
             .state
             .expression(cas.checked(variable, budget)?, budget)?;
@@ -357,7 +433,7 @@ pub(super) fn solve_embedding(
             return Err(invalid());
         }
         for (argument, expected) in condition.arguments.iter().zip(&question.constraints) {
-            visit(budget)?;
+            super::local_work(budget, 1, owner)?;
             if *argument != cas.checked(expected, budget)? {
                 return Err(invalid());
             }

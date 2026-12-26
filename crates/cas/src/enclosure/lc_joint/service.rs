@@ -5,7 +5,9 @@
     reason = "crate-private relation receipts do not provide public law registration"
 )]
 
-use super::{AT, Authority, Direction, Form, Question, Relation, checked_relation, wire};
+use super::{
+    AT, Authority, Direction, Form, JointOwner, Question, Relation, checked_relation_owned, wire,
+};
 use crate::budget::{Budget, BudgetKind};
 use crate::{Cas, Fault, Handle, InvalidCode};
 use std::sync::Arc;
@@ -47,10 +49,6 @@ impl Receipt {
     /// Borrow the authenticated transcript length without exporting it.
     /// # Errors
     /// Refuses a foreign or stale receipt or exhausted caller resources.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "joint replay intake awaits the tariff switch")
-    )]
     pub(crate) fn authenticated_transcript_byte_len(
         &self,
         cas: &Cas,
@@ -87,9 +85,18 @@ impl Cas {
         max_expansion: u64,
         budget: &mut Budget,
     ) -> Result<Receipt, Fault> {
-        budget.work(1, AT)?;
-        let relation = checked_relation(self, question, authorities, forms, max_expansion, budget)?;
-        let scope = wire::scope(self, question, budget)?;
+        let measure = super::intake::typed(self, question, authorities, forms, budget)?;
+        measure.debit_remainder(budget)?;
+        let relation = checked_relation_owned(
+            self,
+            question,
+            authorities,
+            forms,
+            max_expansion,
+            budget,
+            JointOwner::Lent,
+        )?;
+        let scope = wire::scope_with_owner(self, question, budget, JointOwner::Lent)?;
         let encoded = wire::encode(&scope, forms, budget)?;
         let count = question.handles().count();
         let clone_bytes = (count as u64)
@@ -97,7 +104,6 @@ impl Cas {
             .saturating_add((forms.len() as u64).saturating_mul(size_of::<Form>() as u64))
             .saturating_add(encoded.len() as u64);
         budget.check(BudgetKind::StagedPayloadBytes, clone_bytes, AT)?;
-        budget.work(clone_bytes.saturating_add(authorities.len() as u64), AT)?;
         let mut dependencies = Vec::new();
         dependencies
             .try_reserve_exact(authorities.len())
@@ -113,13 +119,14 @@ impl Cas {
                 Authority::ScaleInterval { source, .. } => source.judgment().clone(),
             });
         }
-        let judgment = self.retain_lc_joint(
+        let judgment = self.retain_lc_joint_with_owner(
             question.clone(),
             forms.to_vec(),
             relation,
             &dependencies,
             &encoded,
             budget,
+            JointOwner::Lent,
         )?;
         Ok(Receipt {
             judgment,
@@ -136,8 +143,8 @@ impl Cas {
         max_expansion: u64,
         budget: &mut Budget,
     ) -> Result<Receipt, Fault> {
-        budget.work(1, AT)?;
-        let scope = wire::scope(self, question, budget)?;
+        super::intake::portable(certificate, budget)?;
+        let scope = wire::scope_with_owner(self, question, budget, super::JointOwner::Lent)?;
         let forms = wire::decode(certificate, &scope, budget)?;
         self.check_lc_joint(question, authorities, &forms, max_expansion, budget)
     }
