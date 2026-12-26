@@ -56,7 +56,7 @@ pub use joint_elements::{
 };
 pub use joint_original::{
     LcJointBranchBridge, LcJointBranchBridgeRequest, LcJointBridgeDirection, LcJointOriginal,
-    LcJointOriginalError, LcJointOriginalRequest, LcJointOriginalSource,
+    LcJointOriginalError, LcJointOriginalRequest, LcJointOriginalSource, LcJointProvedBranchBridge,
 };
 mod pairs;
 mod phase;

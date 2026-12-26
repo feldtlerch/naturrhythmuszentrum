@@ -1199,3 +1199,449 @@ fn branch_bridge_owner_boundaries() -> TestResult {
     );
     Ok(())
 }
+
+/// A prepared plain timing branch proves each requested direction.
+/// ´test:integration:lc-joint-original-proved-branch´
+#[test]
+fn proved_branch_directions() -> TestResult {
+    for turn in [0, 1] {
+        let source = bridge_source(turn)?;
+        let mut original =
+            LcJointOriginal::new(bridge_request(&source, turn)?, &mut joint_ledger()?)?;
+        let current = bridge_request(&source, turn)?;
+        for direction in [
+            LcJointBridgeDirection::Forward,
+            LcJointBridgeDirection::Lifting,
+        ] {
+            let request = LcJointBranchBridgeRequest {
+                original: &current,
+                branch_turns: &[turn, turn],
+                branch_id: 7,
+                direction,
+            };
+            let prepared = original.prepare_branch_bridge(&request, &mut joint_ledger()?)?;
+            let proved = original.prove_branch_bridge(&prepared, &request, &mut joint_ledger()?)?;
+            assert_eq!(proved.branch_id(), 7);
+            assert_eq!(proved.direction(), direction);
+            proved.check_owner(&original, &mut joint_ledger()?)?;
+        }
+    }
+    Ok(())
+}
+
+fn prove_attempt(
+    direction: LcJointBridgeDirection,
+    limits: Limits,
+) -> TestResult<(Result<(), LcJointOriginalError>, u64)> {
+    let source = bridge_source(0)?;
+    let mut original = LcJointOriginal::new(bridge_request(&source, 0)?, &mut joint_ledger()?)?;
+    let current = bridge_request(&source, 0)?;
+    let request = LcJointBranchBridgeRequest {
+        original: &current,
+        branch_turns: &[0, 0],
+        branch_id: 0,
+        direction,
+    };
+    let prepared = original.prepare_branch_bridge(&request, &mut joint_ledger()?)?;
+    let mut budget = Budget::new(limits)?;
+    budget.work(17, Location::new("prior work"))?;
+    let result = original
+        .prove_branch_bridge(&prepared, &request, &mut budget)
+        .map(|_| ());
+    Ok((result, budget.usage().work))
+}
+
+/// A proved branch respects cumulative symbolic work and byte ceilings.
+/// ´test:integration:lc-joint-original-proved-bridge-boundaries´
+#[test]
+fn proved_branch_boundaries() -> TestResult {
+    let wide = Limits {
+        work: 100_000_000,
+        ..Limits::default()
+    };
+    for direction in [
+        LcJointBridgeDirection::Forward,
+        LcJointBridgeDirection::Lifting,
+    ] {
+        let (result, work) = prove_attempt(direction, wide.clone())?;
+        result?;
+        let (expected_work, expected_staged, expected_output) = match direction {
+            LcJointBridgeDirection::Forward => (4_494_329, 143_140, 141_703),
+            LcJointBridgeDirection::Lifting => (5_054_975, 146_468, 155_581),
+        };
+        assert_eq!(work, expected_work);
+        prove_attempt(
+            direction,
+            Limits {
+                work,
+                ..wide.clone()
+            },
+        )?
+        .0?;
+        let (result, _) = prove_attempt(
+            direction,
+            Limits {
+                work: work - 1,
+                ..wide.clone()
+            },
+        )?;
+        assert_eq!(
+            exhaustion(&result.expect_err("one-below Work")),
+            Some(BudgetKind::Work)
+        );
+        for kind in [BudgetKind::StagedPayloadBytes, BudgetKind::OutputBytes] {
+            let mut low = 0;
+            let mut high = 10_000_000;
+            while low + 1 < high {
+                let middle = u64::midpoint(low, high);
+                let limits = if kind == BudgetKind::StagedPayloadBytes {
+                    Limits {
+                        staged_payload_bytes: middle,
+                        ..wide.clone()
+                    }
+                } else {
+                    Limits {
+                        output_bytes: middle,
+                        ..wide.clone()
+                    }
+                };
+                if prove_attempt(direction, limits)?.0.is_ok() {
+                    high = middle;
+                } else {
+                    low = middle;
+                }
+            }
+            assert_eq!(
+                high,
+                if kind == BudgetKind::StagedPayloadBytes {
+                    expected_staged
+                } else {
+                    expected_output
+                }
+            );
+            let exact = if kind == BudgetKind::StagedPayloadBytes {
+                Limits {
+                    staged_payload_bytes: high,
+                    ..wide.clone()
+                }
+            } else {
+                Limits {
+                    output_bytes: high,
+                    ..wide.clone()
+                }
+            };
+            prove_attempt(direction, exact)?.0?;
+            let below = if kind == BudgetKind::StagedPayloadBytes {
+                Limits {
+                    staged_payload_bytes: high - 1,
+                    ..wide.clone()
+                }
+            } else {
+                Limits {
+                    output_bytes: high - 1,
+                    ..wide.clone()
+                }
+            };
+            let (result, _) = prove_attempt(direction, below)?;
+            assert_eq!(
+                exhaustion(&result.expect_err("one-below bytes")),
+                Some(kind)
+            );
+        }
+    }
+    Ok(())
+}
+
+/// A distinct branch is proved inside wider complete finite turn domains.
+/// ´test:integration:lc-joint-original-proved-multiturn´
+#[test]
+fn proved_multiturn_branch() -> TestResult {
+    let base = bridge_source(0)?;
+    let mut rows = base.relation().inputs().to_vec();
+    let phase_index = 1;
+    rows[5] = input(
+        Q::Phase(phase_index),
+        Some(number("-11")?),
+        Some(number("-7")?),
+    )?;
+    let relation = LcRelation::new("wide bridge epoch".into(), 2, rows, &mut joint_ledger()?)?;
+    let source = LcSampleTimes::new(
+        relation,
+        base.nominal_times().to_vec(),
+        &mut joint_ledger()?,
+    )?;
+    let mut initial = bridge_request(&source, 0)?;
+    initial.turn_domains = &[[0, 1], [0, 2]];
+    initial.turns = &[0, 2];
+    let mut original = LcJointOriginal::new(initial, &mut joint_ledger()?)?;
+    let mut current = bridge_request(&source, 0)?;
+    current.turn_domains = &[[0, 1], [0, 2]];
+    current.turns = &[0, 2];
+    for direction in [
+        LcJointBridgeDirection::Forward,
+        LcJointBridgeDirection::Lifting,
+    ] {
+        let request = LcJointBranchBridgeRequest {
+            original: &current,
+            branch_turns: &[0, 2],
+            branch_id: 29,
+            direction,
+        };
+        let prepared = original.prepare_branch_bridge(&request, &mut joint_ledger()?)?;
+        let proved = original.prove_branch_bridge(&prepared, &request, &mut joint_ledger()?)?;
+        proved.check_owner(&original, &mut joint_ledger()?)?;
+    }
+    Ok(())
+}
+
+/// Repeated declarations retain separate correspondence occurrences in proof.
+/// ´test:integration:lc-joint-original-proved-repeat´
+#[test]
+fn proved_repeated_declaration() -> TestResult {
+    const VERSIONS: [u64; 7] = [1, 2, 3, 4, 5, 6, 7];
+    let base = bridge_source(0)?;
+    let mut rows = base.relation().inputs().to_vec();
+    rows.insert(1, rows[0].clone());
+    let relation = LcRelation::new(
+        "repeated bridge epoch".into(),
+        2,
+        rows,
+        &mut joint_ledger()?,
+    )?;
+    let source = LcSampleTimes::new(
+        relation,
+        base.nominal_times().to_vec(),
+        &mut joint_ledger()?,
+    )?;
+    let mut initial = bridge_request(&source, 0)?;
+    initial.source_versions = &VERSIONS;
+    let mut original = LcJointOriginal::new(initial, &mut joint_ledger()?)?;
+    assert_eq!(original.occurrence_count(), 7);
+    let mut current = bridge_request(&source, 0)?;
+    current.source_versions = &VERSIONS;
+    for direction in [
+        LcJointBridgeDirection::Forward,
+        LcJointBridgeDirection::Lifting,
+    ] {
+        let request = LcJointBranchBridgeRequest {
+            original: &current,
+            branch_turns: &[0, 0],
+            branch_id: 31,
+            direction,
+        };
+        let prepared = original.prepare_branch_bridge(&request, &mut joint_ledger()?)?;
+        let proved = original.prove_branch_bridge(&prepared, &request, &mut joint_ledger()?)?;
+        proved.check_owner(&original, &mut joint_ledger()?)?;
+    }
+    Ok(())
+}
+
+/// A proved branch owner check uses read-only Work and no byte allowance.
+/// ´test:integration:lc-joint-original-proved-owner-boundaries´
+#[test]
+fn proved_branch_owner_boundaries() -> TestResult {
+    let source = bridge_source(0)?;
+    let mut original = LcJointOriginal::new(bridge_request(&source, 0)?, &mut joint_ledger()?)?;
+    let current = bridge_request(&source, 0)?;
+    let request = LcJointBranchBridgeRequest {
+        original: &current,
+        branch_turns: &[0, 0],
+        branch_id: 0,
+        direction: LcJointBridgeDirection::Forward,
+    };
+    let prepared = original.prepare_branch_bridge(&request, &mut joint_ledger()?)?;
+    let proved = original.prove_branch_bridge(&prepared, &request, &mut joint_ledger()?)?;
+    let limits = Limits {
+        work: 1000,
+        staged_payload_bytes: 0,
+        output_bytes: 0,
+        ..Limits::default()
+    };
+    let mut exact = Budget::new(limits.clone())?;
+    exact.work(17, Location::new("prior work"))?;
+    proved.check_owner(&original, &mut exact)?;
+    assert_eq!(exact.usage().work, 97);
+    let mut below = Budget::new(Limits { work: 96, ..limits })?;
+    below.work(17, Location::new("prior work"))?;
+    assert_eq!(
+        exhaustion(
+            &proved
+                .check_owner(&original, &mut below)
+                .expect_err("one below proved owner Work")
+        ),
+        Some(BudgetKind::Work)
+    );
+    let other = LcJointOriginal::new(bridge_request(&source, 0)?, &mut joint_ledger()?)?;
+    assert!(matches!(
+        proved.check_owner(&other, &mut joint_ledger()?),
+        Err(LcJointOriginalError::Mismatch)
+    ));
+    Ok(())
+}
+
+/// A prepared bridge rejects changed physical and branch identity before proof.
+/// ´test:integration:lc-joint-original-proved-refusals´
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one retained owner checks every physical refusal"
+)]
+fn proved_branch_refusals() -> TestResult {
+    let source = bridge_source(0)?;
+    let mut original = LcJointOriginal::new(bridge_request(&source, 0)?, &mut joint_ledger()?)?;
+    let current = bridge_request(&source, 0)?;
+    let request = LcJointBranchBridgeRequest {
+        original: &current,
+        branch_turns: &[0, 0],
+        branch_id: 7,
+        direction: LcJointBridgeDirection::Forward,
+    };
+    let prepared = original.prepare_branch_bridge(&request, &mut joint_ledger()?)?;
+    let before = original.store().counts();
+    let changed_id = LcJointBranchBridgeRequest {
+        branch_id: 8,
+        ..request
+    };
+    assert!(matches!(
+        original.prove_branch_bridge(&prepared, &changed_id, &mut joint_ledger()?),
+        Err(LcJointOriginalError::Mismatch)
+    ));
+    let changed_direction = LcJointBranchBridgeRequest {
+        direction: LcJointBridgeDirection::Lifting,
+        ..request
+    };
+    assert!(matches!(
+        original.prove_branch_bridge(&prepared, &changed_direction, &mut joint_ledger()?),
+        Err(LcJointOriginalError::Mismatch)
+    ));
+    let changed_turns = LcJointBranchBridgeRequest {
+        branch_turns: &[0, 1],
+        ..request
+    };
+    assert!(matches!(
+        original.prove_branch_bridge(&prepared, &changed_turns, &mut joint_ledger()?),
+        Err(LcJointOriginalError::Mismatch)
+    ));
+    let mut changed_reference = bridge_request(&source, 0)?;
+    changed_reference.reference = rational("4")?;
+    let changed = LcJointBranchBridgeRequest {
+        original: &changed_reference,
+        ..request
+    };
+    assert!(matches!(
+        original.prove_branch_bridge(&prepared, &changed, &mut joint_ledger()?),
+        Err(LcJointOriginalError::Mismatch)
+    ));
+    let mut changed_versions = bridge_request(&source, 0)?;
+    changed_versions.source_versions = &[6, 5, 4, 3, 2, 1];
+    let changed = LcJointBranchBridgeRequest {
+        original: &changed_versions,
+        ..request
+    };
+    assert!(matches!(
+        original.prove_branch_bridge(&prepared, &changed, &mut joint_ledger()?),
+        Err(LcJointOriginalError::Mismatch)
+    ));
+    let mut changed_selected = bridge_request(&source, 0)?;
+    changed_selected.turns = &[1, 0];
+    let changed = LcJointBranchBridgeRequest {
+        original: &changed_selected,
+        ..request
+    };
+    assert!(matches!(
+        original.prove_branch_bridge(&prepared, &changed, &mut joint_ledger()?),
+        Err(LcJointOriginalError::Timing(LcRelationError::CycleCover))
+    ));
+    let other_source = bridge_source(0)?;
+    let other_request = bridge_request(&other_source, 0)?;
+    let changed = LcJointBranchBridgeRequest {
+        original: &other_request,
+        ..request
+    };
+    assert!(matches!(
+        original.prove_branch_bridge(&prepared, &changed, &mut joint_ledger()?),
+        Err(LcJointOriginalError::Mismatch)
+    ));
+    let epoch_relation = LcRelation::new(
+        "different epoch".into(),
+        2,
+        source.relation().inputs().to_vec(),
+        &mut joint_ledger()?,
+    )?;
+    let epoch_source = LcSampleTimes::new(
+        epoch_relation,
+        source.nominal_times().to_vec(),
+        &mut joint_ledger()?,
+    )?;
+    let epoch_request = bridge_request(&epoch_source, 0)?;
+    let changed = LcJointBranchBridgeRequest {
+        original: &epoch_request,
+        ..request
+    };
+    assert!(matches!(
+        original.prove_branch_bridge(&prepared, &changed, &mut joint_ledger()?),
+        Err(LcJointOriginalError::Mismatch)
+    ));
+    let mut rows = source.relation().inputs().to_vec();
+    rows.swap(0, 1);
+    let reordered = LcRelation::new("bridge epoch".into(), 2, rows, &mut joint_ledger()?)?;
+    let reordered_source = LcSampleTimes::new(
+        reordered,
+        source.nominal_times().to_vec(),
+        &mut joint_ledger()?,
+    )?;
+    let reordered_request = bridge_request(&reordered_source, 0)?;
+    let changed = LcJointBranchBridgeRequest {
+        original: &reordered_request,
+        ..request
+    };
+    assert!(matches!(
+        original.prove_branch_bridge(&prepared, &changed, &mut joint_ledger()?),
+        Err(LcJointOriginalError::Mismatch)
+    ));
+    let mut foreign_owner =
+        LcJointOriginal::new(bridge_request(&source, 0)?, &mut joint_ledger()?)?;
+    let foreign_prepared = foreign_owner.prepare_branch_bridge(&request, &mut joint_ledger()?)?;
+    assert!(matches!(
+        original.prove_branch_bridge(&foreign_prepared, &request, &mut joint_ledger()?),
+        Err(LcJointOriginalError::Mismatch)
+    ));
+    assert_eq!(original.store().counts(), before);
+    original.prove_branch_bridge(&prepared, &request, &mut joint_ledger()?)?;
+    Ok(())
+}
+
+/// Failed combined output publication rolls back and permits a valid retry.
+/// ´test:integration:lc-joint-original-proved-rollback´
+#[test]
+fn proved_branch_output_rollback() -> TestResult {
+    let source = bridge_source(0)?;
+    let mut original = LcJointOriginal::new(bridge_request(&source, 0)?, &mut joint_ledger()?)?;
+    let current = bridge_request(&source, 0)?;
+    let request = LcJointBranchBridgeRequest {
+        original: &current,
+        branch_turns: &[0, 0],
+        branch_id: 0,
+        direction: LcJointBridgeDirection::Forward,
+    };
+    let prepared = original.prepare_branch_bridge(&request, &mut joint_ledger()?)?;
+    let before = original.store().counts();
+    let mut below = Budget::new(Limits {
+        work: 100_000_000,
+        output_bytes: 141_702,
+        ..Limits::default()
+    })?;
+    below.work(17, Location::new("prior work"))?;
+    assert_eq!(
+        exhaustion(
+            &original
+                .prove_branch_bridge(&prepared, &request, &mut below)
+                .expect_err("one below combined output")
+        ),
+        Some(BudgetKind::OutputBytes)
+    );
+    assert_eq!(original.store().counts(), before);
+    let proved = original.prove_branch_bridge(&prepared, &request, &mut joint_ledger()?)?;
+    proved.check_owner(&original, &mut joint_ledger()?)?;
+    Ok(())
+}

@@ -5,7 +5,8 @@ use super::{LcJointOriginal, LcJointOriginalError, LcJointOriginalRequest, stora
 use crate::Budget;
 use nrz_cas::domain::{AmbientDomain, HeaderDraft, RegionDraft, RegionExpr};
 use nrz_cas::enclosure::{
-    BridgeFrame, CheckedFutureRay, StagedBridgeProposal, UnionBridgeClaim, UnionBridgeCoordinates,
+    BridgeFrame, BridgePath, BridgeProposal, CheckedFutureRay, ProducedBridge,
+    StagedBridgeProofProposal, StagedBridgeProposal, UnionBridgeClaim, UnionBridgeCoordinates,
     UnionBridgeObservation,
     lc_affine_fibre::PiAffine,
     lc_future_ray::{FutureRayBranch, FutureRayForm, FutureRayRequest, FutureRaySource},
@@ -53,6 +54,8 @@ pub struct LcJointBranchBridge {
     frame: BridgeFrame,
     /// Stable branch identity.
     branch_id: u32,
+    /// Exact selected turns retained for proof-request comparison.
+    branch_turns: Vec<i64>,
     /// Requested direction, not yet proved.
     direction: LcJointBridgeDirection,
     /// Original receiving context identity.
@@ -107,6 +110,71 @@ impl LcJointBranchBridge {
     }
 }
 
+/// Store-qualified checked proof for one selected branch direction.
+#[derive(Debug)]
+pub struct LcJointProvedBranchBridge {
+    /// The constructed direction proof.
+    produced: ProducedBridge,
+    /// The checked child ray.
+    child: CheckedFutureRay,
+    /// The retained bridge claim.
+    claim: UnionBridgeClaim,
+    /// The selected branch identifier.
+    branch_id: u32,
+    /// The proved direction.
+    direction: LcJointBridgeDirection,
+    /// The receiving question context.
+    context: Handle,
+    /// The physical source allocation.
+    source: super::LcSampleTimes,
+}
+
+impl LcJointProvedBranchBridge {
+    /// Checked direction judgment and canonical bridge evidence.
+    #[must_use]
+    pub const fn produced(&self) -> &ProducedBridge {
+        &self.produced
+    }
+    /// Retained future child of this proved bridge.
+    #[must_use]
+    pub const fn child(&self) -> &CheckedFutureRay {
+        &self.child
+    }
+    /// Exact proved branch claim.
+    #[must_use]
+    pub const fn claim(&self) -> &UnionBridgeClaim {
+        &self.claim
+    }
+    /// Selected branch identity.
+    #[must_use]
+    pub const fn branch_id(&self) -> u32 {
+        self.branch_id
+    }
+    /// Proved direction.
+    #[must_use]
+    pub const fn direction(&self) -> LcJointBridgeDirection {
+        self.direction
+    }
+
+    /// Check the retained physical and receiving-store owner.
+    ///
+    /// # Errors
+    /// Refuses a foreign physical allocation or graph store.
+    pub fn check_owner(
+        &self,
+        original: &LcJointOriginal,
+        budget: &mut Budget,
+    ) -> Result<(), LcJointOriginalError> {
+        budget.work(1, AT)?;
+        if !self.source.shares_allocation(&original.source)
+            || self.context != original.question.context
+        {
+            return Err(LcJointOriginalError::Mismatch);
+        }
+        original.check_graph(original.store(), original.question(), budget)
+    }
+}
+
 /// Closed Real value sort.
 const fn real() -> Sort {
     Sort::Value(AtomicSort::Scalar(Field::Real))
@@ -139,6 +207,158 @@ fn position(value: usize) -> Result<u32, LcJointOriginalError> {
 }
 
 impl LcJointOriginal {
+    /// Prove one prepared branch direction against the retained original.
+    ///
+    /// # Errors
+    /// Refuses changed physical identity, mismatched child evidence or failed proof.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Keep proof preparation and accounting in one scope."
+    )]
+    pub fn prove_branch_bridge(
+        &mut self,
+        prepared: &LcJointBranchBridge,
+        request: &LcJointBranchBridgeRequest<'_>,
+        budget: &mut Budget,
+    ) -> Result<LcJointProvedBranchBridge, LcJointOriginalError> {
+        budget.work(1, AT)?;
+        let n = request.branch_turns.len() as u64;
+        let sources = self.timing.source_order.len() as u64;
+        let records = n
+            .saturating_mul(2)
+            .saturating_add(sources)
+            .saturating_add(5);
+        let visits = records.saturating_mul(2);
+        let copied = storage::literal_bytes(&self.timing, &self.reference)
+            .saturating_add(n.saturating_mul(8));
+        let allocations = n.saturating_add(6);
+        let edges = records.saturating_mul(2);
+        budget.work(
+            records
+                .saturating_add(visits)
+                .saturating_add(copied)
+                .saturating_add(allocations.saturating_mul(2))
+                .saturating_add(edges.saturating_mul(2)),
+            AT,
+        )?;
+        let output_bytes = records
+            .saturating_mul(256)
+            .saturating_add(sources.saturating_mul(256))
+            .saturating_add(4096);
+        let staged_bytes = output_bytes.saturating_add(copied.saturating_mul(4));
+        budget.check(BudgetKind::StagedPayloadBytes, staged_bytes, AT)?;
+        budget.check(BudgetKind::OutputBytes, output_bytes, AT)?;
+        prepared.check_owner(self, budget)?;
+        self.check_expected(request.original, budget)?;
+        if prepared.branch_id != request.branch_id
+            || prepared.branch_turns != request.branch_turns
+            || prepared.direction != request.direction
+            || prepared.claim.direction
+                != match request.direction {
+                    LcJointBridgeDirection::Forward => 0,
+                    LcJointBridgeDirection::Lifting => 1,
+                }
+            || request.branch_turns.len() != self.timing.observations.len()
+            || request
+                .branch_turns
+                .iter()
+                .zip(&self.timing.observations)
+                .any(|(&turn, row)| turn < row.lift_domain[0] || turn > row.lift_domain[1])
+        {
+            return Err(LcJointOriginalError::Mismatch);
+        }
+        budget.with_retained_payload(staged_bytes, AT, |budget| {
+            let mut timing = self.timing.clone();
+            for (row, &turn) in timing.observations.iter_mut().zip(request.branch_turns) {
+                row.lift = turn;
+                row.lift_domain = [turn, turn];
+            }
+            let receipt = self.cas.construct_lc_affine_timing(&timing, budget)?;
+            budget.with_retained_payload(receipt.retained_payload_bytes(), AT, |budget| {
+                let certificate = receipt.certificate(&self.cas, budget)?;
+                let expected = FutureRayRequest {
+                    form: FutureRayForm::Plain,
+                    reference: self.reference.clone(),
+                    safe_reference: PiAffine::rational(self.reference.clone()),
+                    narrowed: false,
+                    epoch: self.timing.epoch.clone(),
+                    branches: vec![FutureRayBranch {
+                        id: u64::from(request.branch_id),
+                        shift: 0,
+                        source: FutureRaySource::Timing(timing, certificate),
+                    }],
+                };
+                let root = if request.direction == LcJointBridgeDirection::Forward {
+                    Vec::new()
+                } else {
+                    let mut source = vec![self.question.constraints[0].clone()];
+                    for pair in prepared.frame.child_occurrences() {
+                        source.extend(pair.iter().cloned());
+                    }
+                    source.push(
+                        prepared
+                            .frame
+                            .child_targets()
+                            .first()
+                            .ok_or(LcJointOriginalError::Unsupported)?
+                            .clone(),
+                    );
+                    prepared
+                        .frame
+                        .root_targets()
+                        .iter()
+                        .map(|target| {
+                            let fixed = matches!(
+                                self.cas.expression(target, budget)?.0,
+                                Operator::Predicate(PredicateKind::IntegerRange)
+                            );
+                            let source = if fixed {
+                                0
+                            } else {
+                                source
+                                    .iter()
+                                    .position(|item| item == target)
+                                    .map(position)
+                                    .transpose()?
+                                    .ok_or(LcJointOriginalError::Unsupported)?
+                            };
+                            Ok(BridgePath {
+                                source,
+                                links: Vec::new(),
+                            })
+                        })
+                        .collect::<Result<Vec<_>, LcJointOriginalError>>()?
+                };
+                let produced = self.cas.construct_staged_lc_future_union_bridge(
+                    StagedBridgeProofProposal {
+                        bridge: BridgeProposal {
+                            question: &self.question,
+                            sources: &expected,
+                            child: &prepared.child,
+                            claim: &prepared.claim,
+                            local: &[],
+                            root: &[],
+                        },
+                        root,
+                        frame: &prepared.frame,
+                        scales: &[],
+                        wrapper_output_bytes: output_bytes,
+                    },
+                    budget,
+                )?;
+                Ok(LcJointProvedBranchBridge {
+                    produced,
+                    child: prepared.child.clone(),
+                    claim: prepared.claim.clone(),
+                    branch_id: prepared.branch_id,
+                    direction: prepared.direction,
+                    context: self.question.context.clone(),
+                    source: self.source.clone(),
+                })
+            })
+        })
+    }
+
     /// Prepare one checked plain-timing child and its original branch frame.
     ///
     /// # Errors
@@ -185,6 +405,7 @@ impl LcJointOriginal {
             return Err(LcJointOriginalError::Mismatch);
         }
         budget.with_retained_payload(staged_bytes, AT, |budget| {
+            let branch_turns = request.branch_turns.to_vec();
             let mut branch_timing = self.timing.clone();
             for (row, &turn) in branch_timing
                 .observations
@@ -345,6 +566,7 @@ impl LcJointOriginal {
                     claim,
                     frame,
                     branch_id: request.branch_id,
+                    branch_turns,
                     direction: request.direction,
                     context: self.question.context.clone(),
                     source: self.source.clone(),

@@ -20,7 +20,8 @@ mod portable_paths;
 mod public;
 pub use public::{
     BridgeFrame, BridgeLinearOrder, BridgeLink, BridgePath, BridgePremise, BridgeProposal,
-    BridgeStep, BridgeTurn, ProducedBridge, StagedBridgeProposal,
+    BridgeStep, BridgeTurn, ProducedBridge, StagedBridgeProofProposal, StagedBridgeProposal,
+    StagedBridgeScale,
 };
 pub(crate) mod relation;
 mod restrictions;
@@ -9882,6 +9883,164 @@ mod tests {
         );
         assert_eq!(cas.counts(), before);
         assert_eq!(cas.lc_future_fibre_map_prior_bytes(), prior);
+        Ok(())
+    }
+    /// A failed staged direction leaves graph and bridge counters unchanged.
+    /// ´test:unit:lc-future-bridge-staged-direction-rollback´
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Exercise every rollback phase in one scenario."
+    )]
+    fn staged_direction_rolls_back_and_recovers() -> TestResult {
+        let TimingBridgeCase {
+            mut cas,
+            coordinates,
+            future,
+            question,
+            cell,
+            roles,
+            occurrences,
+            child,
+            checked,
+            start,
+        } = timing_bridge_case()?;
+        let expected = ExpectedAttachment {
+            question: &question,
+            cell: &cell,
+            sources: &child,
+            coordinates: &coordinates,
+            roles: &roles,
+            occurrences: &occurrences,
+            leaf_guards: &[],
+            initial_restrictions: &[],
+            branch: [0, 0],
+            future_time: &future,
+            child: &child,
+            checked: &checked,
+            start: &start,
+        };
+        let claim = wire::claim(&expected, direction::Direction::Forward, &mut budget()?)?;
+        let bridge = public::BridgeProposal {
+            question: &question,
+            sources: &child,
+            child: &checked,
+            claim: &claim,
+            local: &[],
+            root: &[],
+        };
+        let frame = cas.prepare_lc_future_union_bridge(&bridge, &mut budget()?)?;
+        let before = cas.counts();
+        let prior = cas.lc_future_fibre_map_prior_bytes();
+        let invalid = [public::BridgePath {
+            source: 0,
+            links: Vec::new(),
+        }];
+        let invalid_proposal = public::StagedBridgeProofProposal {
+            bridge,
+            root: invalid.to_vec(),
+            frame: &frame,
+            scales: &[],
+            wrapper_output_bytes: 0,
+        };
+        assert!(
+            cas.construct_staged_lc_future_union_bridge(invalid_proposal, &mut budget()?)
+                .is_err()
+        );
+        assert_eq!(cas.counts(), before);
+        assert_eq!(cas.lc_future_fibre_map_prior_bytes(), prior);
+        let malformed = [public::StagedBridgeScale {
+            path: 0,
+            link: 0,
+            premise: 0,
+            time_bound: question.constraints[0].clone(),
+            rate: coordinates.rate.clone(),
+        }];
+        let malformed_path = vec![public::BridgePath {
+            source: 0,
+            links: vec![public::BridgeLink {
+                source: question.constraints[0].clone(),
+                target: question.constraints[0].clone(),
+                domain: frame.root_domain().clone(),
+                step: public::BridgeStep::LinearOrder(Box::new(public::BridgeLinearOrder {
+                    rate: coordinates.rate.clone(),
+                    coordinates: vec![coordinates.rate.clone()],
+                    turn: None,
+                    premises: Vec::new(),
+                    pi: None,
+                })),
+            }],
+        }];
+        let malformed_proposal = public::StagedBridgeProofProposal {
+            bridge,
+            root: malformed_path,
+            frame: &frame,
+            scales: &malformed,
+            wrapper_output_bytes: 0,
+        };
+        assert!(
+            cas.construct_staged_lc_future_union_bridge(malformed_proposal, &mut budget()?)
+                .is_err()
+        );
+        assert_eq!(cas.counts(), before);
+        assert_eq!(cas.lc_future_fibre_map_prior_bytes(), prior);
+        let output_proposal = public::StagedBridgeProofProposal {
+            bridge,
+            root: Vec::new(),
+            frame: &frame,
+            scales: &[],
+            wrapper_output_bytes: 10_000_000,
+        };
+        let mut probe = Budget::new(Limits {
+            output_bytes: 1_000_000,
+            ..Limits::blind_cubic()
+        })?;
+        let fault = cas
+            .construct_staged_lc_future_union_bridge(output_proposal, &mut probe)
+            .expect_err("combined output ceiling");
+        let needed = match fault.kind {
+            crate::FaultKind::Exhausted {
+                budget: BudgetKind::OutputBytes,
+                needed,
+                ..
+            } => needed,
+            other => return Err(format!("expected combined output exhaustion: {other:?}").into()),
+        };
+        let exact = needed
+            .checked_sub(10_000_000)
+            .ok_or("combined output size")?;
+        assert_eq!(cas.counts(), before);
+        assert_eq!(cas.lc_future_fibre_map_prior_bytes(), prior);
+        let mut below = Budget::new(Limits {
+            output_bytes: exact - 1,
+            ..Limits::blind_cubic()
+        })?;
+        let valid = public::StagedBridgeProofProposal {
+            bridge,
+            root: Vec::new(),
+            frame: &frame,
+            scales: &[],
+            wrapper_output_bytes: 0,
+        };
+        let fault = cas
+            .construct_staged_lc_future_union_bridge(valid.clone(), &mut below)
+            .expect_err("one below combined output");
+        assert!(matches!(
+            fault.kind,
+            crate::FaultKind::Exhausted {
+                budget: BudgetKind::OutputBytes,
+                needed,
+                ..
+            } if needed == exact
+        ));
+        assert_eq!(cas.counts(), before);
+        assert_eq!(cas.lc_future_fibre_map_prior_bytes(), prior);
+        let mut exact_budget = Budget::new(Limits {
+            output_bytes: exact,
+            ..Limits::blind_cubic()
+        })?;
+        let proved = cas.construct_staged_lc_future_union_bridge(valid, &mut exact_budget)?;
+        assert_eq!(proved.claim(), &claim);
         Ok(())
     }
 }

@@ -155,6 +155,36 @@ pub struct StagedBridgeProposal<'a> {
     pub wrapper_output_bytes: u64,
 }
 
+/// One staged positive-rate scaling premise in a root bridge path.
+#[derive(Clone, Debug)]
+pub struct StagedBridgeScale {
+    /// Root path containing the time-bound premise.
+    pub path: usize,
+    /// Link containing the time-bound premise.
+    pub link: usize,
+    /// Premise to receive the scaled predicate and positive-rate witness.
+    pub premise: usize,
+    /// Original time-bound comparison.
+    pub time_bound: Handle,
+    /// Original positive-rate coordinate.
+    pub rate: Handle,
+}
+
+/// Callback-free staged proof proposal for one checked branch direction.
+#[derive(Clone, Debug)]
+pub struct StagedBridgeProofProposal<'a> {
+    /// Fully retained original, child and claim.
+    pub bridge: BridgeProposal<'a>,
+    /// Owned root paths, admitted without a caller-controlled transaction callback.
+    pub root: Vec<BridgePath>,
+    /// Checked root and child frame.
+    pub frame: &'a BridgeFrame,
+    /// Scale premises to build inside the bridge transaction.
+    pub scales: &'a [StagedBridgeScale],
+    /// Retained bindings wrapper output ceiling.
+    pub wrapper_output_bytes: u64,
+}
+
 /// Complete checked bridge, transcript, and ordered graph references.
 #[derive(Clone, Debug)]
 pub struct ProducedBridge {
@@ -619,6 +649,171 @@ impl Cas {
                 AT,
             )?;
             Ok((child, claim, frame))
+        })
+    }
+
+    /// Admit scaling evidence and publish one bridge atomically.
+    ///
+    /// # Errors
+    /// Refuses malformed path positions, foreign graph evidence and exhausted limits.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Keep all bridge mutations in one atomic scope."
+    )]
+    pub fn construct_staged_lc_future_union_bridge(
+        &mut self,
+        proposal: StagedBridgeProofProposal<'_>,
+        budget: &mut Budget,
+    ) -> Result<ProducedBridge, Fault> {
+        use crate::Reference;
+        use crate::domain_model::ContextDraft;
+        use crate::graph::ExpressionDraft;
+        use crate::model::{AtomicSort, Field, Operator, Sort};
+        use crate::proof_model::{ApplicationDraft, Certificate, ConstructorLaw, Statement};
+        use crate::rule::Primitive;
+
+        budget.work(1, AT)?;
+        self.transaction(budget, |cas, budget| {
+            let bridge = proposal.bridge;
+            if bridge.claim.direction > 1 || !bridge.root.is_empty() {
+                return Err(invalid());
+            }
+            let scale_count = proposal.scales.len() as u64;
+            budget.work(scale_count.saturating_mul(4), AT)?;
+            budget.check(
+                BudgetKind::StagedVertices,
+                scale_count.saturating_mul(5),
+                AT,
+            )?;
+            let mut root = proposal.root;
+            for scale in proposal.scales {
+                let premise = root
+                    .get(scale.path)
+                    .and_then(|path| path.links.get(scale.link))
+                    .and_then(|link| match &link.step {
+                        BridgeStep::LinearOrder(order) => order.premises.get(scale.premise),
+                        _ => None,
+                    })
+                    .ok_or_else(invalid)?;
+                if premise.scaled.is_some() || premise.predicate != scale.time_bound {
+                    return Err(invalid());
+                }
+            }
+            let context_id = cas.checked(&bridge.question.context, budget)?;
+            let header_id = cas.state.context(context_id, budget)?.header_id;
+            let header = cas.handle(header_id);
+            let proof = if proposal.scales.is_empty() {
+                None
+            } else {
+                let proof_context = cas
+                    .admit(
+                        &[Draft::Context(ContextDraft::Root {
+                            header: Reference::Existing(header.clone()),
+                            admissible: Reference::Existing(proposal.frame.root_domain.clone()),
+                            assumptions: Vec::new(),
+                        })],
+                        budget,
+                    )?
+                    .pop()
+                    .ok_or_else(invalid)?;
+                Some(cas.check_proof(
+                    &proof_context,
+                    &[ApplicationDraft {
+                        rule: Primitive::RegionConstruct,
+                        context: proof_context.clone(),
+                        conclusion: Statement::Constructor {
+                            region: proposal.frame.positive_region.clone(),
+                            law: ConstructorLaw::Membership,
+                        },
+                        premises: Vec::new(),
+                        substitutions: Vec::new(),
+                        certificate: Certificate::None,
+                    }],
+                    budget,
+                )?)
+            };
+            for scale in proposal.scales {
+                let premise = root
+                    .get_mut(scale.path)
+                    .and_then(|path| path.links.get_mut(scale.link))
+                    .and_then(|link| match &mut link.step {
+                        BridgeStep::LinearOrder(order) => order.premises.get_mut(scale.premise),
+                        _ => None,
+                    })
+                    .ok_or_else(invalid)?;
+                if premise.scaled.is_some() || premise.predicate != scale.time_bound {
+                    return Err(invalid());
+                }
+                let (kind, left, right, _) = steps::comparison(cas, &scale.time_bound, budget)?;
+                let left = cas.handle(left);
+                let right = cas.handle(right);
+                let real = Sort::Value(AtomicSort::Scalar(Field::Real));
+                let boolean = Sort::Value(AtomicSort::Boolean);
+                let expression = |operator, sort, operands| {
+                    Draft::Expression(ExpressionDraft {
+                        space: None,
+                        operator,
+                        sort,
+                        header: Reference::Existing(header.clone()),
+                        scope: Vec::new(),
+                        binding: None,
+                        operands,
+                    })
+                };
+                let admitted = cas.admit(
+                    &[
+                        expression(
+                            Operator::Mul,
+                            real.clone(),
+                            vec![
+                                Reference::Existing(scale.rate.clone()),
+                                Reference::Existing(left),
+                            ],
+                        ),
+                        expression(
+                            Operator::Mul,
+                            real.clone(),
+                            vec![
+                                Reference::Existing(scale.rate.clone()),
+                                Reference::Existing(right),
+                            ],
+                        ),
+                        expression(
+                            Operator::Sub,
+                            real,
+                            vec![Reference::Local(0), Reference::Local(1)],
+                        ),
+                        expression(
+                            Operator::Predicate(kind),
+                            boolean,
+                            vec![Reference::Local(2)],
+                        ),
+                    ],
+                    budget,
+                )?;
+                premise.scaled = Some((
+                    admitted.get(3).ok_or_else(invalid)?.clone(),
+                    proof.as_ref().ok_or_else(invalid)?.clone(),
+                ));
+            }
+            let checked = cas.finish_lc_future_union_bridge(
+                &BridgeProposal {
+                    root: &root,
+                    ..bridge
+                },
+                budget,
+            )?;
+            let produced_bytes = (checked.transcript().len() as u64)
+                .saturating_add((checked.references().len() as u64).saturating_mul(32));
+            budget.check(
+                BudgetKind::OutputBytes,
+                proposal
+                    .wrapper_output_bytes
+                    .saturating_add(produced_bytes)
+                    .saturating_add(cas.counts().payload_bytes),
+                AT,
+            )?;
+            Ok(checked)
         })
     }
 

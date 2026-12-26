@@ -11,8 +11,9 @@ use nrz_cas::enclosure::lc_future_ray::{
 };
 use nrz_cas::enclosure::{
     BridgeLinearOrder, BridgeLink, BridgePath, BridgePremise, BridgeProposal, BridgeStep,
-    BridgeTurn, ExpectedUnionRequest, SelectorPartition, UnionBridgeClaim, UnionBridgeCoordinates,
-    UnionBridgeEvidence, UnionConstructionRequest, UnionCoverEdge, UnionCoverForm, UnionCoverNode,
+    BridgeTurn, ExpectedUnionRequest, SelectorPartition, StagedBridgeProofProposal,
+    StagedBridgeScale, UnionBridgeClaim, UnionBridgeCoordinates, UnionBridgeEvidence,
+    UnionConstructionRequest, UnionCoverEdge, UnionCoverForm, UnionCoverNode,
     UnionInitialRestriction, UnionQuestion, UnionRootBranchBinding,
 };
 use nrz_cas::limits::{Budget, Limits};
@@ -616,6 +617,83 @@ fn prepare_union(cas: &mut Cas) -> TestResult<PreparedUnion> {
                     .ok_or("guard ordinal")?,
             )?)
         };
+        let phase = if index == 0 {
+            &fibre.occurrences[3].upper
+        } else {
+            &fibre.occurrences[3].lower
+        };
+        let time_bound = if index == 0 {
+            &fibre.occurrences[2].lower
+        } else {
+            &fibre.occurrences[2].upper
+        };
+        let rate_bound = if index == 0 {
+            &fibre.occurrences[0].lower
+        } else {
+            &fibre.occurrences[0].upper
+        };
+        let child_endpoint = if index == 0 {
+            &frame.child_occurrences()[1][1]
+        } else {
+            &frame.child_occurrences()[1][0]
+        };
+        let turn_equality = &fibre.occurrences[turn_index].lower;
+        let FutureRaySource::Timing(child_source, _) = &child.branches[0].source else {
+            return Err("timing child".into());
+        };
+        let unscaled = |predicate: &Handle| -> TestResult<BridgePremise> {
+            Ok(BridgePremise {
+                predicate: predicate.clone(),
+                ordinal: ordinal(predicate)?,
+                multiplier: Rational::one(),
+                scaled: None,
+            })
+        };
+        let staged_path = |premises: Vec<BridgePremise>| -> TestResult<Vec<BridgePath>> {
+            Ok(vec![BridgePath {
+                source: if index == 0 { 4 } else { 3 },
+                links: vec![BridgeLink {
+                    source: phase.clone(),
+                    target: child_endpoint.clone(),
+                    domain: root.clone(),
+                    step: BridgeStep::LinearOrder(Box::new(BridgeLinearOrder {
+                        rate: coords.rate.clone(),
+                        coordinates: frame.child_coordinates().to_vec(),
+                        turn: Some(BridgeTurn {
+                            coordinate: coords.turn.clone(),
+                            literal: q(i64::try_from(index)?, 1)?,
+                            equality: turn_equality.clone(),
+                            ordinal: ordinal(turn_equality)?,
+                        }),
+                        premises,
+                        pi: Some(child_source.pi.clone()),
+                    })),
+                }],
+            }])
+        };
+        let scale = StagedBridgeScale {
+            path: 0,
+            link: 0,
+            premise: 1,
+            time_bound: time_bound.clone(),
+            rate: coords.rate.clone(),
+        };
+        // Omitting the rate bound refuses only after the scale is admitted.
+        let before = cas.counts();
+        assert!(
+            cas.construct_staged_lc_future_union_bridge(
+                StagedBridgeProofProposal {
+                    bridge: empty,
+                    root: staged_path(vec![unscaled(phase)?, unscaled(time_bound)?])?,
+                    frame: &frame,
+                    scales: std::slice::from_ref(&scale),
+                    wrapper_output_bytes: 0,
+                },
+                &mut budget()?,
+            )
+            .is_err()
+        );
+        assert_eq!(cas.counts(), before);
         let proof_context = admit(
             cas,
             Draft::Context(ContextDraft::Root {
@@ -639,21 +717,6 @@ fn prepare_union(cas: &mut Cas) -> TestResult<PreparedUnion> {
             }],
             &mut budget()?,
         )?;
-        let phase = if index == 0 {
-            &fibre.occurrences[3].upper
-        } else {
-            &fibre.occurrences[3].lower
-        };
-        let time_bound = if index == 0 {
-            &fibre.occurrences[2].lower
-        } else {
-            &fibre.occurrences[2].upper
-        };
-        let rate_bound = if index == 0 {
-            &fibre.occurrences[0].lower
-        } else {
-            &fibre.occurrences[0].upper
-        };
         let time_one = scalar(cas, &header, Rational::one())?;
         let left = if index == 0 {
             coords.time.clone()
@@ -669,12 +732,6 @@ fn prepare_union(cas: &mut Cas) -> TestResult<PreparedUnion> {
         let scaled_right = binary(cas, &header, Operator::Mul, &coords.rate, &right)?;
         let scaled_diff = binary(cas, &header, Operator::Sub, &scaled_left, &scaled_right)?;
         let scaled_time = predicate(cas, &header, PredicateKind::NonNegative, &scaled_diff)?;
-        let child_endpoint = if index == 0 {
-            &frame.child_occurrences()[1][1]
-        } else {
-            &frame.child_occurrences()[1][0]
-        };
-        let turn_equality = &fibre.occurrences[turn_index].lower;
         let premises = vec![
             BridgePremise {
                 predicate: phase.clone(),
@@ -695,9 +752,6 @@ fn prepare_union(cas: &mut Cas) -> TestResult<PreparedUnion> {
                 scaled: None,
             },
         ];
-        let FutureRaySource::Timing(child_source, _) = &child.branches[0].source else {
-            return Err("timing child".into());
-        };
         let path = BridgePath {
             source: if index == 0 { 4 } else { 3 },
             links: vec![BridgeLink {
@@ -728,6 +782,22 @@ fn prepare_union(cas: &mut Cas) -> TestResult<PreparedUnion> {
             (931_955, 169_135, 108_843)
         };
         let forward = publish_bridge(cas, &proposal, forward_work, forward_staged, forward_output)?;
+        let staged = cas.construct_staged_lc_future_union_bridge(
+            StagedBridgeProofProposal {
+                bridge: empty,
+                root: staged_path(vec![
+                    unscaled(phase)?,
+                    unscaled(time_bound)?,
+                    unscaled(rate_bound)?,
+                ])?,
+                frame: &frame,
+                scales: std::slice::from_ref(&scale),
+                wrapper_output_bytes: 0,
+            },
+            &mut budget()?,
+        )?;
+        assert_eq!(staged.judgment(), forward.judgment());
+        assert_eq!(staged.transcript(), forward.transcript());
         bridges.push(forward);
         bridge_paths.push(path.clone());
         checked_children.push(checked.clone());

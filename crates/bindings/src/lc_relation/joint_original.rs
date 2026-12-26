@@ -6,7 +6,10 @@ mod graph;
 mod storage;
 mod timing;
 
-pub use bridge::{LcJointBranchBridge, LcJointBranchBridgeRequest, LcJointBridgeDirection};
+pub use bridge::{
+    LcJointBranchBridge, LcJointBranchBridgeRequest, LcJointBridgeDirection,
+    LcJointProvedBranchBridge,
+};
 
 use super::{LcRelation, LcSampleTimes, LcSharedClockPhase, LcSharedTiming};
 use crate::Budget;
