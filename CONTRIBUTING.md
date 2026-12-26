@@ -134,7 +134,7 @@ cargo test --locked --workspace --no-fail-fast
 cargo run -q --locked -p nrz-docgen -- check
 ```
 
-After these commands, run the project's label linter with `superloop-lint check` and `superloop-lint fmt --check .` from this repository's root on the host. The linter's source is published in [superloop-lint](https://github.com/coraxloop/superloop-lint) at tag `v0.33.0`. This is the source of the gate's linter, so outside contributors can reproduce its verdicts. Build it from that tag with its committed lockfile using `SUPERLOOP_LINT_RELEASE_TAG=v0.33.0 cargo build -p superloop-lint --release --locked`. The repository ships its own `Cargo.lock` and no prebuilt binaries. This release refuses imports that name an `owner` instead of using `renames`, and it refuses fingerprint allowance rows.
+After these commands, run the project's label linter with `superloop-lint check` and `superloop-lint fmt --check .` from this repository's root on the host. The linter's source is published in [superloop-lint](https://github.com/coraxloop/superloop-lint) at tag `v0.36.1`. This is the source of the gate's linter, so outside contributors can reproduce its verdicts. Build it from that tag with its committed lockfile using `SUPERLOOP_LINT_RELEASE_TAG=v0.36.1 cargo build -p superloop-lint --release --locked`. The repository ships its own `Cargo.lock` and no prebuilt binaries. This release refuses imports that name an `owner` instead of using `renames`, and it refuses fingerprint allowance rows.
 
 Before 1.0, any later linter release may change its commands or findings without compatibility guarantees. The linter used by the gate of record decides whether the candidate passes (`gate:nrz:verification-of-candidate`).
 
