@@ -107,12 +107,12 @@ fn scale_root_reuse_work_boundaries() -> TestResult {
     // The irrational warm scale-two miss retains its exact checker and pays
     // one requested-key allowance independent of the preceding scale-4 slot.
     for (primed, scale, changed, required) in [
-        (false, 4, false, 17_478),
-        (true, 4, false, 261),
-        (true, 9, false, 17_478),
-        (true, 4, true, 17_478),
+        (false, 4, false, 17_396),
+        (true, 4, false, 180),
+        (true, 9, false, 17_396),
+        (true, 4, true, 17_396),
         (false, 1, false, 176),
-        (true, 2, false, 56_851),
+        (true, 2, false, 56_769),
     ] {
         for admitted in [false, true] {
             let registry = Registry::new(ExponentPolicy::Rational);
@@ -122,6 +122,12 @@ fn scale_root_reuse_work_boundaries() -> TestResult {
             work_boundary(&registry, scale, changed, required, admitted)?;
         }
     }
+    let mut checker = ledger()?;
+    descriptor(4, "scale")?
+        .measure()
+        .scale_witness()
+        .sqrt(&mut checker)?;
+    assert_eq!(checker.usage().work, 17_213);
     Ok(())
 }
 
@@ -194,11 +200,11 @@ fn scale_root_reuse_policy_refusal() -> TestResult {
         ));
     }
     let mut warm = Budget::new(Limits {
-        work: 261,
+        work: 180,
         ..Limits::default()
     })?;
     registry.coordinate_square_root(&source, &mut warm)?;
-    assert_eq!(warm.usage().work, 261);
+    assert_eq!(warm.usage().work, 180);
     Ok(())
 }
 
@@ -269,14 +275,14 @@ fn scale_root_reuse_expression_content() -> TestResult {
 #[test]
 fn scale_root_reuse_alternation_boundaries() -> TestResult {
     let sequence = [
-        (4, 17_478),
-        (9, 17_478),
-        (4, 261),
-        (9, 261),
-        (16, 17_670),
-        (25, 17_670),
-        (36, 17_670),
-        (4, 17_478),
+        (4, 17_396),
+        (9, 17_396),
+        (4, 180),
+        (9, 180),
+        (16, 17_588),
+        (25, 17_588),
+        (36, 17_588),
+        (4, 17_396),
     ];
     for (position, (scale, required)) in sequence.iter().enumerate() {
         for admitted in [false, true] {
@@ -309,6 +315,6 @@ fn scale_root_reuse_stale_publication() -> TestResult {
     );
     let mut warm = ledger()?;
     registry.coordinate_square_root(&second, &mut warm)?;
-    assert_eq!(warm.usage().work, 261);
+    assert_eq!(warm.usage().work, 180);
     Ok(())
 }

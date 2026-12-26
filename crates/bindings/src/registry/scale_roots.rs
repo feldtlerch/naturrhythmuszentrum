@@ -10,14 +10,8 @@ use crate::{Budget, Limits, UnitError};
 /// Cache accounting is separate from exact arithmetic and measure spelling.
 const AT: Location = Location::new("coordinate scale root reuse");
 
-/// Bound policy copying and comparison by the complete fixed-width limit-word count.
-const POLICY_WORK: u64 = (size_of::<Limits>() / size_of::<u64>()) as u64;
-
 /// Four entries retain a small mixed-measure working set without unbounded accumulation.
 const CAPACITY: usize = 4;
-
-/// Snapshot each slot and its footprint plus the cursor and generation metadata.
-const LOOKUP_WORK: u64 = (CAPACITY * 2 + 2) as u64;
 
 /// Deterministic FIFO replacement never depends on addresses or reporting names.
 #[derive(Debug)]
@@ -89,16 +83,23 @@ impl ScaleRoots {
         if is_unit(source, budget)? {
             return Ok(RootUse::Unit);
         }
-        budget.work(LOOKUP_WORK, AT)?;
+        budget.work(1, AT)?;
+        let remainder = plus_one(source.value().structural_key_bytes())?;
+        let admitted = budget.work(remainder, AT);
+        tracing::event!(name: "nrz.layout", target: "nrz::work", tracing::Level::TRACE,
+            family = "bindings.scale-roots", operation = "scale root discovery",
+            tariff_revision = 1_u64, phase = "admission", action = "request-key",
+            count = 0_u64, unit = "comparisons",
+            outcome = if admitted.is_ok() { "completed" } else { "refused" },
+            complete = true, loss = false);
+        admitted?;
         let previous = self
             .0
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
-        budget.work(POLICY_WORK, AT)?;
         let mut policy = budget.limits().clone();
         policy.work = 0;
-        budget.work(source.value().structural_key_bytes().saturating_add(1), AT)?;
         let old_bytes = previous
             .slots
             .iter()
@@ -106,10 +107,16 @@ impl ScaleRoots {
             .fold(size_of::<Entries>() as u64, |total, entry| {
                 total.saturating_add(entry.bytes)
             });
+        let mut compared = 0_u64;
         for entry in previous.slots.iter().flatten() {
+            compared = compared.saturating_add(1);
             if entry.policy == policy && entry.source.value() == source.value() {
+                tracing::event!(name: "nrz.layout", target: "nrz::work", tracing::Level::TRACE,
+                    family = "bindings.scale-roots", operation = "scale root discovery",
+                    tariff_revision = 1_u64, phase = "lookup", action = "candidate-probe",
+                    count = compared, unit = "comparisons", outcome = "hit",
+                    complete = true, loss = false);
                 retained(old_bytes, budget)?;
-                budget.work(1, AT)?;
                 return Ok(RootUse::Retained {
                     checked: Arc::clone(entry),
                     reserved: old_bytes,
@@ -117,8 +124,13 @@ impl ScaleRoots {
                 });
             }
         }
-        // Prepay a possible slot, cursor and generation update before any consumer publication.
-        budget.work(3, AT)?;
+        tracing::event!(name: "nrz.layout", target: "nrz::work", tracing::Level::TRACE,
+            family = "bindings.scale-roots", operation = "scale root discovery",
+            tariff_revision = 1_u64, phase = "lookup", action = "candidate-probe",
+            count = compared, unit = "comparisons", outcome = "miss",
+            complete = true, loss = false);
+        let retention = plus_one(copy_work(source.value()))?;
+        budget.work(retention, AT)?;
         let checked = budget.with_retained_payload(old_bytes, AT, |budget| {
             CheckedRoot::prepare(source, policy, budget)
         })?;
@@ -171,7 +183,6 @@ impl CheckedRoot {
             .saturating_add(constant_bytes(&value))
             .saturating_add(size_of::<Self>() as u64);
         retained(bytes, budget)?;
-        budget.work(copy_work(source.value()), AT)?;
         Ok(Self {
             source: source.clone(),
             policy,
@@ -255,4 +266,202 @@ fn retained(bytes: u64, budget: &Budget) -> Result<(), UnitError> {
     budget.check(BudgetKind::OutputBytes, bytes, AT)?;
     budget.check(BudgetKind::StagedPayloadBytes, bytes, AT)?;
     Ok(())
+}
+
+/// Add the fixed owner slot without wrapping the symbolic Work measure.
+fn plus_one(amount: u64) -> Result<u64, UnitError> {
+    amount
+        .checked_add(1)
+        .ok_or_else(|| nrz_cas::Fault::capacity(BudgetKind::Work, AT).into())
+}
+
+#[cfg(test)]
+mod tariff_tests {
+    use super::*;
+    use nrz_cas::{Exhaustion, FaultKind};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// Construct a request-local positive nonunit without retained cache state.
+    fn source() -> Result<PositiveConstant, UnitError> {
+        let mut budget = Budget::new(Limits::default())?;
+        let value = ExactConstant::from(Rational::from_ratio(4, 1, &mut budget)?);
+        value.positive().ok_or(UnitError::InvalidScale)
+    }
+
+    /// Discovery entry and remainder preserve prior spend, while retention is atomic.
+    /// ´test:unit:scale-root-symbolic-tariff-prefixes´
+    #[test]
+    fn scale_root_symbolic_tariff_prefixes() -> Result<(), UnitError> {
+        const PRIOR: u64 = 17;
+        let source = source()?;
+        let cache = ScaleRoots::new();
+        let initial = cache.prepare(&source, &mut Budget::new(Limits::default())?)?;
+        cache.publish(initial);
+        for (allowance, spent, accepted) in [(3, 3, false), (6, 4, false), (7, 7, true)] {
+            let mut budget = Budget::new(Limits {
+                work: PRIOR + allowance,
+                ..Limits::default()
+            })?;
+            budget.work(PRIOR, AT)?;
+            let result = cache.prepare(&source, &mut budget);
+            assert_eq!(result.is_ok(), accepted);
+            assert_eq!(budget.usage().work, PRIOR + spent);
+        }
+        let mut budget = Budget::new(Limits {
+            work: PRIOR + 9,
+            ..Limits::default()
+        })?;
+        budget.work(PRIOR, AT)?;
+        let cold = ScaleRoots::new();
+        assert!(matches!(
+            cold.prepare(&source, &mut budget),
+            Err(UnitError::Arithmetic(fault)) if matches!(
+                fault.kind,
+                FaultKind::Exhausted { budget: BudgetKind::Work, .. }
+            )
+        ));
+        assert_eq!(budget.usage().work, PRIOR + 7);
+        assert!(matches!(
+            plus_one(u64::MAX),
+            Err(UnitError::Arithmetic(fault)) if matches!(
+                fault.kind,
+                FaultKind::Exhausted {
+                    budget: BudgetKind::Work,
+                    reason: Exhaustion::Capacity,
+                    ..
+                }
+            )
+        ));
+        Ok(())
+    }
+
+    /// Smaller nonunit prices let concrete storage ceilings refuse before Work.
+    /// ´test:unit:scale-root-storage-precedence´
+    #[test]
+    fn scale_root_storage_precedence() -> Result<(), UnitError> {
+        let source = source()?;
+        // Discovery seven and retention three precede the old-byte reservation.
+        let mut cold = Budget::new(Limits {
+            work: 20,
+            staged_payload_bytes: 1,
+            ..Limits::default()
+        })?;
+        assert!(matches!(
+            ScaleRoots::new().prepare(&source, &mut cold),
+            Err(UnitError::Arithmetic(fault)) if matches!(
+                fault.kind,
+                FaultKind::Exhausted { budget: BudgetKind::StagedPayloadBytes, .. }
+            )
+        ));
+        assert_eq!(cold.usage().work, 10);
+
+        // Every ceiling except Work belongs to the key, so install that key directly.
+        let policy = Limits {
+            work: 20,
+            output_bytes: 1,
+            ..Limits::default()
+        };
+        let checked = CheckedRoot::prepare(
+            &source,
+            Limits { work: 0, ..policy },
+            &mut Budget::new(Limits::default())?,
+        )?;
+        let cache = ScaleRoots::new();
+        cache.publish(RootUse::Retained {
+            checked: Arc::new(checked),
+            reserved: 0,
+            generation: Some(0),
+        });
+        let mut warm = Budget::new(policy)?;
+        assert!(matches!(
+            cache.prepare(&source, &mut warm),
+            Err(UnitError::Arithmetic(fault)) if matches!(
+                fault.kind,
+                FaultKind::Exhausted { budget: BudgetKind::OutputBytes, .. }
+            )
+        ));
+        assert_eq!(warm.usage().work, 7);
+        Ok(())
+    }
+
+    /// Diagnostic observation does not alter warm or cold receipts.
+    /// ´test:unit:scale-root-observation-equivalence´
+    #[test]
+    fn scale_root_observation_equivalence() -> Result<(), UnitError> {
+        struct Enabled(Arc<AtomicUsize>);
+        impl tracing::Subscriber for Enabled {
+            fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+                true
+            }
+            fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+                tracing::span::Id::from_u64(1)
+            }
+            fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+            fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+            fn event(&self, event: &tracing::Event<'_>) {
+                if event.metadata().name() == "nrz.layout" {
+                    self.0.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+            fn enter(&self, _: &tracing::span::Id) {}
+            fn exit(&self, _: &tracing::span::Id) {}
+        }
+        let run = || -> Result<[u64; 6], UnitError> {
+            let source = source()?;
+            let cache = ScaleRoots::new();
+            // A consumer that fails drops its root, so the next call is cold again.
+            let mut abandoned = Budget::new(Limits::default())?;
+            drop(cache.prepare(&source, &mut abandoned)?);
+            let mut cold = Budget::new(Limits::default())?;
+            let first = cache.prepare(&source, &mut cold)?;
+            assert_eq!(abandoned.usage().work, cold.usage().work);
+            // Both roots observed generation zero; only the first may publish.
+            let mut rival = Budget::new(Limits::default())?;
+            let stale = cache.prepare(&source, &mut rival)?;
+            cache.publish(first);
+            cache.publish(stale);
+            let generation = cache
+                .0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .generation;
+            assert_eq!(generation, 1);
+            let mut warm = Budget::new(Limits::default())?;
+            cache.prepare(&source, &mut warm)?;
+            let mut short = Budget::new(Limits {
+                work: 6,
+                ..Limits::default()
+            })?;
+            assert!(matches!(
+                cache.prepare(&source, &mut short),
+                Err(UnitError::Arithmetic(fault)) if matches!(
+                    fault.kind,
+                    FaultKind::Exhausted { budget: BudgetKind::Work, .. }
+                )
+            ));
+            let mut storage = Budget::new(Limits {
+                staged_payload_bytes: 1,
+                ..Limits::default()
+            })?;
+            assert!(matches!(
+                cache.prepare(&source, &mut storage),
+                Err(UnitError::Arithmetic(fault)) if matches!(
+                    fault.kind,
+                    FaultKind::Exhausted { budget: BudgetKind::StagedPayloadBytes, .. }
+                )
+            ));
+            Ok([&abandoned, &cold, &rival, &warm, &short, &storage]
+                .map(|budget| budget.usage().work))
+        };
+        let events = Arc::new(AtomicUsize::new(0));
+        let enabled = tracing::subscriber::with_default(Enabled(Arc::clone(&events)), || {
+            tracing::callsite::rebuild_interest_cache();
+            run()
+        })?;
+        assert!(events.load(Ordering::Relaxed) > 0);
+        let disabled =
+            tracing::subscriber::with_default(tracing::subscriber::NoSubscriber::new(), run)?;
+        assert_eq!(enabled, disabled);
+        Ok(())
+    }
 }

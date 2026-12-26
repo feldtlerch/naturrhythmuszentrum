@@ -338,7 +338,7 @@ Completed: Local derivation prepays supplied-slot tariffs across 13 sites under 
 
 **Step (Implement scale-root symbolic Work)** · `step:nrz:backlog-work-scale-roots-pilot`
 
-Implement (`sec:nrz:work-observation-scale-roots`) across six nonunit cache debit sites, preserving unit/result-copy charges, concrete storage and generation-checked publication. Reconcile nonunit exact/one-below and composed figures, installed guide text and mirrored observations in parallel with LC closing, adding no prerequisite.
+Completed: Nonunit scale-root discovery and retention use checked request-derived tariffs across six sites under (`sec:nrz:work-observation-scale-roots`), preserving unit and result-copy charges, concrete storage, generation-checked publication and exact evidence. The measured boundaries and guides are reconciled without an LC closing prerequisite.
 
 **Step (Implement scalar decision binding symbolic Work)** · `step:nrz:backlog-work-decision-bindings-pilot`
 
