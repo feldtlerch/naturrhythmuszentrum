@@ -351,9 +351,9 @@ impl Context {
     /// Replay one native scalar Jacobian into a fixed local chain exactly once.
     ///
     /// # Errors
-    /// Refuses changed source evidence, a non-scalar Jacobian or exhausted
-    /// admission; every child Work prefix is transferred to the caller. The
-    /// context and source sensitivity are consumed on every refusal.
+    /// Refuses an implicit relation, changed source evidence, a non-scalar
+    /// Jacobian or exhausted admission. Every child Work prefix is transferred
+    /// to the caller; context and source sensitivity are consumed on refusal.
     #[expect(
         clippy::too_many_lines,
         reason = "root preparation replays and retains one fixed-context source"
@@ -374,6 +374,18 @@ impl Context {
                 || previous.outputs().len() != 1
             {
                 return Err(SensitivityError::Coordinates);
+            }
+            // JacobianEvidence seals these original and coordinate identities
+            // with its proofs. An implicit root instead proves a derivative of
+            // its defining relation, not of its published root original.
+            let [source] = previous.jacobian().originals() else {
+                return Err(SensitivityError::WitnessMismatch);
+            };
+            if source.original().syntax != previous.originals()[0].original().syntax
+                || previous.jacobian().coordinates().len() != 1
+                || previous.jacobian().coordinates()[0] != coordinate
+            {
+                return Err(SensitivityError::WitnessMismatch);
             }
             self.check_all_cumulative(caller)?;
             let remaining = caller.limits().work.saturating_sub(caller.usage().work);
@@ -407,7 +419,11 @@ impl Context {
                         SensitivityObligation::Nonzero { .. } => {
                             return Err(SensitivityError::Coordinates);
                         }
-                        _ => {}
+                        SensitivityObligation::PositiveRoot { .. }
+                        | SensitivityObligation::Invertible
+                        | SensitivityObligation::NominalSolution => {
+                            return Err(SensitivityError::WitnessMismatch);
+                        }
                     }
                 }
                 let old = previous.declarations().cas()?;

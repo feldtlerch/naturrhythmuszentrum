@@ -7,13 +7,111 @@ use nrz_bindings::{
 };
 use nrz_cas::{
     Rational,
-    limits::{Budget, Limits},
+    limits::{Budget, Limits, LimitsOverride},
+    proof::Statement,
 };
 
 use crate::testing::declarations::{TestResult, input, length};
 use crate::testing::sensitivity::{
     coefficient, context, context_with_registry, equal_fraction, request_limits,
 };
+
+/// The older root relation cannot authorize a local chain of the named root.
+/// ´test:integration:older-root-local-chain-start-refusal´
+#[test]
+fn older_root_local_chain_start_refusal() -> TestResult {
+    let mut source = context(&["x", "t"])?;
+    input(&mut source, "x", &Descriptor::ratio())?;
+    input(&mut source, "t", &Descriptor::ratio())?;
+    let original = source.parse("older root", "sqrt(x)")?;
+    let checked = source.check_root_sensitivity(
+        &[original],
+        &["x".into()],
+        &["t".into()],
+        &request_limits(),
+    )?;
+    assert_eq!(checked.recipe(), SensitivityRecipe::PositiveRoot);
+    assert_ne!(
+        checked.originals()[0].original().syntax,
+        checked.jacobian().originals()[0].original().syntax
+    );
+    let witness = checked
+        .jacobian()
+        .witnesses()
+        .first()
+        .ok_or("root witness")?;
+    let Statement::DerivativeOn {
+        function,
+        derivative,
+        coordinate,
+        ..
+    } = &witness.judgment().statement
+    else {
+        return Err("expected derivative of root relation".into());
+    };
+    assert_eq!(coordinate, "t");
+    assert_ne!(function, &checked.originals()[0].original().syntax);
+    assert_eq!(derivative, checked.jacobian().entries()[0].expression());
+    let cas = checked.declarations().cas()?;
+    equal_fraction(
+        coefficient(&cas, derivative, &[("t", 3), ("x", 9)])?,
+        (6, 1),
+    )?;
+    drop(cas);
+    let mut receiving = context(&["x", "t"])?;
+    input(&mut receiving, "x", &Descriptor::ratio())?;
+    input(&mut receiving, "t", &Descriptor::ratio())?;
+    let mut caller = Budget::new(Limits::default())?;
+    let result = receiving.start_local_derivative_chain(
+        checked,
+        "x",
+        &LimitsOverride::default(),
+        &mut caller,
+    );
+    assert!(matches!(result, Err(SensitivityError::WitnessMismatch)));
+    Ok(())
+}
+
+/// A scalar solve still has distinct operator and right-hand-side coordinates.
+/// ´test:integration:solve-obligations-local-chain-shape-refusal´
+#[test]
+fn solve_obligations_local_chain_shape_refusal() -> TestResult {
+    let mut source = context(&["a", "b", "z"])?;
+    for key in ["a", "b", "z"] {
+        input(&mut source, key, &Descriptor::ratio())?;
+    }
+    let checked = source.check_solve_sensitivity(
+        &SolveSymbols {
+            order: 1,
+            right_hand_sides: 1,
+            operator: vec!["a".into()],
+            right_hand_side: vec!["b".into()],
+            solution: vec!["z".into()],
+        },
+        &request_limits(),
+    )?;
+    assert_eq!(
+        checked.obligations(),
+        [
+            SensitivityObligation::Invertible,
+            SensitivityObligation::NominalSolution,
+        ]
+    );
+    assert_eq!(checked.coordinates(), ["a", "b"]);
+    let mut receiving = context(&["a", "b", "z"])?;
+    for key in ["a", "b", "z"] {
+        input(&mut receiving, key, &Descriptor::ratio())?;
+    }
+    let mut caller = Budget::new(Limits::default())?;
+    let result = receiving.start_local_derivative_chain(
+        checked,
+        "a",
+        &LimitsOverride::default(),
+        &mut caller,
+    );
+    assert!(matches!(result, Err(SensitivityError::Coordinates)));
+    Ok(())
+}
 
 /// Two positive roots retain their polynomial partials, order and unresolved branch conditions.
 /// ´test:integration:positive-root-polynomial-partials´

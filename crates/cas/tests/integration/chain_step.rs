@@ -1628,6 +1628,40 @@ fn reciprocal_formula(
     Ok((function, derivative, constant))
 }
 
+/// A quotient's ordered premises name numerator then denominator, even when
+/// both checked derivatives are present.
+/// ´test:integration:cas-local-chain-reciprocal-premise-order´
+#[test]
+fn cas_local_chain_reciprocal_premise_order() -> TestResult {
+    let mut fixture = Fixture::new(&["x"])?;
+    let (_, seed) = variable_derivative(&mut fixture, "x")?;
+    let chain = fixture.cas.local_chain(&fixture.context, &mut budget()?)?;
+    let incoming = chain.import_derivative(&mut fixture.cas, &seed, &mut budget()?)?;
+    let (u, u_prime) = chain.derivative_endpoints(&incoming)?;
+    let one = Rational::parse("1", &mut budget()?)?;
+    let reversed = chain.append_member_step(
+        &mut fixture.cas,
+        "x",
+        &[incoming],
+        &mut budget()?,
+        |member| {
+            let one = member.expression(Operator::Rational(one), &[])?;
+            member.literal_derivative(&one)?;
+            let reciprocal = member.expression(Operator::Div, &[one, u])?;
+            let square =
+                member.expression(Operator::IntegerPower(2), std::slice::from_ref(&reciprocal))?;
+            let local = member.expression(Operator::Neg, &[square])?;
+            let derivative = member.expression(Operator::Mul, &[local, u_prime])?;
+            Ok((reciprocal, derivative))
+        },
+    );
+    assert!(matches!(
+        reversed,
+        Err(error) if error.kind == FaultKind::Invalid(InvalidCode::Rule)
+    ));
+    Ok(())
+}
+
 fn derivative_of(witness: &VerifiedWitness) -> TestResult<Handle> {
     let crate::test_api::proof::Statement::DerivativeOn { derivative, .. } =
         &witness.judgment().statement
