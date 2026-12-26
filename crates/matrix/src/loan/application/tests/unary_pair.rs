@@ -645,7 +645,7 @@ fn unary_pair_root_builder_work_boundary() -> TestResult {
             Ok(symbolic.usage().work - before)
         },
     )?;
-    assert_eq!(spent, 24_848);
+    assert_eq!(spent, 24_847);
     for (allowance, success) in [(spent, true), (spent - 1, false)] {
         let (_, _, used) = setup_with_member_using(
             false,
@@ -1650,7 +1650,7 @@ fn unary_pair_reciprocal_value_and_derivative_refusals() -> TestResult {
 #[test]
 fn unary_pair_reciprocal_builder_work_boundaries() -> TestResult {
     for fixed in [false, true] {
-        let expected_root = if fixed { 42_348 } else { 33_509 };
+        let expected_root = if fixed { 42_349 } else { 33_507 };
         for (allowance, success) in [(expected_root, true), (expected_root - 1, false)] {
             let (_, _, used) = setup_with_member_using(
                 fixed,
@@ -1682,10 +1682,9 @@ fn unary_pair_reciprocal_builder_work_boundaries() -> TestResult {
         }
         for root in [LocalUnaryMember::Square, LocalUnaryMember::Reciprocal] {
             let expected = match (fixed, root) {
-                (false, LocalUnaryMember::Square) => 17_033,
-                (false, LocalUnaryMember::Reciprocal) => 18_179,
-                (true, LocalUnaryMember::Square) => 17_031,
-                (true, LocalUnaryMember::Reciprocal) => 17_315,
+                (_, LocalUnaryMember::Square) => 17_025,
+                (false, LocalUnaryMember::Reciprocal) => 18_177,
+                (true, LocalUnaryMember::Reciprocal) => 17_313,
             };
             for (allowance, success) in [(expected, true), (expected - 1, false)] {
                 let (_, _, used) = continuation_setup_members_using(
@@ -1746,7 +1745,7 @@ fn unary_pair_continuation_builder_work_boundary() -> TestResult {
             .map_err(|(error, _)| format!("continuation check: {error}"))?;
             Ok(symbolic.usage().work - before)
         })?;
-    assert_eq!(spent, 12_071);
+    assert_eq!(spent, 12_070);
     for (allowance, success) in [(spent, true), (spent - 1, false)] {
         let (_, _, used) =
             continuation_setup_using(false, |pin, operation, destination, demand, _| {
@@ -1776,8 +1775,8 @@ fn unary_pair_continuation_builder_work_boundary() -> TestResult {
         if success {
             assert_eq!(used, 7 + allowance);
         } else {
-            // The grouped final append charge leaves 12,038 from this call plus seven prior.
-            assert_eq!(used, 12_045);
+            // The grouped final append charge leaves 12,037 from this call plus seven prior.
+            assert_eq!(used, 12_044);
         }
     }
     Ok(())

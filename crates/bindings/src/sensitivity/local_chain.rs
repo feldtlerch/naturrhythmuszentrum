@@ -921,7 +921,7 @@ mod tests {
             .counts()
             .payload_bytes;
         let mut below = Budget::new(Limits {
-            work: 4_640,
+            work: 4_639,
             ..Limits::default()
         })?;
         let refusal = current.append(
@@ -942,7 +942,7 @@ mod tests {
             .payload_bytes;
         assert_eq!(before, after);
         let mut exact = Budget::new(Limits {
-            work: 4_641,
+            work: 4_640,
             ..Limits::default()
         })?;
         let next = current.append(
@@ -950,7 +950,7 @@ mod tests {
             &LimitsOverride::default(),
             &mut exact,
         )?;
-        assert_eq!(exact.usage().work, 4_641);
+        assert_eq!(exact.usage().work, 4_640);
         Ok(next)
     }
 
@@ -1143,7 +1143,7 @@ mod tests {
                 &mut caller,
             )
         })?;
-        assert_eq!(caller.usage().work, 4_641);
+        assert_eq!(caller.usage().work, 4_640);
         let append = {
             let spans = spans
                 .lock()
@@ -1156,7 +1156,7 @@ mod tests {
                 .map(|span| (span.entry, span.exit))
                 .collect::<Vec<_>>()
         };
-        assert_eq!(append, [(Some(0), Some(4_641))]);
+        assert_eq!(append, [(Some(0), Some(4_640))]);
         Ok(())
     }
 
@@ -1171,7 +1171,7 @@ mod tests {
         for depth in 1..=6 {
             let spent = if depth == 2 || depth == 6 {
                 current = square_at_work_boundary(&current)?;
-                4_641
+                4_640
             } else {
                 let before = caller.usage().work;
                 current = current.append(
@@ -1188,7 +1188,7 @@ mod tests {
                 sixth = Some(spent);
             }
         }
-        assert_eq!(second, Some(4_641));
+        assert_eq!(second, Some(4_640));
         assert_eq!(sixth, second);
         Ok(())
     }
@@ -1198,7 +1198,7 @@ mod tests {
     ) -> Result<Rc<CheckedLocalChain>, Box<dyn std::error::Error>> {
         let before = current.owner.lock_store()?.counts().payload_bytes;
         let mut below = Budget::new(Limits {
-            work: 9_602,
+            work: 9_594,
             ..Limits::default()
         })?;
         let refusal = current.append(
@@ -1211,7 +1211,7 @@ mod tests {
         );
         assert_eq!(current.owner.lock_store()?.counts().payload_bytes, before);
         let mut exact = Budget::new(Limits {
-            work: 9_603,
+            work: 9_595,
             ..Limits::default()
         })?;
         let accepted = current.append(
@@ -1219,7 +1219,7 @@ mod tests {
             &LimitsOverride::default(),
             &mut exact,
         )?;
-        assert_eq!(exact.usage().work, 9_603);
+        assert_eq!(exact.usage().work, 9_595);
         Ok(accepted)
     }
 
@@ -1245,7 +1245,7 @@ mod tests {
                 };
                 let spent = if !discharged && (depth == 2 || depth == 6) {
                     current = reciprocal_at_work_boundary(&current)?;
-                    9_603
+                    9_595
                 } else {
                     let before = caller.usage().work;
                     current = current.append(law, &LimitsOverride::default(), &mut caller)?;
@@ -1428,13 +1428,13 @@ mod tests {
         Ok(())
     }
 
-    /// The caller pays 4,641 Work for one Square layer; its next entry cannot restart that allowance.
+    /// The caller pays 4,640 Work for one Square layer; its next entry cannot restart that allowance.
     /// ´test:unit:derivative-local-owner-work-boundary´
     #[test]
     fn derivative_local_owner_work_boundary() -> Result<(), Box<dyn std::error::Error>> {
         let first = root()?;
         let limits = Limits {
-            work: 4_641,
+            work: 4_640,
             ..Limits::default()
         };
         let mut caller = Budget::new(limits)?;
@@ -1443,7 +1443,7 @@ mod tests {
             &LimitsOverride::default(),
             &mut caller,
         )?;
-        assert_eq!(caller.usage().work, 4_641);
+        assert_eq!(caller.usage().work, 4_640);
         let second = first.append(
             LocalUnaryMember::Square,
             &LimitsOverride::default(),
@@ -1461,7 +1461,7 @@ mod tests {
             .counts()
             .payload_bytes;
         let limits = Limits {
-            work: 4_640,
+            work: 4_639,
             ..Limits::default()
         };
         let mut caller = Budget::new(limits)?;

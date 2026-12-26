@@ -163,6 +163,45 @@ impl Cell {
     }
 }
 
+/// Local expression admission owns its check, except when an import lends ownership.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum ExpressionOwner {
+    /// This expression admission pays its own local tariff.
+    Local,
+    /// Import reconstruction borrows the import owner's tariff.
+    ImportLent,
+}
+
+/// Convert a supplied slot count to a symbolic Work measure.
+fn work_slots(count: usize) -> Result<u64, Fault> {
+    u64::try_from(count).map_err(|_| Fault::capacity(BudgetKind::Work, AT))
+}
+
+/// Add two symbolic Work measures without wrapping.
+fn work_sum(left: u64, right: u64) -> Result<u64, Fault> {
+    left.checked_add(right)
+        .ok_or_else(|| Fault::capacity(BudgetKind::Work, AT))
+}
+
+/// Mirror the records one local phase actually visited, including a refused prefix.
+fn layout<T>(operation: &'static str, count: u64, result: &Result<T, Fault>) {
+    tracing::event!(
+        name: "nrz.layout",
+        target: "nrz::work",
+        tracing::Level::TRACE,
+        family = "cas.local",
+        operation,
+        tariff_revision = 1_u64,
+        phase = "gather",
+        action = "metadata-visit",
+        count,
+        unit = "records",
+        outcome = if result.is_ok() { "completed" } else { "refused" },
+        complete = true,
+        loss = false
+    );
+}
+
 /// A bounded borrowed neighborhood of graph-owned cells under a store guard.
 /// It contains only the new layer and immediate checked dependencies.
 struct LocalSource {
@@ -176,7 +215,6 @@ impl LocalSource {
         chain: &LocalChain,
         roots: &[LocalHandle],
         endpoints: &BTreeSet<CellId>,
-        budget: &mut Budget,
     ) -> Result<Self, Fault> {
         let mut cells = BTreeMap::new();
         let mut pending = Vec::new();
@@ -184,24 +222,29 @@ impl LocalSource {
             .try_reserve_exact(roots.len())
             .map_err(|_| Fault::allocation(AT))?;
         pending.extend(roots.iter().cloned());
-        while let Some(handle) = pending.pop() {
-            budget.work(1, AT)?;
-            let cell = chain.checked(&handle, CellKind::Expression)?;
-            if cells.contains_key(&cell.id) {
-                continue;
+        let mut visits = 0_u64;
+        let gathered = (|| {
+            while let Some(handle) = pending.pop() {
+                visits = visits.saturating_add(1);
+                let cell = chain.checked(&handle, CellKind::Expression)?;
+                if cells.contains_key(&cell.id) {
+                    continue;
+                }
+                if !endpoints.contains(&cell.id) {
+                    let CellContent::Expression { operands, .. } = &cell.content else {
+                        return Err(Fault::invalid(InvalidCode::Reference, AT));
+                    };
+                    pending
+                        .try_reserve(operands.len())
+                        .map_err(|_| Fault::allocation(AT))?;
+                    pending.extend(operands.iter().cloned());
+                }
+                cells.insert(cell.id, cell);
             }
-            if !endpoints.contains(&cell.id) {
-                let CellContent::Expression { operands, .. } = &cell.content else {
-                    return Err(Fault::invalid(InvalidCode::Reference, AT));
-                };
-                pending
-                    .try_reserve(operands.len())
-                    .map_err(|_| Fault::allocation(AT))?;
-                pending.extend(operands.iter().cloned());
-            }
-            cells.insert(cell.id, cell);
-        }
-        Ok(Self { cells })
+            Ok(Self { cells })
+        })();
+        layout("local.derivative", visits, &gathered);
+        gathered
     }
 }
 
@@ -473,6 +516,9 @@ impl LocalChain {
         build: impl FnOnce(&mut LocalMemberBuilder<'_>) -> Result<(LocalHandle, LocalHandle), Fault>,
     ) -> Result<LocalMemberStep, Fault> {
         budget.with_work_phase("cas-local-chain", "local.member", |budget| {
+            if !budget.work_prepaid() {
+                budget.work(1, AT)?;
+            }
             cas.transaction(budget, |cas, budget| {
                 let (value, derivative, added) = {
                     let mut builder = LocalMemberBuilder {
@@ -575,7 +621,13 @@ impl LocalChain {
         budget: &mut Budget,
     ) -> Result<LocalHandle, Fault> {
         budget.with_work_phase("cas-local-chain", "local.expression", |budget| {
-            self.append_expression_with_mode(cas, operator, operands, false, budget)
+            self.append_expression_with_mode(
+                cas,
+                operator,
+                operands,
+                ExpressionOwner::Local,
+                budget,
+            )
         })
     }
 
@@ -589,9 +641,38 @@ impl LocalChain {
         cas: &mut Cas,
         operator: Operator,
         operands: &[LocalHandle],
-        importing: bool,
+        owner: ExpressionOwner,
         budget: &mut Budget,
     ) -> Result<LocalHandle, Fault> {
+        if owner == ExpressionOwner::Local && !budget.work_prepaid() {
+            budget.work(1, AT)?;
+        }
+        if !matches!(
+            operator,
+            Operator::Rational(_)
+                | Operator::Free(_)
+                | Operator::Neg
+                | Operator::Add
+                | Operator::Sub
+                | Operator::Mul
+                | Operator::Div
+                | Operator::IntegerPower(_)
+                | Operator::GeneralPower(Branch::StrictReal)
+        ) {
+            return Err(Fault::invalid(InvalidCode::UnsupportedFragment, AT));
+        }
+        if owner == ExpressionOwner::Local && !budget.work_prepaid() {
+            let bytes = match &operator {
+                Operator::Free(key) => work_slots(key.len())?,
+                Operator::Rational(value) => {
+                    let (numerator, denominator) = value.component_bits();
+                    work_sum(numerator, denominator)?.div_ceil(8)
+                }
+                _ => 0,
+            };
+            let remainder = work_sum(work_sum(1, work_slots(operands.len())?)?, bytes)?;
+            budget.work(remainder, AT)?;
+        }
         if !cas.owns_handle_token(&self.context) || !Arc::ptr_eq(&cas.memo_owner, &self.store_token)
         {
             return Err(Fault::invalid(InvalidCode::ForeignHandle, AT));
@@ -600,14 +681,20 @@ impl LocalChain {
         children
             .try_reserve_exact(operands.len())
             .map_err(|_| Fault::allocation(AT))?;
-        for handle in operands {
-            budget.work(1, AT)?;
+        let mut visits = 0_u64;
+        let authenticated = operands.iter().try_for_each(|handle| {
+            visits = visits.saturating_add(1);
             let child = self.checked(handle, CellKind::Expression)?;
             if child.header != self.header || child.ambient != self.ambient {
                 return Err(Fault::invalid(InvalidCode::Context, AT));
             }
             children.push(child);
+            Ok(())
+        });
+        if owner == ExpressionOwner::Local {
+            layout("local.expression", visits, &authenticated);
         }
+        authenticated?;
         let real = Sort::Value(AtomicSort::Scalar(Field::Real));
         let valid = match &operator {
             Operator::Rational(value) => {
@@ -657,7 +744,7 @@ impl LocalChain {
             )?;
             self.classes.get(&key).copied().unwrap_or(0)
         };
-        if !importing && class != 0 && self.subject_classes.contains(&class) {
+        if owner == ExpressionOwner::Local && class != 0 && self.subject_classes.contains(&class) {
             return Err(Fault::invalid(InvalidCode::Rule, AT));
         }
         let id = CellId(cas.local_serial()?);
@@ -854,6 +941,14 @@ impl LocalChain {
             DerivativeAdmission::Ordinary(coordinate) => (*coordinate, false),
             DerivativeAdmission::LiteralPremise(coordinate) => (*coordinate, true),
         };
+        if !budget.work_prepaid() {
+            budget.work(1, AT)?;
+            let remainder = work_sum(
+                work_sum(work_slots(premises.len())?, 2)?,
+                work_slots(coordinate.len())?,
+            )?;
+            budget.work(remainder, AT)?;
+        }
         if !cas.owns_handle_token(&self.context)
             || !Arc::ptr_eq(&cas.memo_owner, &self.store_token)
             || self.declarations.get(coordinate)
@@ -876,7 +971,6 @@ impl LocalChain {
         roots.push(derivative.clone());
         let mut endpoints = BTreeSet::new();
         for handle in premises {
-            budget.work(1, AT)?;
             let cell = self.checked(handle, CellKind::Derivative)?;
             maximal_depth = maximal_depth.max(cell.depth);
             let CellContent::Derivative {
@@ -900,11 +994,10 @@ impl LocalChain {
             roots.push(function.clone());
             roots.push(derivative.clone());
         }
-        let source = LocalSource::for_step(self, &roots, &endpoints, budget)?;
+        let source = LocalSource::for_step(self, &roots, &endpoints)?;
         let term = source.term(value.id, budget)?;
         let mut distinct = BTreeSet::new();
         for child in term.operands {
-            budget.work(size(distinct.len(), AT)?.saturating_add(1), AT)?;
             if !distinct.insert(*child) {
                 return Err(Fault::invalid(InvalidCode::EndpointMismatch, AT));
             }
@@ -1001,6 +1094,20 @@ impl LocalChain {
         budget: &mut Budget,
     ) -> Result<LocalHandle, Fault> {
         budget.with_work_phase("cas-local-chain", "local.import", |budget| {
+            let pay_local = !budget.work_prepaid();
+            if pay_local {
+                budget.work(1, AT)?;
+            }
+            if !Arc::ptr_eq(&cas.memo_owner, &self.store_token) {
+                return Err(Fault::invalid(InvalidCode::ForeignHandle, AT));
+            }
+            let _proof = cas.checked(witness.proof(), budget)?;
+            if witness.judgment().context != self.context {
+                return Err(Fault::invalid(InvalidCode::Context, AT));
+            }
+            if pay_local {
+                budget.work(1, AT)?;
+            }
             cas.transaction(budget, |cas, budget| {
                 self.import_derivative_inner(cas, witness, budget)
             })
@@ -1020,6 +1127,38 @@ impl LocalChain {
         budget: &mut Budget,
     ) -> Result<VerifiedWitness, Fault> {
         budget.with_work_phase("cas-local-chain", "local.export", |budget| {
+            let pay_local = !budget.work_prepaid();
+            if pay_local {
+                budget.work(1, AT)?;
+            }
+            if expected.layer != crate::domain_model::Layer::Pointwise || expected.space.is_some() {
+                return Err(Fault::invalid(InvalidCode::EndpointMismatch, AT));
+            }
+            let Statement::DerivativeOn { coordinate, .. } = &expected.statement else {
+                return Err(Fault::invalid(InvalidCode::EndpointMismatch, AT));
+            };
+            if pay_local {
+                budget.check(
+                    BudgetKind::ConditionAtoms,
+                    work_slots(expected.residuals.len())?,
+                    AT,
+                )?;
+                let mut inventory = 4_u64;
+                for residual in &expected.residuals {
+                    let scope = work_slots(residual.scope.len())?;
+                    budget.check(BudgetKind::Depth, scope, AT)?;
+                    let mut slots = work_sum(3, u64::from(residual.space.is_some()))?;
+                    slots = work_sum(slots, scope)?;
+                    for frame in &residual.scope {
+                        let frame = work_slots(frame.len())?;
+                        budget.check(BudgetKind::Edges, frame, AT)?;
+                        slots = work_sum(slots, frame)?;
+                    }
+                    inventory = work_sum(inventory, slots)?;
+                }
+                let remainder = work_sum(work_sum(1, inventory)?, work_slots(coordinate.len())?)?;
+                budget.work(remainder, AT)?;
+            }
             self.export_inner(cas, root, expected, budget)
         })
     }
@@ -1042,39 +1181,45 @@ impl LocalChain {
             return Err(Fault::invalid(InvalidCode::ForeignHandle, AT));
         }
         let mut reached = BTreeMap::new();
-        let mut pending = vec![root.clone()];
-        while let Some(handle) = pending.pop() {
-            budget.work(1, AT)?;
-            let cell = cas.local_cell(&handle)?;
-            if !Arc::ptr_eq(&handle.token, &self.token) {
-                return Err(Fault::invalid(InvalidCode::ForeignHandle, AT));
-            }
-            if reached.contains_key(&cell.id) {
-                continue;
-            }
-            match &cell.content {
-                CellContent::Expression { operands, .. } => {
-                    pending
-                        .try_reserve(operands.len())
-                        .map_err(|_| Fault::allocation(AT))?;
-                    pending.extend(operands.iter().cloned());
+        let mut visits = 0_u64;
+        let gathered = (|| {
+            let mut pending = vec![root.clone()];
+            while let Some(handle) = pending.pop() {
+                visits = visits.saturating_add(1);
+                let cell = cas.local_cell(&handle)?;
+                if !Arc::ptr_eq(&handle.token, &self.token) {
+                    return Err(Fault::invalid(InvalidCode::ForeignHandle, AT));
                 }
-                CellContent::Derivative {
-                    function,
-                    derivative,
-                    premises,
-                    ..
-                } => {
-                    pending
-                        .try_reserve(premises.len().saturating_add(2))
-                        .map_err(|_| Fault::allocation(AT))?;
-                    pending.push(function.clone());
-                    pending.push(derivative.clone());
-                    pending.extend(premises.iter().cloned());
+                if reached.contains_key(&cell.id) {
+                    continue;
                 }
+                match &cell.content {
+                    CellContent::Expression { operands, .. } => {
+                        pending
+                            .try_reserve(operands.len())
+                            .map_err(|_| Fault::allocation(AT))?;
+                        pending.extend(operands.iter().cloned());
+                    }
+                    CellContent::Derivative {
+                        function,
+                        derivative,
+                        premises,
+                        ..
+                    } => {
+                        pending
+                            .try_reserve(premises.len().saturating_add(2))
+                            .map_err(|_| Fault::allocation(AT))?;
+                        pending.push(function.clone());
+                        pending.push(derivative.clone());
+                        pending.extend(premises.iter().cloned());
+                    }
+                }
+                reached.insert(cell.id, cell);
             }
-            reached.insert(cell.id, cell);
-        }
+            Ok(())
+        })();
+        layout("local.export", visits, &gathered);
+        gathered?;
         budget.check(BudgetKind::Vertices, size(reached.len(), AT)?, AT)?;
         let mut source = LocalSource {
             cells: BTreeMap::new(),
@@ -1083,7 +1228,6 @@ impl LocalChain {
         let mut indexed = Vec::new();
         let mut used = BTreeSet::new();
         for cell in reached.values() {
-            budget.work(cell.payload_bytes(), AT)?;
             match &cell.content {
                 CellContent::Expression { conditions, .. } => {
                     source.cells.insert(cell.id, Arc::clone(cell));
@@ -1104,7 +1248,7 @@ impl LocalChain {
             used.insert((frame, slot));
         }
         for key in &complete.hypotheses {
-            budget.condition(1, AT)?;
+            budget.condition(0, AT)?;
             let slot = self
                 .root_slots
                 .get(key)
@@ -1170,13 +1314,6 @@ impl LocalChain {
         witness: &VerifiedWitness,
         budget: &mut Budget,
     ) -> Result<LocalHandle, Fault> {
-        if !Arc::ptr_eq(&cas.memo_owner, &self.store_token) {
-            return Err(Fault::invalid(InvalidCode::ForeignHandle, AT));
-        }
-        let _proof = cas.checked(witness.proof(), budget)?;
-        if witness.judgment().context != self.context {
-            return Err(Fault::invalid(InvalidCode::Context, AT));
-        }
         let (function, derivative, coordinate, domain) = match &witness.judgment().statement {
             Statement::DerivativeOn {
                 function,
@@ -1223,50 +1360,63 @@ impl LocalChain {
         }
         let mut imported = BTreeMap::new();
         let mut pending = vec![(function.clone(), false), (derivative.clone(), false)];
-        while let Some((handle, expanded)) = pending.pop() {
-            let id = cas.checked(&handle, budget)?;
-            if imported.contains_key(&id) {
-                continue;
-            }
-            let expression = cas.state.expression(id, budget)?;
-            if expression.header != self.header
-                || expression.ambient != self.ambient
-                || expression.sort != Sort::Value(AtomicSort::Scalar(Field::Real))
-                || !expression.scope.is_empty()
-                || expression.binding.is_some()
-                || expression.space.is_some()
-                || expression.domain.is_some()
-                || expression.attachment.is_some()
-            {
-                return Err(Fault::invalid(InvalidCode::UnsupportedFragment, AT));
-            }
-            if !expanded {
-                pending
-                    .try_reserve(expression.operands.len().saturating_add(1))
-                    .map_err(|_| Fault::allocation(AT))?;
-                pending.push((handle, true));
-                for child in expression.operands.iter().rev() {
-                    pending.push((cas.handle(*child), false));
+        let mut visits = 0_u64;
+        let gathered = (|| {
+            while let Some((handle, expanded)) = pending.pop() {
+                visits = visits.saturating_add(1);
+                let id = cas.checked(&handle, budget)?;
+                if imported.contains_key(&id) {
+                    continue;
                 }
-                continue;
+                let expression = cas.state.expression(id, budget)?;
+                if expression.header != self.header
+                    || expression.ambient != self.ambient
+                    || expression.sort != Sort::Value(AtomicSort::Scalar(Field::Real))
+                    || !expression.scope.is_empty()
+                    || expression.binding.is_some()
+                    || expression.space.is_some()
+                    || expression.domain.is_some()
+                    || expression.attachment.is_some()
+                {
+                    return Err(Fault::invalid(InvalidCode::UnsupportedFragment, AT));
+                }
+                if !expanded {
+                    pending
+                        .try_reserve(expression.operands.len().saturating_add(1))
+                        .map_err(|_| Fault::allocation(AT))?;
+                    pending.push((handle, true));
+                    for child in expression.operands.iter().rev() {
+                        pending.push((cas.handle(*child), false));
+                    }
+                    continue;
+                }
+                let operator = expression.operator.clone();
+                let children = expression.operands.clone();
+                let mut operands = Vec::new();
+                operands
+                    .try_reserve_exact(children.len())
+                    .map_err(|_| Fault::allocation(AT))?;
+                for child in children {
+                    operands.push(
+                        imported
+                            .get(&child)
+                            .cloned()
+                            .ok_or_else(|| Fault::invalid(InvalidCode::Reference, AT))?,
+                    );
+                }
+                let local = self.append_expression_with_mode(
+                    cas,
+                    operator,
+                    &operands,
+                    ExpressionOwner::ImportLent,
+                    budget,
+                )?;
+                imported.insert(id, local);
             }
-            let operator = expression.operator.clone();
-            let children = expression.operands.clone();
-            let mut operands = Vec::new();
-            operands
-                .try_reserve_exact(children.len())
-                .map_err(|_| Fault::allocation(AT))?;
-            for child in children {
-                operands.push(
-                    imported
-                        .get(&child)
-                        .cloned()
-                        .ok_or_else(|| Fault::invalid(InvalidCode::Reference, AT))?,
-                );
-            }
-            let local = self.append_expression_with_mode(cas, operator, &operands, true, budget)?;
-            imported.insert(id, local);
-        }
+            Ok(())
+        })();
+        layout("local.import", visits, &gathered);
+        gathered?;
         let function = imported
             .get(&cas.checked(&function, budget)?)
             .cloned()
@@ -1339,7 +1489,7 @@ impl LocalChain {
             children: Vec::new(),
         };
         for (id, child) in ids.iter().zip(children) {
-            budget.condition(1, AT)?;
+            budget.condition(0, AT)?;
             let CellContent::Expression {
                 nonzero,
                 reduction: child_reduction,
@@ -1435,7 +1585,7 @@ fn prepared_facts(
     let assumptions = cas.state.context(context, budget)?.assumptions.clone();
     let mut root_slots = BTreeMap::new();
     for (slot, (key, _)) in assumptions.iter().enumerate() {
-        budget.condition(1, AT)?;
+        budget.condition(0, AT)?;
         root_slots.insert(
             key.clone(),
             u32::try_from(slot).map_err(|_| Fault::capacity(BudgetKind::ConditionAtoms, AT))?,
@@ -1447,7 +1597,7 @@ fn prepared_facts(
         };
         let mut pending = vec![(condition.kind.clone(), condition.arguments.clone(), false)];
         while let Some((kind, arguments, negative)) = pending.pop() {
-            budget.condition(1, AT)?;
+            budget.condition(0, AT)?;
             if kind == PredicateKind::And && !negative {
                 for id in arguments.into_iter().rev() {
                     let expression = cas.state.expression(id, budget)?;
@@ -1492,7 +1642,7 @@ fn prepared_facts(
         budget.check(BudgetKind::HypothesisDepth, context_frame.depth, AT)?;
         let frame = context_frame.frame.clone();
         for (index, (_, id)) in frame.iter().enumerate() {
-            budget.condition(1, AT)?;
+            budget.condition(0, AT)?;
             let Vertex::Condition(condition) = cas.state.node(*id, budget)? else {
                 return Err(Fault::invalid(InvalidCode::Reference, AT));
             };
@@ -1665,7 +1815,11 @@ impl Cas {
     /// Refuses a foreign or retired context and exhausted checking Work.
     pub fn local_chain(&self, context: &Handle, budget: &mut Budget) -> Result<LocalChain, Fault> {
         budget.with_work_phase("cas-local-chain", "local.prepare", |budget| {
-            self.local_chain_inner(context, budget)
+            let pay_local = !budget.work_prepaid();
+            if pay_local {
+                budget.work(1, AT)?;
+            }
+            self.local_chain_inner(context, budget, pay_local)
         })
     }
 
@@ -1674,9 +1828,13 @@ impl Cas {
         &self,
         context: &Handle,
         budget: &mut Budget,
+        pay_local: bool,
     ) -> Result<LocalChain, Fault> {
         let id = self.checked(context, budget)?;
         let checked = self.state.context(id, budget)?;
+        if pay_local {
+            budget.work(1, AT)?;
+        }
         let header = checked.header_id;
         let declarations = checked
             .environment
@@ -1690,9 +1848,11 @@ impl Cas {
             &Sort::Value(AtomicSort::Scalar(Field::Real)),
             budget,
         )?;
-        let (classes, subjects, subject_classes, root_context, root_slots) =
-            prepared_classes(self, id, header, ambient, budget)?;
-        budget.work(1, AT)?;
+        let before = budget.usage().condition_steps;
+        let prepared = prepared_classes(self, id, header, ambient, budget);
+        let visits = budget.usage().condition_steps.saturating_sub(before);
+        layout("local.prepare", visits, &prepared);
+        let (classes, subjects, subject_classes, root_context, root_slots) = prepared?;
         Ok(LocalChain {
             store_token: Arc::clone(&self.memo_owner),
             token: Arc::new(()),
@@ -2011,6 +2171,85 @@ mod tests {
         let copy = cas.full_copy_for_test();
         assert!(copy.local_cell(&replacement).is_err());
         assert!(cas.local_cell(&replacement).is_ok());
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tariff_tests {
+    use super::*;
+    use crate::budget::Limits;
+    use crate::testing::common::TestResult;
+    use crate::testing::work_trace::{observed, without_observation};
+
+    /// Symbolic local measures refuse overflow before any wrapped debit.
+    /// ´test:unit:local-derivation-work-overflow´
+    #[test]
+    fn local_derivation_work_overflow() {
+        assert!(matches!(
+            work_sum(u64::MAX, 1),
+            Err(Fault {
+                kind: crate::FaultKind::Exhausted {
+                    budget: BudgetKind::Work,
+                    ..
+                },
+                ..
+            })
+        ));
+    }
+
+    /// Observation leaves preparation Work, refusal and store state unchanged.
+    /// ´test:unit:local-derivation-observation-equivalence´
+    #[test]
+    fn local_derivation_observation_equivalence() -> TestResult {
+        let (fixture, _) = crate::testing::defined_total_minimal::fixture(false)?;
+        let mut cas = fixture.cas;
+        let context = fixture.context;
+        let before = cas.counts();
+        let run = |limits: &Limits| -> TestResult<(Result<bool, crate::FaultKind>, u64)> {
+            let mut budget = Budget::new(limits.clone())?;
+            let result = cas
+                .local_chain(&context, &mut budget)
+                .map(|_| true)
+                .map_err(|fault| fault.kind);
+            Ok((result, budget.usage().work))
+        };
+        for limits in [
+            Limits::default(),
+            Limits {
+                work: 0,
+                ..Limits::default()
+            },
+            Limits {
+                work: 1,
+                ..Limits::default()
+            },
+        ] {
+            let disabled = without_observation(|| run(&limits))?;
+            let (enabled, report) = observed(4096, || run(&limits));
+            assert_eq!(enabled?, disabled);
+            assert_eq!(cas.counts(), before);
+            if limits.work > 1 {
+                assert!(report.complete && !report.ledgers.is_empty());
+            }
+        }
+        let chain = cas.local_chain(&context, &mut Budget::new(Limits::default())?)?;
+        let mut rollback = || -> TestResult<(Result<(), crate::FaultKind>, u64)> {
+            let mut budget = Budget::new(Limits::default())?;
+            let result = chain
+                .append_member_step(&mut cas, "x", &[], &mut budget, |_| {
+                    Err(Fault::invalid(InvalidCode::UnsupportedFragment, AT))
+                })
+                .map(|_| ())
+                .map_err(|fault| fault.kind);
+            assert_eq!(cas.counts(), before);
+            Ok((result, budget.usage().work))
+        };
+        let disabled = without_observation(&mut rollback)?;
+        assert_eq!(disabled.1, 1 + 256);
+        let (enabled, report) = observed(4096, &mut rollback);
+        assert_eq!(enabled?, disabled);
+        assert!(report.complete && !report.ledgers.is_empty());
         Ok(())
     }
 }

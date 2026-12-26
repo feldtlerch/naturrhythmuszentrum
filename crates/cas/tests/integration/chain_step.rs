@@ -90,7 +90,7 @@ fn cas_local_chain_square_export() -> TestResult {
     let mut meter = budget()?;
     let exported = chain.export(&mut fixture.cas, &checked, &expected, &mut meter)?;
     assert_eq!(exported.judgment(), &expected);
-    assert_eq!(meter.usage().work, 19_786);
+    assert_eq!(meter.usage().work, 11_921);
     assert_eq!(exported.exported_byte_len(), 737);
     Ok(())
 }
@@ -358,7 +358,7 @@ fn local_export_attempt(
 /// ´test:integration:cas-local-chain-export-boundaries´
 #[test]
 fn cas_local_chain_export_boundaries() -> TestResult {
-    const EXPORT_WORK: u64 = 19_786;
+    const EXPORT_WORK: u64 = 11_921;
     const WITNESS_BYTES: u64 = 737;
     let (ordinary, work) = local_export_attempt(None, None)?;
     let bytes = u64::try_from(ordinary?).map_err(|_| "witness size")?;
@@ -535,7 +535,7 @@ fn local_depth_work(
 /// ´test:integration:cas-local-chain-depth-work´
 #[test]
 fn cas_local_chain_depth_work() -> TestResult {
-    const LOCAL_STEP_WORK: u64 = 4_476;
+    const LOCAL_STEP_WORK: u64 = 4_474;
     let (shallow_result, shallow) = local_depth_work(2, None)?;
     shallow_result?;
     let (deep_result, deep) = local_depth_work(6, None)?;
@@ -2218,7 +2218,7 @@ fn root_step_attempt(work: Option<u64>, retained: Option<u64>) -> TestResult<Roo
 /// ´test:integration:cas-local-chain-root-step-boundaries´
 #[test]
 fn cas_local_chain_root_step_boundaries() -> TestResult {
-    const ROOT_WORK: u64 = 14_694;
+    const ROOT_WORK: u64 = 14_690;
     const GRAPH_BYTES: u64 = 17_193;
     const REGISTERED_BYTES: u64 = 17_321;
     let ordinary = root_step_attempt(None, None)?;
@@ -2316,7 +2316,7 @@ fn literal_root_attempt(work: Option<u64>, retained: Option<u64>) -> TestResult<
 /// ´test:integration:cas-local-chain-literal-premise-boundaries´
 #[test]
 fn cas_local_chain_literal_premise_boundaries() -> TestResult {
-    const ROOT_WORK: u64 = 18_924;
+    const ROOT_WORK: u64 = 18_928;
     const GRAPH_BYTES: u64 = 14_900;
     const REGISTERED_BYTES: u64 = 15_028;
     let ordinary = literal_root_attempt(None, None)?;
@@ -3108,5 +3108,297 @@ fn cas_chain_step_work_and_retained_bytes() -> TestResult {
     assert!(
         matches!(below_bytes.registration.ok_or("missing below registration")?, Err(error) if matches!(error.kind, FaultKind::Exhausted { budget: BudgetKind::StagedPayloadBytes, .. }))
     );
+    Ok(())
+}
+
+/// Local owners retain prior Work across entry, remainder and shape refusals.
+/// ´test:integration:cas-local-tariff-prefixes´
+#[test]
+fn cas_local_tariff_prefixes() -> TestResult {
+    const PRIOR: u64 = 17;
+    let mut fixture = Fixture::new(&["x"])?;
+    let (_, seed) = variable_derivative(&mut fixture, "x")?;
+    let prior = crate::test_api::Location::new("prior local tariff Work");
+    let meter = |allowance: u64| -> TestResult<Budget> {
+        let mut limits = budget()?.limits().clone();
+        limits.work = PRIOR + allowance;
+        let mut budget = Budget::new(limits)?;
+        budget.work(PRIOR, prior)?;
+        Ok(budget)
+    };
+    for (allowance, spent) in [(0, PRIOR), (1, PRIOR + 1)] {
+        let mut ledger = meter(allowance)?;
+        assert!(matches!(
+            fixture.cas.local_chain(&fixture.context, &mut ledger),
+            Err(error) if matches!(error.kind, FaultKind::Exhausted { budget: BudgetKind::Work, .. })
+        ));
+        assert_eq!(ledger.usage().work, spent);
+    }
+    let chain = fixture.cas.local_chain(&fixture.context, &mut budget()?)?;
+    let mut ledger = meter(1)?;
+    assert!(matches!(
+        chain.import_derivative(&mut fixture.cas, &seed, &mut ledger),
+        Err(error) if matches!(error.kind, FaultKind::Exhausted { budget: BudgetKind::Work, .. })
+    ));
+    assert_eq!(ledger.usage().work, PRIOR + 1);
+    let mut ledger = meter(2)?;
+    let free = Operator::Free("x".into());
+    assert!(matches!(
+        chain.append_expression(&mut fixture.cas, free, &[], &mut ledger),
+        Err(error) if matches!(error.kind, FaultKind::Exhausted { budget: BudgetKind::Work, .. })
+    ));
+    assert_eq!(ledger.usage().work, PRIOR + 1);
+    let mut ledger = meter(1)?;
+    assert!(matches!(
+        chain.append_expression(
+            &mut fixture.cas,
+            Operator::Matrix { rows: 1, columns: 1 },
+            &[],
+            &mut ledger,
+        ),
+        Err(error) if error.kind == FaultKind::Invalid(InvalidCode::UnsupportedFragment)
+    ));
+    assert_eq!(ledger.usage().work, PRIOR + 1);
+    let root = chain.import_derivative(&mut fixture.cas, &seed, &mut budget()?)?;
+    let (function, derivative) = chain.derivative_endpoints(&root)?;
+    let mut ledger = meter(3)?;
+    assert!(matches!(
+        chain.append_derivative(
+            &mut fixture.cas,
+            &function,
+            &derivative,
+            "x",
+            &[],
+            &mut ledger,
+        ),
+        Err(error) if matches!(error.kind, FaultKind::Exhausted { budget: BudgetKind::Work, .. })
+    ));
+    assert_eq!(ledger.usage().work, PRIOR + 1);
+    let mut called = false;
+    let mut ledger = meter(0)?;
+    assert!(matches!(
+        chain.append_member_step(
+            &mut fixture.cas,
+            "x",
+            &[],
+            &mut ledger,
+            |_| {
+                called = true;
+                Ok((function.clone(), derivative.clone()))
+            },
+        ),
+        Err(error) if matches!(error.kind, FaultKind::Exhausted { budget: BudgetKind::Work, .. })
+    ));
+    assert!(!called);
+    assert_eq!(ledger.usage().work, PRIOR);
+    let (mut export_fixture, export_chain, checked, mut expected) = local_square_case()?;
+    let mut ledger = meter(6)?;
+    assert!(matches!(
+        export_chain.export(&mut export_fixture.cas, &checked, &expected, &mut ledger),
+        Err(error) if matches!(error.kind, FaultKind::Exhausted { budget: BudgetKind::Work, .. })
+    ));
+    assert_eq!(ledger.usage().work, PRIOR + 1);
+    expected.layer = Layer::Logic;
+    let mut ledger = meter(1)?;
+    assert!(matches!(
+        export_chain.export(&mut export_fixture.cas, &checked, &expected, &mut ledger),
+        Err(error) if error.kind == FaultKind::Invalid(InvalidCode::EndpointMismatch)
+    ));
+    assert_eq!(ledger.usage().work, PRIOR + 1);
+    expected.layer = Layer::Pointwise;
+    expected.space = Some(export_fixture.domain.clone());
+    let mut ledger = meter(1)?;
+    assert!(matches!(
+        export_chain.export(&mut export_fixture.cas, &checked, &expected, &mut ledger),
+        Err(error) if error.kind == FaultKind::Invalid(InvalidCode::EndpointMismatch)
+    ));
+    assert_eq!(ledger.usage().work, PRIOR + 1);
+    Ok(())
+}
+
+/// Rejected context, expression, derivative and export access retain their local tariffs.
+/// ´test:integration:cas-local-tariff-measures´
+#[test]
+fn cas_local_tariff_measures() -> TestResult {
+    let mut fixture = Fixture::new(&["x"])?;
+    let foreign = Fixture::new(&["x"])?;
+    let mut meter = budget()?;
+    assert!(matches!(
+        fixture.cas.local_chain(&foreign.context, &mut meter),
+        Err(error) if error.kind == FaultKind::Invalid(InvalidCode::ForeignHandle)
+    ));
+    assert_eq!(meter.usage().work, 1);
+    let (_, seed) = variable_derivative(&mut fixture, "x")?;
+    let chain = fixture.cas.local_chain(&fixture.context, &mut budget()?)?;
+    let root = chain.import_derivative(&mut fixture.cas, &seed, &mut budget()?)?;
+    let (function, derivative) = chain.derivative_endpoints(&root)?;
+    let mut foreign = Fixture::new(&["x"])?;
+    for (operator, operands, expected) in [
+        (Operator::Free("x".into()), Vec::new(), 3),
+        (
+            Operator::Rational(Rational::parse("1000/7", &mut budget()?)?),
+            Vec::new(),
+            4,
+        ),
+        (
+            Operator::GeneralPower(Branch::StrictReal),
+            vec![function.clone(), derivative.clone()],
+            4,
+        ),
+    ] {
+        let mut meter = budget()?;
+        assert!(matches!(
+            chain.append_expression(&mut foreign.cas, operator, &operands, &mut meter),
+            Err(error) if error.kind == FaultKind::Invalid(InvalidCode::ForeignHandle)
+        ));
+        assert_eq!(meter.usage().work, expected);
+    }
+    let mut meter = budget()?;
+    assert!(matches!(
+        chain.append_derivative(
+            &mut foreign.cas,
+            &function,
+            &derivative,
+            "x",
+            &[root],
+            &mut meter,
+        ),
+        Err(error) if error.kind == FaultKind::Invalid(InvalidCode::Context)
+    ));
+    assert_eq!(meter.usage().work, 5);
+    let (_original, export_chain, checked, expected) = local_square_case()?;
+    let mut meter = budget()?;
+    assert!(matches!(
+        export_chain.export(&mut foreign.cas, &checked, &expected, &mut meter),
+        Err(error) if error.kind == FaultKind::Invalid(InvalidCode::ForeignHandle)
+    ));
+    assert_eq!(meter.usage().work, 7);
+    Ok(())
+}
+
+/// Export prices every expected slot before gathering local cells.
+/// ´test:integration:cas-local-export-inventory´
+#[test]
+fn cas_local_export_inventory() -> TestResult {
+    use crate::test_api::proof::GuardedObligation;
+    let (mut fixture, chain, root, mut expected) = local_square_case()?;
+    let real = AtomicSort::Scalar(Field::Real);
+    for space in [None, Some(fixture.domain.clone())] {
+        expected.residuals.push(GuardedObligation {
+            home: fixture.context.clone(),
+            scope: vec![vec![real.clone(), real.clone()]],
+            layer: Layer::Pointwise,
+            space,
+            region: fixture.domain.clone(),
+            predicate: fixture.domain.clone(),
+        });
+    }
+    // Entry 1, root 1, claim 4, residuals 6 and 7, coordinate 1.
+    for (limit, spent) in [(19, 1), (20, 20)] {
+        let mut limits = budget()?.limits().clone();
+        limits.work = limit;
+        let mut ledger = Budget::new(limits)?;
+        let result = chain.export(&mut fixture.cas, &root, &expected, &mut ledger);
+        assert!(matches!(
+            result,
+            Err(error) if matches!(error.kind, FaultKind::Exhausted { budget: BudgetKind::Work, .. })
+        ));
+        assert_eq!(ledger.usage().work, spent);
+    }
+    for kind in [
+        BudgetKind::ConditionAtoms,
+        BudgetKind::Depth,
+        BudgetKind::Edges,
+    ] {
+        let mut limits = budget()?.limits().clone();
+        match kind {
+            BudgetKind::ConditionAtoms => limits.condition_atoms = 1,
+            BudgetKind::Depth => limits.depth = 0,
+            BudgetKind::Edges => limits.edges = 1,
+            _ => unreachable!(),
+        }
+        let mut ledger = Budget::new(limits)?;
+        let result = chain.export(&mut fixture.cas, &root, &expected, &mut ledger);
+        assert!(matches!(
+            result,
+            Err(error) if matches!(error.kind, FaultKind::Exhausted { budget, .. } if budget == kind)
+        ));
+        assert_eq!(ledger.usage().work, 1);
+    }
+    expected.statement = Statement::PredicateFact {
+        region: fixture.domain.clone(),
+        predicate: fixture.domain.clone(),
+    };
+    let mut ledger = budget()?;
+    assert!(matches!(
+        chain.export(&mut fixture.cas, &root, &expected, &mut ledger),
+        Err(error) if error.kind == FaultKind::Invalid(InvalidCode::EndpointMismatch)
+    ));
+    assert_eq!(ledger.usage().work, 1);
+    Ok(())
+}
+
+/// A subscriber that enables every local observation without retaining diagnostics.
+struct LocalObservation;
+
+impl tracing::Subscriber for LocalObservation {
+    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+        true
+    }
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn event(&self, _: &tracing::Event<'_>) {}
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
+/// Enabled and disabled observation preserve local admission receipts and refusals.
+/// ´test:integration:cas-local-observation-equivalence´
+#[test]
+fn cas_local_observation_equivalence() -> TestResult {
+    let run = |limits: Option<[u64; 4]>| -> TestResult<[(bool, u64); 4]> {
+        let mut fixture = Fixture::new(&["x"])?;
+        let (_, seed) = variable_derivative(&mut fixture, "x")?;
+        let chain = fixture.cas.local_chain(&fixture.context, &mut budget()?)?;
+        let mut import_limits = budget()?.limits().clone();
+        if let Some(values) = limits {
+            import_limits.work = values[0];
+        }
+        let mut ledger = Budget::new(import_limits)?;
+        let imported = chain.import_derivative(&mut fixture.cas, &seed, &mut ledger);
+        let import = (imported.is_ok(), ledger.usage().work);
+
+        let (square_result, square_work) = local_depth_work(2, limits.map(|v| v[1]))?;
+        let square = (square_result.is_ok(), square_work);
+
+        let (mut fixture, chain, root, expected) = local_square_case()?;
+        let mut export_limits = budget()?.limits().clone();
+        if let Some(values) = limits {
+            export_limits.work = values[2];
+        }
+        let mut ledger = Budget::new(export_limits)?;
+        let exported = chain.export(&mut fixture.cas, &root, &expected, &mut ledger);
+        let export = (exported.is_ok(), ledger.usage().work);
+
+        let member = root_step_attempt(limits.map(|v| v[3]), None)?;
+        Ok([import, square, export, (member.result.is_ok(), member.work)])
+    };
+    let baseline = run(None)?;
+    let exact = baseline.map(|(_, work)| work);
+    let below = exact.map(|work| work - 1);
+    for limits in [None, Some(exact), Some(below)] {
+        let enabled = tracing::subscriber::with_default(LocalObservation, || {
+            tracing::callsite::rebuild_interest_cache();
+            run(limits)
+        })?;
+        let disabled = tracing::subscriber::with_default(
+            tracing::subscriber::NoSubscriber::default(),
+            || run(limits),
+        )?;
+        assert_eq!(enabled, disabled);
+    }
     Ok(())
 }

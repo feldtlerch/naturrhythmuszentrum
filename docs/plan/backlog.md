@@ -334,7 +334,7 @@ Completed: Structural definedness pays a three-Work producer tariff or a four-Wo
 
 **Step (Implement local derivation symbolic Work)** · `step:nrz:backlog-work-local-derivation-pilot`
 
-Implement (`sec:nrz:work-observation-local-derivation`) with explicit local ownership across 13 sites, preserved condition ceilings and separately charged children. Reconcile composed start/append and native builder controls while retaining authentication and byte boundaries. Proceed in parallel with LC closing without adding a prerequisite.
+Completed: Local derivation prepays supplied-slot tariffs across 13 sites under (`sec:nrz:work-observation-local-derivation`), preserves condition ceilings, charged children, authentication and concrete byte boundaries, and reconciles composed builder controls without adding an LC closing prerequisite.
 
 **Step (Implement scale-root symbolic Work)** · `step:nrz:backlog-work-scale-roots-pilot`
 
