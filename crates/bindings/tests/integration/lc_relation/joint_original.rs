@@ -3,9 +3,10 @@
 
 use super::support::{TestResult, input, number};
 use nrz_bindings::{
-    Budget, LcInterval, LcJointOriginal, LcJointOriginalError, LcJointOriginalRequest,
-    LcJointOriginalSource, LcQuantity as Q, LcRelation, LcRelationError, LcSampleTimes,
-    LcSharedClock, LcSharedClockPhase, LcSharedTiming, Limits,
+    Budget, LcInterval, LcJointBranchBridgeRequest, LcJointBridgeDirection, LcJointOriginal,
+    LcJointOriginalError, LcJointOriginalRequest, LcJointOriginalSource, LcQuantity as Q,
+    LcRelation, LcRelationError, LcSampleTimes, LcSharedClock, LcSharedClockPhase, LcSharedTiming,
+    Limits,
 };
 use nrz_cas::{
     Cas, FaultKind, Handle, InvalidCode, Location, Rational,
@@ -783,5 +784,418 @@ fn byte_boundary_probe() -> TestResult {
             assert!(budget.usage().work >= 17);
         }
     }
+    Ok(())
+}
+
+fn bridge_source(turn: i64) -> TestResult<LcSampleTimes> {
+    const FIRST: usize = 0;
+    const SECOND: usize = 1;
+    let (first, second) = if turn == 0 {
+        (["0", "1"], ["2", "5"])
+    } else {
+        (["-7", "-5"], ["-5", "-1"])
+    };
+    let rows = vec![
+        input(Q::Rate, Some(number("1")?), Some(number("2")?))?,
+        input(Q::InitialPhase, Some(number("0")?), Some(number("1")?))?,
+        input(Q::Time(0), Some(number("0")?), Some(number("0")?))?,
+        input(
+            Q::Phase(FIRST),
+            Some(number(first[0])?),
+            Some(number(first[1])?),
+        )?,
+        input(Q::Time(1), Some(number("2")?), Some(number("2")?))?,
+        input(
+            Q::Phase(SECOND),
+            Some(number(second[0])?),
+            Some(number(second[1])?),
+        )?,
+    ];
+    let root = LcRelation::new("bridge epoch".into(), 2, rows, &mut joint_ledger()?)?;
+    Ok(LcSampleTimes::new(
+        root,
+        vec![Rational::zero(), rational("2")?],
+        &mut joint_ledger()?,
+    )?)
+}
+
+fn bridge_request(source: &LcSampleTimes, turn: i64) -> TestResult<LcJointOriginalRequest<'_>> {
+    let mut result = request(source)?;
+    if turn == 0 {
+        result.turns = &[0, 0];
+        result.turn_domains = &[[0, 0], [0, 0]];
+    } else {
+        result.turns = &[1, 1];
+        result.turn_domains = &[[1, 1], [1, 1]];
+    }
+    result.reference = rational("3")?;
+    Ok(result)
+}
+
+/// A public owner prepares both directions for initial and noninitial turns.
+/// ´test:integration:lc-joint-original-branch-bridge´
+#[test]
+fn branch_bridge_owner() -> TestResult {
+    for turn in [0, 1] {
+        let source = bridge_source(turn)?;
+        let mut original =
+            LcJointOriginal::new(bridge_request(&source, turn)?, &mut joint_ledger()?)?;
+        let current = bridge_request(&source, turn)?;
+        for direction in [
+            LcJointBridgeDirection::Forward,
+            LcJointBridgeDirection::Lifting,
+        ] {
+            let request = LcJointBranchBridgeRequest {
+                original: &current,
+                branch_turns: &[turn, turn],
+                branch_id: 7,
+                direction,
+            };
+            let bridge = original.prepare_branch_bridge(&request, &mut joint_ledger()?)?;
+            assert_eq!(bridge.branch_id(), 7);
+            assert_eq!(bridge.direction(), direction);
+            bridge.check_owner(&original, &mut joint_ledger()?)?;
+            let foreign =
+                LcJointOriginal::new(bridge_request(&source, turn)?, &mut joint_ledger()?)?;
+            assert!(matches!(
+                bridge.check_owner(&foreign, &mut joint_ledger()?),
+                Err(LcJointOriginalError::Mismatch)
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Changed physical identity and out-of-domain turns refuse before graph staging.
+/// ´test:integration:lc-joint-original-branch-refusals´
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one owner tests physical identity refusals"
+)]
+fn branch_bridge_refusals() -> TestResult {
+    let source = bridge_source(0)?;
+    let mut original = LcJointOriginal::new(bridge_request(&source, 0)?, &mut joint_ledger()?)?;
+    let current = bridge_request(&source, 0)?;
+    let invalid_turn = LcJointBranchBridgeRequest {
+        original: &current,
+        branch_turns: &[0, 1],
+        branch_id: 0,
+        direction: LcJointBridgeDirection::Forward,
+    };
+    assert!(matches!(
+        original.prepare_branch_bridge(&invalid_turn, &mut joint_ledger()?),
+        Err(LcJointOriginalError::Mismatch)
+    ));
+    let mut changed = bridge_request(&source, 0)?;
+    changed.reference = rational("4")?;
+    let stale = LcJointBranchBridgeRequest {
+        original: &changed,
+        branch_turns: &[0, 0],
+        branch_id: 0,
+        direction: LcJointBridgeDirection::Forward,
+    };
+    assert!(matches!(
+        original.prepare_branch_bridge(&stale, &mut joint_ledger()?),
+        Err(LcJointOriginalError::Mismatch)
+    ));
+    let mut changed_versions = bridge_request(&source, 0)?;
+    changed_versions.source_versions = &[6, 5, 4, 3, 2, 1];
+    let stale = LcJointBranchBridgeRequest {
+        original: &changed_versions,
+        branch_turns: &[0, 0],
+        branch_id: 0,
+        direction: LcJointBridgeDirection::Forward,
+    };
+    assert!(matches!(
+        original.prepare_branch_bridge(&stale, &mut joint_ledger()?),
+        Err(LcJointOriginalError::Mismatch)
+    ));
+    let other = bridge_source(0)?;
+    let foreign = bridge_request(&other, 0)?;
+    let stale = LcJointBranchBridgeRequest {
+        original: &foreign,
+        branch_turns: &[0, 0],
+        branch_id: 0,
+        direction: LcJointBridgeDirection::Forward,
+    };
+    assert!(matches!(
+        original.prepare_branch_bridge(&stale, &mut joint_ledger()?),
+        Err(LcJointOriginalError::Mismatch)
+    ));
+    let rows = source.relation().inputs().to_vec();
+    let other_epoch = LcRelation::new(
+        "other bridge epoch".into(),
+        2,
+        rows.clone(),
+        &mut joint_ledger()?,
+    )?;
+    let other_epoch = LcSampleTimes::new(
+        other_epoch,
+        vec![Rational::zero(), rational("2")?],
+        &mut joint_ledger()?,
+    )?;
+    let other_epoch_request = bridge_request(&other_epoch, 0)?;
+    let changed = LcJointBranchBridgeRequest {
+        original: &other_epoch_request,
+        branch_turns: &[0, 0],
+        branch_id: 0,
+        direction: LcJointBridgeDirection::Forward,
+    };
+    assert!(matches!(
+        original.prepare_branch_bridge(&changed, &mut joint_ledger()?),
+        Err(LcJointOriginalError::Mismatch)
+    ));
+    let mut reordered = rows;
+    reordered.swap(2, 4);
+    let reordered = LcRelation::new("bridge epoch".into(), 2, reordered, &mut joint_ledger()?)?;
+    let reordered = LcSampleTimes::new(
+        reordered,
+        vec![Rational::zero(), rational("2")?],
+        &mut joint_ledger()?,
+    )?;
+    let reordered_request = bridge_request(&reordered, 0)?;
+    let changed = LcJointBranchBridgeRequest {
+        original: &reordered_request,
+        branch_turns: &[0, 0],
+        branch_id: 0,
+        direction: LcJointBridgeDirection::Forward,
+    };
+    assert!(matches!(
+        original.prepare_branch_bridge(&changed, &mut joint_ledger()?),
+        Err(LcJointOriginalError::Mismatch)
+    ));
+    let timing_source = fixture()?;
+    let mut timing_owner_request = request(&timing_source)?;
+    timing_owner_request.reference = rational("7")?;
+    let mut timing_owner = LcJointOriginal::new(timing_owner_request, &mut joint_ledger()?)?;
+    let mut changed_turn = request(&timing_source)?;
+    changed_turn.reference = rational("7")?;
+    changed_turn.turns = &[1, 0];
+    let changed = LcJointBranchBridgeRequest {
+        original: &changed_turn,
+        branch_turns: &[1, 0],
+        branch_id: 0,
+        direction: LcJointBridgeDirection::Forward,
+    };
+    assert!(matches!(
+        timing_owner.prepare_branch_bridge(&changed, &mut joint_ledger()?),
+        Err(LcJointOriginalError::Mismatch)
+    ));
+    Ok(())
+}
+
+fn branch_attempt(limits: Limits) -> TestResult<(Result<(), LcJointOriginalError>, u64)> {
+    let source = bridge_source(0)?;
+    let mut original = LcJointOriginal::new(bridge_request(&source, 0)?, &mut joint_ledger()?)?;
+    let current = bridge_request(&source, 0)?;
+    let request = LcJointBranchBridgeRequest {
+        original: &current,
+        branch_turns: &[0, 0],
+        branch_id: 0,
+        direction: LcJointBridgeDirection::Forward,
+    };
+    let mut budget = Budget::new(limits)?;
+    budget.work(17, Location::new("prior work"))?;
+    let result = original
+        .prepare_branch_bridge(&request, &mut budget)
+        .map(|_| ());
+    Ok((result, budget.usage().work))
+}
+
+/// A branch bridge honors cumulative Work and concrete byte ceilings.
+/// ´test:integration:lc-joint-original-bridge-boundaries´
+#[test]
+fn branch_bridge_boundaries() -> TestResult {
+    let wide = Limits {
+        work: 100_000_000,
+        ..Limits::default()
+    };
+    let (result, exact_work) = branch_attempt(wide.clone())?;
+    result?;
+    assert_eq!(exact_work, 7_043_402);
+    let (result, spent) = branch_attempt(Limits {
+        work: exact_work,
+        ..wide
+    })?;
+    result?;
+    assert_eq!(spent, exact_work);
+    let (result, spent) = branch_attempt(Limits {
+        work: exact_work - 1,
+        ..wide
+    })?;
+    assert_eq!(
+        exhaustion(&result.expect_err("one-below Work")),
+        Some(BudgetKind::Work)
+    );
+    assert!(spent >= 17);
+    for kind in [BudgetKind::StagedPayloadBytes, BudgetKind::OutputBytes] {
+        let mut low = 0;
+        let mut high = 10_000_000;
+        while low + 1 < high {
+            let middle = u64::midpoint(low, high);
+            let limits = if kind == BudgetKind::StagedPayloadBytes {
+                Limits {
+                    staged_payload_bytes: middle,
+                    ..wide
+                }
+            } else {
+                Limits {
+                    output_bytes: middle,
+                    ..wide
+                }
+            };
+            if branch_attempt(limits)?.0.is_ok() {
+                high = middle;
+            } else {
+                low = middle;
+            }
+        }
+        assert_eq!(
+            high,
+            if kind == BudgetKind::StagedPayloadBytes {
+                155_735
+            } else {
+                85_923
+            }
+        );
+        let exact = if kind == BudgetKind::StagedPayloadBytes {
+            Limits {
+                staged_payload_bytes: high,
+                ..wide
+            }
+        } else {
+            Limits {
+                output_bytes: high,
+                ..wide
+            }
+        };
+        branch_attempt(exact)?.0?;
+        let below = if kind == BudgetKind::StagedPayloadBytes {
+            Limits {
+                staged_payload_bytes: high - 1,
+                ..wide
+            }
+        } else {
+            Limits {
+                output_bytes: high - 1,
+                ..wide
+            }
+        };
+        let (result, spent) = branch_attempt(below)?;
+        assert_eq!(
+            exhaustion(&result.expect_err("one-below bytes")),
+            Some(kind)
+        );
+        assert!(spent >= 17);
+    }
+    Ok(())
+}
+
+/// A failed staged output check preserves the owner for a later valid call.
+/// ´test:integration:lc-joint-original-bridge-rollback´
+#[test]
+fn branch_bridge_rollback_and_early_reference() -> TestResult {
+    let source = bridge_source(0)?;
+    let mut early = bridge_request(&source, 0)?;
+    early.reference = rational("1")?;
+    let mut early_owner = LcJointOriginal::new(early, &mut joint_ledger()?)?;
+    let mut early_current = bridge_request(&source, 0)?;
+    early_current.reference = rational("1")?;
+    let early_request = LcJointBranchBridgeRequest {
+        original: &early_current,
+        branch_turns: &[0, 0],
+        branch_id: 0,
+        direction: LcJointBridgeDirection::Forward,
+    };
+    let early_counts = early_owner.store().counts();
+    assert!(matches!(
+        early_owner.prepare_branch_bridge(&early_request, &mut joint_ledger()?),
+        Err(LcJointOriginalError::Graph(_))
+    ));
+    assert_eq!(early_owner.store().counts(), early_counts);
+
+    let mut owner = LcJointOriginal::new(bridge_request(&source, 0)?, &mut joint_ledger()?)?;
+    let current = bridge_request(&source, 0)?;
+    let request = LcJointBranchBridgeRequest {
+        original: &current,
+        branch_turns: &[0, 0],
+        branch_id: 0,
+        direction: LcJointBridgeDirection::Forward,
+    };
+    let before = owner.store().counts();
+    let mut below = Budget::new(Limits {
+        work: 100_000_000,
+        output_bytes: 85_922,
+        ..Limits::default()
+    })?;
+    below.work(17, Location::new("prior work"))?;
+    let error = owner
+        .prepare_branch_bridge(&request, &mut below)
+        .expect_err("one-below output must refuse");
+    assert_eq!(exhaustion(&error), Some(BudgetKind::OutputBytes));
+    assert_eq!(owner.store().counts(), before);
+    let bridge = owner.prepare_branch_bridge(&request, &mut joint_ledger()?)?;
+    bridge.check_owner(&owner, &mut joint_ledger()?)?;
+    Ok(())
+}
+
+/// A noninitial tuple inside complete finite domains retains its owner.
+/// ´test:integration:lc-joint-original-multiturn-bridge´
+#[test]
+fn branch_bridge_multiturn_selection() -> TestResult {
+    let source = bridge_source(1)?;
+    let domains = [[0, 1], [0, 2]];
+    let mut initial = bridge_request(&source, 1)?;
+    initial.turn_domains = &domains;
+    let mut original = LcJointOriginal::new(initial, &mut joint_ledger()?)?;
+    let mut current = bridge_request(&source, 1)?;
+    current.turn_domains = &domains;
+    let request = LcJointBranchBridgeRequest {
+        original: &current,
+        branch_turns: &[1, 1],
+        branch_id: 19,
+        direction: LcJointBridgeDirection::Forward,
+    };
+    let bridge = original.prepare_branch_bridge(&request, &mut joint_ledger()?)?;
+    assert_eq!(bridge.branch_id(), 19);
+    bridge.check_owner(&original, &mut joint_ledger()?)?;
+    Ok(())
+}
+
+/// Owner checking consumes only read-only Work with no new byte allowance.
+/// ´test:integration:lc-joint-original-bridge-owner-boundaries´
+#[test]
+fn branch_bridge_owner_boundaries() -> TestResult {
+    let source = bridge_source(0)?;
+    let mut original = LcJointOriginal::new(bridge_request(&source, 0)?, &mut joint_ledger()?)?;
+    let current = bridge_request(&source, 0)?;
+    let request = LcJointBranchBridgeRequest {
+        original: &current,
+        branch_turns: &[0, 0],
+        branch_id: 0,
+        direction: LcJointBridgeDirection::Forward,
+    };
+    let bridge = original.prepare_branch_bridge(&request, &mut joint_ledger()?)?;
+    let limits = Limits {
+        work: 1000,
+        staged_payload_bytes: 0,
+        output_bytes: 0,
+        ..Limits::default()
+    };
+    let mut exact = Budget::new(limits.clone())?;
+    exact.work(17, Location::new("prior work"))?;
+    bridge.check_owner(&original, &mut exact)?;
+    assert_eq!(exact.usage().work, 97);
+    let mut below = Budget::new(Limits { work: 96, ..limits })?;
+    below.work(17, Location::new("prior work"))?;
+    assert_eq!(
+        exhaustion(
+            &bridge
+                .check_owner(&original, &mut below)
+                .expect_err("one below owner Work")
+        ),
+        Some(BudgetKind::Work)
+    );
     Ok(())
 }

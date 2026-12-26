@@ -20,7 +20,7 @@ mod portable_paths;
 mod public;
 pub use public::{
     BridgeFrame, BridgeLinearOrder, BridgeLink, BridgePath, BridgePremise, BridgeProposal,
-    BridgeStep, BridgeTurn, ProducedBridge,
+    BridgeStep, BridgeTurn, ProducedBridge, StagedBridgeProposal,
 };
 pub(crate) mod relation;
 mod restrictions;
@@ -9758,6 +9758,130 @@ mod tests {
             .kind,
             crate::FaultKind::Invalid(InvalidCode::Rule)
         );
+        Ok(())
+    }
+
+    /// Failed staged child retention leaves the prior graph and bridge bytes intact.
+    /// ´test:unit:lc-future-bridge-staged-rollback´
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "all rollback stages share one fixture"
+    )]
+    fn staged_bridge_rolls_back_after_admission_and_output_refusal() -> TestResult {
+        use crate::enclosure::lc_future_fibre_map::public::StagedBridgeProposal;
+        use crate::wire_build::{UnionBridgeCoordinates, UnionBridgeObservation};
+        let TimingBridgeCase {
+            mut cas,
+            coordinates,
+            question,
+            roles,
+            occurrences,
+            child,
+            start,
+            ..
+        } = timing_bridge_case()?;
+        let context_id = cas.checked(&question.context, &mut budget()?)?;
+        let header_id = cas.state.context(context_id, &mut budget()?)?.header_id;
+        let header = cas.handle(header_id);
+        let public_coordinates = UnionBridgeCoordinates {
+            rate: coordinates.rate.clone(),
+            initial: coordinates.initial.clone(),
+            clock: None,
+            offset: None,
+            observations: coordinates
+                .observations
+                .iter()
+                .map(|row| UnionBridgeObservation {
+                    time: row.time.clone(),
+                    error: None,
+                    turn: row.turn.clone(),
+                })
+                .collect(),
+        };
+        let good = vec![
+            Draft::Expression(crate::graph::ExpressionDraft {
+                space: None,
+                operator: Operator::Free("r".into()),
+                sort: real(),
+                header: Reference::Existing(header.clone()),
+                scope: Vec::new(),
+                binding: None,
+                operands: Vec::new(),
+            }),
+            Draft::Region(RegionDraft {
+                header: Reference::Existing(header),
+                scope: Vec::new(),
+                ambient: AmbientDomain::Assignments,
+                expression: RegionExpr::Ambient,
+            }),
+        ];
+        let mut fresh = child;
+        fresh.branches[0].id = fresh.branches[0].id.saturating_add(100);
+        let before = cas.counts();
+        let prior = cas.lc_future_fibre_map_prior_bytes();
+        macro_rules! make {
+            ($ray:expr, $drafts:expr, $output:expr) => {
+                StagedBridgeProposal {
+                    question: &question,
+                    sources: &fresh,
+                    ray: $ray,
+                    drafts: $drafts,
+                    cell_draft: 1,
+                    future_time_draft: 0,
+                    coordinates: public_coordinates.clone(),
+                    roles: roles.clone(),
+                    occurrences: occurrences.clone(),
+                    leaf_guards: Vec::new(),
+                    branch: [0, 0],
+                    start: start.clone(),
+                    direction: 0,
+                    wrapper_output_bytes: $output,
+                }
+            };
+        }
+        let mut bad = good.clone();
+        bad[1] = Draft::Region(RegionDraft {
+            header: Reference::Local(999),
+            scope: Vec::new(),
+            ambient: AmbientDomain::Assignments,
+            expression: RegionExpr::Ambient,
+        });
+        let ray = cas.construct_lc_future_ray(&fresh, &mut budget()?)?;
+        assert!(
+            cas.prepare_staged_lc_future_union_bridge(make!(ray, &bad, 0), &mut budget()?,)
+                .is_err()
+        );
+        assert_eq!(cas.counts(), before);
+        assert_eq!(cas.lc_future_fibre_map_prior_bytes(), prior);
+        for variant in 0..3 {
+            let ray = cas.construct_lc_future_ray(&fresh, &mut budget()?)?;
+            let mut proposal = make!(ray, &good, 0);
+            match variant {
+                0 => proposal.cell_draft = good.len(),
+                1 => proposal.future_time_draft = good.len(),
+                _ => proposal.direction = 2,
+            }
+            assert!(
+                cas.prepare_staged_lc_future_union_bridge(proposal, &mut budget()?)
+                    .is_err()
+            );
+            assert_eq!(cas.counts(), before);
+            assert_eq!(cas.lc_future_fibre_map_prior_bytes(), prior);
+        }
+        let ray = cas.construct_lc_future_ray(&fresh, &mut budget()?)?;
+        assert!(
+            cas.prepare_staged_lc_future_union_bridge(make!(ray, &good, u64::MAX), &mut budget()?)
+                .is_err_and(|fault| matches!(
+                    fault.kind,
+                    crate::FaultKind::Exhausted {
+                        budget: BudgetKind::OutputBytes,
+                        ..
+                    }
+                ))
+        );
+        assert_eq!(cas.counts(), before);
+        assert_eq!(cas.lc_future_fibre_map_prior_bytes(), prior);
         Ok(())
     }
 }

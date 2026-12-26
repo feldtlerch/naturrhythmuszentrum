@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Deterministic original timing questions for a receiving CAS store.
 
+mod bridge;
 mod graph;
 mod storage;
 mod timing;
+
+pub use bridge::{LcJointBranchBridge, LcJointBranchBridgeRequest, LcJointBridgeDirection};
 
 use super::{LcRelation, LcSampleTimes, LcSharedClockPhase, LcSharedTiming};
 use crate::Budget;
@@ -12,7 +15,6 @@ use nrz_cas::{
     enclosure::{CheckedJointQuestion, UnionQuestion},
     pi_bounds::PiBoundCertificate,
 };
-use std::rc::Rc;
 
 /// A borrowed original source; only independent plain timing is admitted.
 #[derive(Debug)]
@@ -105,8 +107,8 @@ pub struct LcJointOriginal {
     coordinates: Vec<OriginalCoordinate>,
     /// Positional source-to-constraint map.
     occurrences: Vec<OriginalOccurrence>,
-    /// Frozen receiving mathematical store.
-    cas: Rc<Cas>,
+    /// Owned receiving mathematical store.
+    cas: Cas,
     /// Store-qualified checked claim.
     checked: CheckedJointQuestion,
     /// Checked complete turn-domain authority in the same receiving store.
@@ -158,7 +160,7 @@ impl LcJointOriginal {
             question,
             coordinates,
             occurrences,
-            cas: Rc::new(cas),
+            cas,
             checked,
             timing_receipt,
             reference: request.reference,
@@ -240,7 +242,7 @@ impl LcJointOriginal {
 
     /// The frozen receiving store; its graph cannot be mutated through this view.
     #[must_use]
-    pub fn store(&self) -> &Cas {
+    pub const fn store(&self) -> &Cas {
         &self.cas
     }
 

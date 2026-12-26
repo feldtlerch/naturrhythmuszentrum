@@ -16,21 +16,9 @@ pub(super) fn entry(budget: &mut Budget) -> Result<(), LcJointOriginalError> {
     Ok(())
 }
 
-/// Prepay bounded wrapper events and check concrete staging and output ceilings.
-pub(super) fn prepare(
-    timing: &TimingRequest,
-    reference: &Rational,
-    budget: &mut Budget,
-) -> Result<u64, LcJointOriginalError> {
-    let sources = timing.source_order.len() as u64;
-    let observations = timing.observations.len() as u64;
-    let records = sources
-        .saturating_add(observations.saturating_mul(4))
-        .saturating_add(5);
-    let visits = sources
-        .saturating_mul(2)
-        .saturating_add(observations.saturating_mul(8));
-    let literal_bytes = std::iter::once(reference)
+/// Count copied source literals, epoch, versions and pi bounds.
+pub(super) fn literal_bytes(timing: &TimingRequest, reference: &Rational) -> u64 {
+    std::iter::once(reference)
         .chain(timing.nominal.iter())
         .chain(timing.pi.sums.iter())
         .chain([&timing.pi.lower, &timing.pi.upper])
@@ -50,9 +38,27 @@ pub(super) fn prepare(
             n.div_ceil(8).saturating_add(d.div_ceil(8))
         })
         .fold(
-            (timing.epoch.len() as u64).saturating_add(sources.saturating_mul(8)),
+            (timing.epoch.len() as u64)
+                .saturating_add((timing.source_order.len() as u64).saturating_mul(8)),
             u64::saturating_add,
-        );
+        )
+}
+
+/// Prepay bounded wrapper events and check concrete staging and output ceilings.
+pub(super) fn prepare(
+    timing: &TimingRequest,
+    reference: &Rational,
+    budget: &mut Budget,
+) -> Result<u64, LcJointOriginalError> {
+    let sources = timing.source_order.len() as u64;
+    let observations = timing.observations.len() as u64;
+    let records = sources
+        .saturating_add(observations.saturating_mul(4))
+        .saturating_add(5);
+    let visits = sources
+        .saturating_mul(2)
+        .saturating_add(observations.saturating_mul(8));
+    let literal_bytes = literal_bytes(timing, reference);
     let allocations = 8_u64.saturating_add(observations.saturating_mul(2));
     let edges = records.saturating_mul(2);
     let work = records

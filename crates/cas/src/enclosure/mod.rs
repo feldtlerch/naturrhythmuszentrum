@@ -61,7 +61,7 @@ pub use crate::graph::CheckedFutureRay;
 pub use crate::region_check::SelectorPartition;
 pub use lc_future_fibre_map::{
     BridgeFrame, BridgeLinearOrder, BridgeLink, BridgePath, BridgePremise, BridgeProposal,
-    BridgeStep, BridgeTurn, ProducedBridge,
+    BridgeStep, BridgeTurn, ProducedBridge, StagedBridgeProposal,
 };
 /// Portable checked union request and receipt surface.
 pub use lc_future_union::{

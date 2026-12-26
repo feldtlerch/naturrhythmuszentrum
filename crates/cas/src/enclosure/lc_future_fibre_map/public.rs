@@ -6,12 +6,15 @@ use super::{
     direction, invalid, linear_order, steps, wire,
 };
 use crate::budget::{Budget, BudgetKind};
-use crate::enclosure::lc_future_ray::FutureRayRequest;
+use crate::enclosure::lc_affine_fibre::PiAffine;
+use crate::enclosure::lc_future_ray::{FutureRayReceipt, FutureRayRequest};
 use crate::enclosure::lc_joint::Question;
 use crate::graph::CheckedFutureRay;
+use crate::graph::Draft;
 use crate::pi_bounds::PiBoundCertificate;
 use crate::proof_model::VerifiedWitness;
 use crate::wire_build::UnionBridgeClaim;
+use crate::wire_build::UnionBridgeCoordinates;
 use crate::{Cas, Fault, Handle, Rational};
 
 /// One exact guard combination for a closed order implication.
@@ -117,6 +120,39 @@ pub struct BridgeProposal<'a> {
     pub local: &'a [BridgePath],
     /// Ordered original-root paths.
     pub root: &'a [BridgePath],
+}
+
+/// Typed staging of one original branch bridge, without a caller callback.
+#[derive(Debug)]
+pub struct StagedBridgeProposal<'a> {
+    /// Independently authenticated original question.
+    pub question: &'a Question,
+    /// Complete child source request.
+    pub sources: &'a FutureRayRequest,
+    /// Checked but not yet graph-retained ray.
+    pub ray: FutureRayReceipt,
+    /// Ordered branch syntax batch.
+    pub drafts: &'a [Draft],
+    /// Final branch cell draft position.
+    pub cell_draft: usize,
+    /// Future coordinate draft position.
+    pub future_time_draft: usize,
+    /// Original source coordinate roles.
+    pub coordinates: UnionBridgeCoordinates,
+    /// Ordered role positions.
+    pub roles: Vec<u32>,
+    /// Ordered declaration and turn occurrences.
+    pub occurrences: Vec<[u32; 2]>,
+    /// Selected turn guards.
+    pub leaf_guards: Vec<[u32; 2]>,
+    /// Original and child branch positions.
+    pub branch: [u32; 2],
+    /// Exact requested start.
+    pub start: PiAffine,
+    /// Requested bridge direction tag; only 0 and 1 are admitted.
+    pub direction: u8,
+    /// Retained wrapper bytes included in the atomic output check.
+    pub wrapper_output_bytes: u64,
 }
 
 /// Complete checked bridge, transcript, and ordered graph references.
@@ -525,64 +561,130 @@ impl Cas {
     ) -> Result<BridgeFrame, Fault> {
         budget.work(1, AT)?;
         self.transaction(budget, |cas, budget| {
-            let claim = proposal.claim;
-            let units = 1_u64
-                .saturating_add(claim.roles.len() as u64)
-                .saturating_add(claim.occurrences.len() as u64)
-                .saturating_add(claim.leaf_guards.len() as u64)
-                .saturating_add(claim.restrictions.len() as u64)
-                .saturating_add(claim.coordinates.observations.len() as u64);
-            budget.check(BudgetKind::StagedVertices, units, AT)?;
-            budget.work(units, AT)?;
-            let input = AttachmentInput::new(cas, proposal, claim_bytes(claim), budget)?;
-            let expected = input.expected(proposal);
-            let attachment = super::check_pending_attachment(cas, &expected, budget)?;
-            let context_id = cas.checked(&proposal.question.context, budget)?;
-            let header_id = cas.state.context(context_id, budget)?.header_id;
-            let header = cas.handle(header_id);
-            let root_targets =
-                super::domain::true_guard_targets(cas, &header, &attachment.root_domain, budget)?;
-            let positive = super::domain::positive_chain(
-                cas,
-                &header,
-                &attachment.root_domain,
-                &input.coordinates.rate,
+            cas.prepare_union_bridge_inner(proposal, budget)
+        })
+    }
+
+    /// Retain the checked child, syntax, and checked bridge frame atomically.
+    ///
+    /// # Errors
+    /// Refuses malformed drafts, foreign evidence, or exhausted resources.
+    pub fn prepare_staged_lc_future_union_bridge(
+        &mut self,
+        proposal: StagedBridgeProposal<'_>,
+        budget: &mut Budget,
+    ) -> Result<(CheckedFutureRay, UnionBridgeClaim, BridgeFrame), Fault> {
+        budget.work(1, AT)?;
+        self.transaction(budget, |cas, budget| {
+            if proposal.cell_draft >= proposal.drafts.len()
+                || proposal.future_time_draft >= proposal.drafts.len()
+                || proposal.direction > 1
+            {
+                return Err(Fault::invalid(
+                    crate::InvalidCode::UnsupportedCertificate,
+                    AT,
+                ));
+            }
+            let child =
+                cas.retain_checked_future_ray(proposal.ray, &proposal.question.context, budget)?;
+            let admitted = cas.admit(proposal.drafts, budget)?;
+            let claim = UnionBridgeClaim {
+                cell: admitted[proposal.cell_draft].clone(),
+                future_time: admitted[proposal.future_time_draft].clone(),
+                coordinates: proposal.coordinates,
+                roles: proposal.roles,
+                occurrences: proposal.occurrences,
+                leaf_guards: proposal.leaf_guards,
+                restrictions: Vec::new(),
+                branch: proposal.branch,
+                start: proposal.start,
+                direction: proposal.direction,
+            };
+            let frame = cas.prepare_union_bridge_inner(
+                &BridgeProposal {
+                    question: proposal.question,
+                    sources: proposal.sources,
+                    child: &child,
+                    claim: &claim,
+                    local: &[],
+                    root: &[],
+                },
                 budget,
             )?;
-            let child = attachment.child.as_ref().ok_or_else(invalid)?;
-            let child_domain = attachment.child_domain.as_ref().ok_or_else(invalid)?;
-            let child_header = attachment
-                .frame
-                .as_ref()
-                .map_or(&header, |frame| &frame.header);
-            let child_targets =
-                super::domain::true_guard_targets(cas, child_header, child_domain, budget)?;
-            let copied = child
-                .original
-                .coordinates
-                .len()
-                .saturating_add(child.original.occurrences.len().saturating_mul(2))
-                as u64;
-            budget.work(copied, AT)?;
             budget.check(
-                BudgetKind::StagedPayloadBytes,
-                copied.saturating_mul(std::mem::size_of::<Handle>() as u64),
+                BudgetKind::OutputBytes,
+                proposal
+                    .wrapper_output_bytes
+                    .saturating_add(cas.counts().payload_bytes),
                 AT,
             )?;
-            Ok(BridgeFrame {
-                root_domain: attachment.root_domain,
-                root_targets,
-                positive_region: positive.positive_region,
-                child_domain: child_domain.clone(),
-                child_targets,
-                child_coordinates: child.original.coordinates.clone(),
-                child_occurrences: child
-                    .original
-                    .occurrences
-                    .iter()
-                    .map(|item| [item.lower.clone(), item.upper.clone()])
-                    .collect(),
-            })
+            Ok((child, claim, frame))
+        })
+    }
+
+    /// Check one complete bridge view inside an already active transaction.
+    fn prepare_union_bridge_inner(
+        &mut self,
+        proposal: &BridgeProposal<'_>,
+        budget: &mut Budget,
+    ) -> Result<BridgeFrame, Fault> {
+        let claim = proposal.claim;
+        let units = 1_u64
+            .saturating_add(claim.roles.len() as u64)
+            .saturating_add(claim.occurrences.len() as u64)
+            .saturating_add(claim.leaf_guards.len() as u64)
+            .saturating_add(claim.restrictions.len() as u64)
+            .saturating_add(claim.coordinates.observations.len() as u64);
+        budget.check(BudgetKind::StagedVertices, units, AT)?;
+        budget.work(units, AT)?;
+        let input = AttachmentInput::new(self, proposal, claim_bytes(claim), budget)?;
+        let expected = input.expected(proposal);
+        let attachment = super::check_pending_attachment(self, &expected, budget)?;
+        let context_id = self.checked(&proposal.question.context, budget)?;
+        let header_id = self.state.context(context_id, budget)?.header_id;
+        let header = self.handle(header_id);
+        let root_targets =
+            super::domain::true_guard_targets(self, &header, &attachment.root_domain, budget)?;
+        let positive = super::domain::positive_chain(
+            self,
+            &header,
+            &attachment.root_domain,
+            &input.coordinates.rate,
+            budget,
+        )?;
+        let child = attachment.child.as_ref().ok_or_else(invalid)?;
+        let child_domain = attachment.child_domain.as_ref().ok_or_else(invalid)?;
+        let child_header = attachment
+            .frame
+            .as_ref()
+            .map_or(&header, |frame| &frame.header);
+        let child_targets =
+            super::domain::true_guard_targets(self, child_header, child_domain, budget)?;
+        let copied = child
+            .original
+            .coordinates
+            .len()
+            .saturating_add(child.original.occurrences.len().saturating_mul(2))
+            as u64;
+        budget.work(copied, AT)?;
+        budget.check(
+            BudgetKind::StagedPayloadBytes,
+            copied.saturating_mul(std::mem::size_of::<Handle>() as u64),
+            AT,
+        )?;
+        Ok(BridgeFrame {
+            root_domain: attachment.root_domain,
+            root_targets,
+            positive_region: positive.positive_region,
+            child_domain: child_domain.clone(),
+            child_targets,
+            child_coordinates: child.original.coordinates.clone(),
+            child_occurrences: child
+                .original
+                .occurrences
+                .iter()
+                .map(|item| [item.lower.clone(), item.upper.clone()])
+                .collect(),
         })
     }
 
