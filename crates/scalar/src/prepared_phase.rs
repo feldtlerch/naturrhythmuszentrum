@@ -403,6 +403,20 @@ impl<'a, P: Scalar> PhaseChartProgram<'a, P> {
         self.evaluate_with_role(a, b, context, false)
     }
 
+    /// Evaluate a sealed chart-closure corner and retain its native stages.
+    ///
+    /// The caller must authenticate the corner against its original row.
+    /// # Errors
+    /// Refuses unresolved guards, arithmetic, environment or target.
+    pub fn evaluate_closure_traced(
+        &self,
+        a: Enclosure<P>,
+        b: Enclosure<P>,
+        context: &ArithmeticContext,
+    ) -> Result<PhaseNativeEvaluation<P>, PhaseFailure> {
+        self.evaluate_with_role(a, b, context, true)
+    }
+
     /// Evaluate an actual point or a sealed chart-closure corner.
     fn evaluate_with_role(
         &self,
@@ -704,6 +718,12 @@ mod tests {
                 &context,
             )?;
             assert_eq!(traced.value(), output);
+            let closure = program.evaluate_closure_traced(
+                Enclosure::singleton(Finite::new(a)?),
+                Enclosure::singleton(Finite::new(b)?),
+                &context,
+            )?;
+            assert_eq!(closure.value(), output);
             if matches!(
                 recipe,
                 PhaseRecipe::ADenominator(_) | PhaseRecipe::BDenominator { .. }
@@ -737,6 +757,17 @@ mod tests {
                 "{recipe:?} upper"
             );
         }
+        row.recipe = PhaseRecipe::ADenominator(PhaseShift::NegativePi);
+        let cut = PhaseChartProgram::new(&row, &coefficients, pi, &context, &mut pi_budget)?;
+        let negative = Enclosure::singleton(Finite::new(-P::ONE)?);
+        let zero = Enclosure::singleton(Finite::ZERO);
+        assert!(matches!(
+            cut.evaluate_traced(negative, zero, &context),
+            Err(PhaseFailure::UnresolvedGuard)
+        ));
+        let limit = cut.evaluate_closure_traced(negative, zero, &context)?;
+        assert!(limit.value().lower().get().to_f64() <= -std::f64::consts::PI);
+        assert!(-std::f64::consts::PI <= limit.value().upper().get().to_f64());
         row.recipe = PhaseRecipe::ADenominator(PhaseShift::None);
         let program = PhaseChartProgram::new(&row, &coefficients, pi, &context, &mut pi_budget)?;
         assert!(matches!(

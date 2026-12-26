@@ -2658,7 +2658,279 @@ mod tests {
         )?;
         assert!(preparation.is_conditional());
         preparation.check_expected(&authority, &meaning, &arithmetic, &mut native_budget()?)?;
+        rectangle_corner_format::<f32>(&authority, &reading, &charts[0])?;
+        rectangle_corner_format::<f64>(&authority, &reading, &charts[0])?;
         drop((cas, support, authority));
+        Ok(())
+    }
+
+    /// Match the static family and operation of one phase span.
+    #[derive(Default)]
+    struct ClosureSpan {
+        /// The span names this module's family.
+        family: bool,
+        /// The span names the closure join.
+        operation: bool,
+    }
+
+    impl tracing::field::Visit for ClosureSpan {
+        fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+            match field.name() {
+                "family" => self.family = value == "phase-correspondence",
+                "operation" => self.operation = value == "closure corner authentication",
+                _ => {}
+            }
+        }
+
+        fn record_debug(&mut self, _field: &tracing::field::Field, _value: &dyn std::fmt::Debug) {}
+    }
+
+    /// Count closure-corner spans without affecting checked preparation.
+    struct RectangleObserver(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+
+    impl tracing::Subscriber for RectangleObserver {
+        fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+            metadata.name() == "nrz.work.phase"
+        }
+
+        fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            let mut span = ClosureSpan::default();
+            attributes.record(&mut span);
+            if span.family && span.operation {
+                self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+            tracing::span::Id::from_u64(1)
+        }
+
+        fn record(&self, _span: &tracing::span::Id, _values: &tracing::span::Record<'_>) {}
+        fn record_follows_from(&self, _span: &tracing::span::Id, _follows: &tracing::span::Id) {}
+        fn event(&self, _event: &tracing::Event<'_>) {}
+        fn enter(&self, _span: &tracing::span::Id) {}
+        fn exit(&self, _span: &tracing::span::Id) {}
+    }
+
+    /// Four corners retain row identity in both binary formats.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "both-format exact and adjacent budgets share one sealed rectangle fixture"
+    )]
+    fn rectangle_corner_format<P: Scalar>(
+        authority: &Rc<CheckedPhasePreparationAuthority>,
+        reading: &Rc<PhysicalReading>,
+        chart: &CheckedPhaseChart,
+    ) -> TestResult {
+        let bounds = [
+            [
+                Rational::from_ratio(3, 1, &mut budget()?)?,
+                Rational::from_ratio(4, 1, &mut budget()?)?,
+            ],
+            [
+                Rational::from_ratio(4, 1, &mut budget()?)?,
+                Rational::from_ratio(5, 1, &mut budget()?)?,
+            ],
+        ];
+        let support = Rc::new(CheckedPhaseSupport::complex_reading(
+            Rc::clone(authority),
+            0,
+            reading,
+            bounds,
+            &mut native_budget()?,
+        )?);
+        let corners = || -> TestResult<Vec<CheckedPhaseEndpointPair<P>>> {
+            [(3, 4), (3, 5), (4, 4), (4, 5)]
+                .into_iter()
+                .enumerate()
+                .map(|(corner, (a, b))| {
+                    Ok(CheckedPhaseEndpointPair::new(
+                        PhaseEndpointRequest {
+                            support: Rc::clone(&support),
+                            corner,
+                            native: [
+                                Enclosure::singleton(Finite::new(P::from_u8(a))?),
+                                Enclosure::singleton(Finite::new(P::from_u8(b))?),
+                            ],
+                            discrepancy: [Rational::zero(), Rational::zero()],
+                        },
+                        &mut native_budget()?,
+                    )?)
+                })
+                .collect()
+        };
+        let wrong_order = CheckedPhaseEndpointPair::new(
+            PhaseEndpointRequest {
+                support: Rc::clone(&support),
+                corner: 0,
+                native: [
+                    Enclosure::singleton(Finite::new(P::from_u8(4))?),
+                    Enclosure::singleton(Finite::new(P::from_u8(3))?),
+                ],
+                discrepancy: [Rational::zero(), Rational::zero()],
+            },
+            &mut native_budget()?,
+        );
+        assert!(wrong_order.is_err());
+        let replacement = Rc::new(CheckedPhaseSupport::complex_reading(
+            Rc::clone(authority),
+            0,
+            reading,
+            std::array::from_fn(|i| std::array::from_fn(|j| (*support.bounds()[i][j]).clone())),
+            &mut native_budget()?,
+        )?);
+        assert!(
+            super::endpoint::CheckedPhaseRectangleCover::new(
+                authority,
+                &replacement,
+                &corners()?,
+                0,
+            )
+            .is_err()
+        );
+        let mut swapped = corners()?;
+        swapped.swap(0, 1);
+        assert!(
+            super::endpoint::CheckedPhaseRectangleCover::new(authority, &support, &swapped, 0,)
+                .is_err()
+        );
+        assert!(
+            super::endpoint::CheckedPhaseRectangleCover::new(authority, &support, &corners()?, 1,)
+                .is_err()
+        );
+        let target = P::parse_nearest("0.01").ok_or("phase target")?;
+        let schedule = PhaseRow {
+            recipe: PhaseRecipe::ADenominator(PhaseShift::None),
+            scale: P::ONE,
+            denominator_floor: P::ONE,
+            ratio_cap: P::from_u8(2),
+            reduced_cap: P::parse_nearest("0.34").ok_or("radius cap")?.next_down(),
+            radius_numerator: 17,
+            radius_denominator: 50,
+            endpoint_error: target,
+            target,
+        };
+        let goals = [P::parse_nearest("0.001").ok_or("pi goal")?];
+        let request = || -> TestResult<PhasePreparationRequest<'_, P>> {
+            Ok(PhasePreparationRequest {
+                goals: &goals,
+                max_degree: 2,
+                pi_limits: PiLimits {
+                    work: 100_000,
+                    steps: 100,
+                    staged_bytes: 1024,
+                    output_bytes: 4096,
+                },
+                rows: vec![PhasePreparationRow {
+                    chart: chart.clone(),
+                    support: Rc::clone(&support),
+                    schedule,
+                    corners: corners()?,
+                    row_sign: None,
+                }],
+            })
+        };
+        let arithmetic = ArithmeticContext::new()?;
+        let mut measured = native_budget()?;
+        let prepared = CheckedPhasePreparation::new(
+            Rc::clone(authority),
+            request()?,
+            &arithmetic,
+            &mut measured,
+        )?;
+        assert_eq!(prepared.checked()[0].len(), 4);
+        let (expected_work, expected_bytes) = if std::mem::size_of::<P>() == 4 {
+            (149_833_939, 16_368)
+        } else {
+            (25_574_338_949, 16_728)
+        };
+        assert_eq!(measured.usage().work, expected_work);
+        assert_eq!(prepared.direct_bytes(), expected_bytes);
+        assert!(prepared.is_conditional());
+        let mut limits = native_budget()?.limits().clone();
+        limits.work = expected_work + 7;
+        let mut exact = Budget::new(limits.clone())?;
+        exact.work(7, nrz_cas::Location::new("prior phase rectangle work"))?;
+        CheckedPhasePreparation::new(Rc::clone(authority), request()?, &arithmetic, &mut exact)?;
+        assert_eq!(exact.usage().work, expected_work + 7);
+        limits.work -= 1;
+        let mut short = Budget::new(limits)?;
+        short.work(7, nrz_cas::Location::new("prior phase rectangle work"))?;
+        assert!(matches!(
+            CheckedPhasePreparation::new(
+                Rc::clone(authority), request()?, &arithmetic, &mut short,
+            ),
+            Err(PhaseCorrespondenceError::Algebra(fault))
+                if matches!(fault.kind, FaultKind::Exhausted {
+                    budget: BudgetKind::Work, ..
+                })
+        ));
+        assert!(short.usage().work >= 7);
+        for kind in [BudgetKind::StagedPayloadBytes, BudgetKind::OutputBytes] {
+            let mut limits = native_budget()?.limits().clone();
+            let required_bytes = match kind {
+                BudgetKind::StagedPayloadBytes => expected_bytes,
+                BudgetKind::OutputBytes => 18_432,
+                _ => unreachable!(),
+            };
+            match kind {
+                BudgetKind::StagedPayloadBytes => limits.staged_payload_bytes = required_bytes,
+                BudgetKind::OutputBytes => limits.output_bytes = required_bytes,
+                _ => unreachable!(),
+            }
+            let mut exact = Budget::new(limits.clone())?;
+            exact.work(7, nrz_cas::Location::new("prior phase rectangle work"))?;
+            CheckedPhasePreparation::new(
+                Rc::clone(authority),
+                request()?,
+                &arithmetic,
+                &mut exact,
+            )?;
+            match kind {
+                BudgetKind::StagedPayloadBytes => limits.staged_payload_bytes -= 1,
+                BudgetKind::OutputBytes => limits.output_bytes -= 1,
+                _ => unreachable!(),
+            }
+            let mut short = Budget::new(limits)?;
+            short.work(7, nrz_cas::Location::new("prior phase rectangle work"))?;
+            let refusal = CheckedPhasePreparation::new(
+                Rc::clone(authority),
+                request()?,
+                &arithmetic,
+                &mut short,
+            );
+            assert!(matches!(
+                refusal,
+                Err(PhaseCorrespondenceError::Algebra(fault))
+                    if matches!(fault.kind, FaultKind::Exhausted { budget: failed, .. } if failed == kind)
+            ));
+
+            assert!(short.usage().work >= 7);
+        }
+        let run = || -> TestResult<(u64, u64)> {
+            let mut budget = native_budget()?;
+            let result = CheckedPhasePreparation::new(
+                Rc::clone(authority),
+                request()?,
+                &arithmetic,
+                &mut budget,
+            )?;
+            Ok((budget.usage().work, result.direct_bytes()))
+        };
+        let disabled = tracing::subscriber::with_default(
+            tracing::subscriber::NoSubscriber::default(),
+            || {
+                tracing::callsite::rebuild_interest_cache();
+                run()
+            },
+        )?;
+        let observed = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let enabled = tracing::subscriber::with_default(
+            RectangleObserver(std::sync::Arc::clone(&observed)),
+            || {
+                tracing::callsite::rebuild_interest_cache();
+                run()
+            },
+        )?;
+        assert_eq!(enabled, disabled);
+        assert!(observed.load(std::sync::atomic::Ordering::Relaxed) > 0);
         Ok(())
     }
 

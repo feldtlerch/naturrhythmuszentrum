@@ -16,7 +16,7 @@ use nrz_scalar::{
 use super::{
     CheckedPhaseEndpointPair, CheckedPhaseMeaning, CheckedPhaseNativeRow,
     CheckedPhasePreparationAuthority, CheckedPhaseSupport, PhaseCorrespondenceError,
-    PhaseNativeRequest,
+    PhaseNativeRequest, endpoint::CheckedPhaseRectangleCover,
 };
 
 /// Caller-ledger location of bounded phase preparation.
@@ -212,7 +212,7 @@ impl<P: Scalar> CheckedPhasePreparation<P> {
                     .try_reserve_exact(rows.len())
                     .map_err(|_| PhaseCorrespondenceError::Source)?;
                 let mut rejected = false;
-                for row in &rows {
+                for (row_ordinal, row) in rows.iter().enumerate() {
                     let mut pi_limits = pi_limits;
                     pi_limits.work = pi_limits
                         .work
@@ -234,30 +234,52 @@ impl<P: Scalar> CheckedPhasePreparation<P> {
                         }
                         Err(error) => return Err(error.into()),
                     };
+                    let rectangle = if row.corners.len() == 4 {
+                        Some(CheckedPhaseRectangleCover::new(
+                            &authority,
+                            &row.support,
+                            &row.corners,
+                            row_ordinal,
+                        )?)
+                    } else {
+                        None
+                    };
                     let mut native = Vec::new();
                     native
                         .try_reserve_exact(row.corners.len())
                         .map_err(|_| PhaseCorrespondenceError::Source)?;
-                    for corner in &row.corners {
+                    for (corner_ordinal, corner) in row.corners.iter().enumerate() {
                         let mut pi_limits = pi_limits;
                         pi_limits.work = pi_limits
                             .work
                             .min(budget.limits().work.saturating_sub(budget.usage().work));
                         let mut pi_budget = PiBudget::new(pi_limits);
-                        let result = authority.input().meaning().authenticate_native(
-                            cas,
-                            PhaseNativeRequest {
-                                chart: &row.chart,
-                                program: &program,
-                                pi: candidate.pi(),
-                                a: corner.native()[0],
-                                b: corner.native()[1],
-                                row_sign: row.row_sign.as_ref(),
-                                arithmetic: context,
-                            },
-                            &mut pi_budget,
-                            budget,
-                        );
+                        let request = PhaseNativeRequest {
+                            chart: &row.chart,
+                            program: &program,
+                            pi: candidate.pi(),
+                            a: corner.native()[0],
+                            b: corner.native()[1],
+                            row_sign: row.row_sign.as_ref(),
+                            arithmetic: context,
+                        };
+                        let result = if row.corners.len() == 1 {
+                            authority.input().meaning().authenticate_native(
+                                cas,
+                                request,
+                                &mut pi_budget,
+                                budget,
+                            )
+                        } else {
+                            authority.input().meaning().authenticate_closure_native(
+                                cas,
+                                request,
+                                rectangle.as_ref().ok_or(PhaseCorrespondenceError::Source)?,
+                                corner_ordinal,
+                                &mut pi_budget,
+                                budget,
+                            )
+                        };
                         budget.work(pi_budget.usage().work, AT)?;
                         match result {
                             Ok(value) => native.push(value),

@@ -43,6 +43,61 @@ pub struct CheckedPhaseEndpointPair<P: Scalar> {
     discrepancy: [Rational; 2],
 }
 
+/// Preparation-only proof that four corners belong to one original row.
+pub(super) struct CheckedPhaseRectangleCover<'a, P: Scalar> {
+    /// The exact checked rectangle association.
+    support: &'a Rc<CheckedPhaseSupport>,
+    /// Its four original endpoint imports in fixed order.
+    corners: &'a [CheckedPhaseEndpointPair<P>],
+    /// Original chart row in the checked cover.
+    row_ordinal: usize,
+}
+
+impl<'a, P: Scalar> CheckedPhaseRectangleCover<'a, P> {
+    /// Seal the ordered closure corners to their original checked rectangle.
+    pub(super) fn new(
+        authority: &Rc<CheckedPhasePreparationAuthority>,
+        support: &'a Rc<CheckedPhaseSupport>,
+        corners: &'a [CheckedPhaseEndpointPair<P>],
+        row_ordinal: usize,
+    ) -> Result<Self, PhaseCorrespondenceError> {
+        if corners.len() != 4
+            || support.chart() != row_ordinal
+            || !Rc::ptr_eq(support.authority(), authority)
+            || corners.iter().enumerate().any(|(ordinal, corner)| {
+                corner.corner() != ordinal || !Rc::ptr_eq(corner.support(), support)
+            })
+        {
+            return Err(PhaseCorrespondenceError::Source);
+        }
+        Ok(Self {
+            support,
+            corners,
+            row_ordinal,
+        })
+    }
+
+    /// Return only the corner bound to this row and ordinal.
+    pub(super) fn corner(
+        &self,
+        ordinal: usize,
+    ) -> Result<&CheckedPhaseEndpointPair<P>, PhaseCorrespondenceError> {
+        self.corners
+            .get(ordinal)
+            .ok_or(PhaseCorrespondenceError::Source)
+    }
+
+    /// Borrow the original checked rectangle.
+    pub(super) const fn support(&self) -> &Rc<CheckedPhaseSupport> {
+        self.support
+    }
+
+    /// Original row ordinal retained by this seal.
+    pub(super) const fn row_ordinal(&self) -> usize {
+        self.row_ordinal
+    }
+}
+
 impl<P: Scalar> CheckedPhaseEndpointPair<P> {
     /// Check exact outward containment of the selected original closure corner.
     ///

@@ -19,7 +19,7 @@ use nrz_scalar::{
 };
 use num_bigint::BigUint;
 
-use super::{CheckedPhaseMeaning, PhaseCorrespondenceError};
+use super::{CheckedPhaseMeaning, PhaseCorrespondenceError, endpoint::CheckedPhaseRectangleCover};
 
 /// Resource location of the native-to-original phase attachment.
 const AT: Location = Location::new("bindings authenticated native phase row");
@@ -46,10 +46,27 @@ pub struct PhaseNativeRequest<'a, P: Scalar> {
     pub arithmetic: &'a ArithmeticContext,
 }
 
-/// One native point row with checked constants, stages and original chart.
+/// The checked preparation alone can select a closure-corner evaluation.
+#[derive(Clone, Copy)]
+enum NativeRole<'a, P: Scalar> {
+    /// An actual named point keeps strict chart guards.
+    ActualPoint,
+    /// One corner of a sealed original rectangular chart row.
+    ClosureCorner {
+        /// Checked original support and ordered corner inventory.
+        cover: &'a CheckedPhaseRectangleCover<'a, P>,
+        /// Selected corner in lower/lower through upper/upper order.
+        corner_ordinal: usize,
+    },
+}
+
+/// One native point or closure-corner row with checked constants and chart.
 ///
-/// This retains a numerical phase enclosure conditional on the separate
-/// original-source-to-native input map. It grants no general atan2 operation.
+/// This retains a numerical enclosure of that chart's continuous lift at the
+/// inputs, conditional on the separate original-source-to-native input map.
+/// A closure corner may lie on a face its chart excludes: its output is then
+/// the one-sided limit, not the principal phase of those inputs. It grants no
+/// general atan2 operation.
 #[derive(Clone, Debug)]
 pub struct CheckedPhaseNativeRow {
     /// Original physical consumer and exact principal phase statement.
@@ -232,10 +249,6 @@ impl CheckedPhaseMeaning {
     /// # Errors
     /// Refuses a foreign chart or sign, changed constant import, unresolved
     /// native guard, short exact width, or exhausted resources.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "the native and original evidence joins remain visible"
-    )]
     pub fn authenticate_native<P: Scalar>(
         &self,
         cas: &Cas,
@@ -243,7 +256,77 @@ impl CheckedPhaseMeaning {
         pi_budget: &mut PiBudget,
         budget: &mut Budget,
     ) -> Result<CheckedPhaseNativeRow, PhaseCorrespondenceError> {
+        self.authenticate_native_with_role(cas, request, NativeRole::ActualPoint, pi_budget, budget)
+    }
+
+    /// Check a prepared rectangle corner before using closure-only scalar guards.
+    /// # Errors
+    /// Refuses a substituted support, row, corner or native import.
+    pub(super) fn authenticate_closure_native<P: Scalar>(
+        &self,
+        cas: &Cas,
+        request: PhaseNativeRequest<'_, P>,
+        cover: &CheckedPhaseRectangleCover<'_, P>,
+        corner_ordinal: usize,
+        pi_budget: &mut PiBudget,
+        budget: &mut Budget,
+    ) -> Result<CheckedPhaseNativeRow, PhaseCorrespondenceError> {
+        budget.with_work_phase(
+            "phase-correspondence",
+            "closure corner authentication",
+            |budget| {
+                self.authenticate_native_with_role(
+                    cas,
+                    request,
+                    NativeRole::ClosureCorner {
+                        cover,
+                        corner_ordinal,
+                    },
+                    pi_budget,
+                    budget,
+                )
+            },
+        )
+    }
+
+    /// Apply the same checked native replay after the sealed role is authenticated.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the native and original evidence joins remain visible"
+    )]
+    fn authenticate_native_with_role<P: Scalar>(
+        &self,
+        cas: &Cas,
+        request: PhaseNativeRequest<'_, P>,
+        role: NativeRole<'_, P>,
+        pi_budget: &mut PiBudget,
+        budget: &mut Budget,
+    ) -> Result<CheckedPhaseNativeRow, PhaseCorrespondenceError> {
         budget.work(1, AT)?;
+        if let NativeRole::ClosureCorner {
+            cover,
+            corner_ordinal,
+        } = &role
+        {
+            let corner = cover.corner(*corner_ordinal)?;
+            let sealed = cover
+                .support()
+                .authority()
+                .cover()
+                .charts()
+                .get(cover.row_ordinal())
+                .ok_or(PhaseCorrespondenceError::Source)?;
+            if sealed.chart() != request.chart.chart() || corner.native() != &[request.a, request.b]
+            {
+                return Err(PhaseCorrespondenceError::Source);
+            }
+            corner.check_expected(
+                cover.support().authority(),
+                cover.support(),
+                *corner_ordinal,
+                budget,
+            )?;
+        }
         let Statement::PhaseArgument(argument) = &self.argument.judgment().statement else {
             return Err(PhaseCorrespondenceError::Source);
         };
@@ -292,10 +375,18 @@ impl CheckedPhaseMeaning {
         {
             return Err(PhaseCorrespondenceError::Consumer);
         }
-        let evaluated =
-            request
-                .program
-                .evaluate_traced(request.a, request.b, request.arithmetic)?;
+        let evaluated = match role {
+            NativeRole::ActualPoint => {
+                request
+                    .program
+                    .evaluate_traced(request.a, request.b, request.arithmetic)?
+            }
+            NativeRole::ClosureCorner { .. } => {
+                request
+                    .program
+                    .evaluate_closure_traced(request.a, request.b, request.arithmetic)?
+            }
+        };
         let trace = evaluated.trace();
         let inputs = [endpoints(request.a, budget)?, endpoints(request.b, budget)?];
         let native_scaled = trace.scaled();
