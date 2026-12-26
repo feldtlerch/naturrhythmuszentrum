@@ -29,7 +29,7 @@ The public bounded reader dispatches two closed payload formats and tags each ad
 |(`test:unit:derivative-golden-preflight`)|Nested rational and bit spellings refuse before tree allocation.|
 |(`test:unit:derivative-golden-bit-exponent-boundary`)|The minimum subnormal's exact exponent meets its finite capacity.|
 |(`test:unit:derivative-golden-corpus-admission`)|The six Square and twelve Reciprocal rows pass the per-entry profile and bounded public reader.|
-|(`test:integration:derivative-golden-cas-route`)|Original member derivatives produce the stored intervals and replay their certificates in fresh stores; value refusals retain no enclosure.|
+|(`test:integration:derivative-golden-cas-route`)|Original member derivatives produce the stored intervals and replay their certificates in fresh stores; refusals retain no enclosure.|
 |(`test:unit:golden-admits-sample-evidence`)|All five kinds and the original route intersections are admitted.|
 |(`test:unit:golden-refuses-evidence-mutations`)|Disagreement, changed publication, missing, duplicate, stray and swapped evidence, and unknown routes are refused.|
 |(`test:unit:golden-refuses-malformed-forms`)|Envelope, operation, target, refusal, rational and ordering failures retain typed causes.|
