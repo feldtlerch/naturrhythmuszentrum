@@ -790,6 +790,7 @@ fn unary_readings(
     {
         return Err(UnaryPairNumericalError::HostReading);
     }
+    let finite_center = Finite::new(center).map_err(|_| UnaryPairNumericalError::HostReading)?;
     let whole = crate::kernels::nonlinear::evaluate_selected(
         center,
         nrz_accuracy::Nonnegative::new(total).map_err(|_| UnaryPairNumericalError::HostReading)?,
@@ -831,11 +832,10 @@ fn unary_readings(
     }
     let (derivative, derivative_nominal, candidate) = match law {
         NativeUnaryLaw::Square => {
-            let singleton =
-                Enclosure::new(center, center).map_err(UnaryPairNumericalError::Derivative)?;
             let twice = Enclosure::new(2.0, 2.0).map_err(UnaryPairNumericalError::Derivative)?;
             let box_for = |radius| -> Result<Enclosure<f64>, UnaryPairNumericalError> {
-                outward_box(singleton, radius, context).map_err(UnaryPairNumericalError::Derivative)
+                outward_box(finite_center, radius, context)
+                    .map_err(UnaryPairNumericalError::Derivative)
             };
             let derivative = twice
                 .mul(box_for(total)?, context)
@@ -891,9 +891,9 @@ fn reciprocal_box(
     if center.abs() <= radius {
         return Err(domain());
     }
-    let point = Enclosure::new(center, center)
-        .map_err(|cause| UnaryPairNumericalError::Value(cause.into()))?;
-    let working = outward_box(point, radius, context)
+    let finite_center =
+        Finite::new(center).map_err(|cause| UnaryPairNumericalError::Value(cause.into()))?;
+    let working = outward_box(finite_center, radius, context)
         .map_err(|cause| UnaryPairNumericalError::Value(cause.into()))?;
     if working.lower().get() <= 0.0 && working.upper().get() >= 0.0 {
         return Err(domain());
@@ -901,12 +901,13 @@ fn reciprocal_box(
     Ok(working)
 }
 
-/// Form the box around a point outward; the caller names the channel of a refusal.
+/// Form the box around a finite center outward; the caller names the refusal channel.
 fn outward_box(
-    point: Enclosure<f64>,
+    center: Finite<f64>,
     radius: f64,
     context: &ArithmeticContext,
 ) -> Result<Enclosure<f64>, ArithmeticFailure> {
+    let point = Enclosure::singleton(center);
     let bound = Enclosure::new(radius, radius)?;
     let lower = point.sub(bound, context)?.lower().get();
     let upper = point.add(bound, context)?.upper().get();

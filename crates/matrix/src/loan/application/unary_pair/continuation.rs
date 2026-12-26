@@ -630,6 +630,10 @@ fn unary_continued_readings(
     {
         return Err(UnaryPairNumericalError::PredecessorReading);
     }
+    let finite_center =
+        Finite::new(center).map_err(|_| UnaryPairNumericalError::PredecessorReading)?;
+    let finite_derivative =
+        Finite::new(derivative).map_err(|_| UnaryPairNumericalError::PredecessorReading)?;
     let whole = crate::kernels::nonlinear::evaluate_selected(
         center,
         nrz_accuracy::Nonnegative::new(total)
@@ -658,23 +662,22 @@ fn unary_continued_readings(
     };
     let (derivative_box, nominal_box, candidate) = match law {
         NativeUnaryLaw::Square => {
-            let box_for =
-                |value: f64, radius: f64| -> Result<Enclosure<f64>, UnaryPairNumericalError> {
-                    let point = Enclosure::new(value, value)
-                        .map_err(UnaryPairNumericalError::Derivative)?;
-                    super::outward_box(point, radius, context)
-                        .map_err(UnaryPairNumericalError::Derivative)
-                };
+            let box_for = |value: Finite<f64>,
+                           radius: f64|
+             -> Result<Enclosure<f64>, UnaryPairNumericalError> {
+                super::outward_box(value, radius, context)
+                    .map_err(UnaryPairNumericalError::Derivative)
+            };
             let twice = Enclosure::new(2.0, 2.0).map_err(UnaryPairNumericalError::Derivative)?;
             let derivative_box = twice
-                .mul(box_for(center, total)?, context)
+                .mul(box_for(finite_center, total)?, context)
                 .map_err(UnaryPairNumericalError::Derivative)?
-                .mul(box_for(derivative, derivative_total)?, context)
+                .mul(box_for(finite_derivative, derivative_total)?, context)
                 .map_err(UnaryPairNumericalError::Derivative)?;
             let nominal_box = twice
-                .mul(box_for(center, error)?, context)
+                .mul(box_for(finite_center, error)?, context)
                 .map_err(UnaryPairNumericalError::Derivative)?
-                .mul(box_for(derivative, derivative_error)?, context)
+                .mul(box_for(finite_derivative, derivative_error)?, context)
                 .map_err(UnaryPairNumericalError::Derivative)?;
             let candidate = Finite::new((2.0 * center) * derivative)
                 .map_err(UnaryPairNumericalError::Derivative)?;
@@ -684,9 +687,7 @@ fn unary_continued_readings(
             let (whole_box, nominal_box) =
                 reciprocal_boxes.ok_or(UnaryPairNumericalError::PredecessorReading)?;
             let box_for = |radius| -> Result<Enclosure<f64>, UnaryPairNumericalError> {
-                let point = Enclosure::new(derivative, derivative)
-                    .map_err(UnaryPairNumericalError::Derivative)?;
-                super::outward_box(point, radius, context)
+                super::outward_box(finite_derivative, radius, context)
                     .map_err(UnaryPairNumericalError::Derivative)
             };
             let partial = super::reciprocal_partial(whole_box, context)?;
