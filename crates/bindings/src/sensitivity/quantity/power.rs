@@ -59,7 +59,7 @@ impl CheckedSensitivity {
             entries: vec![entry],
             obligations: if exponent <= 0 {
                 vec![super::super::SensitivityObligation::Nonzero {
-                    operand: super::super::NonzeroOperand::Coordinate(0),
+                    operand: super::super::SensitivityOperand::Coordinate(0),
                 }]
             } else {
                 Vec::new()

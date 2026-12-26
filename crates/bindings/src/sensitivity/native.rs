@@ -10,8 +10,8 @@ use nrz_cas::{Handle, Rational};
 
 use super::graph::Graph;
 use super::{
-    CheckedSensitivity, JacobianEntry, JacobianEvidence, NonzeroOperand, SensitivityEntry,
-    SensitivityError, SensitivityKernel, SensitivityObligation, SensitivityRecipe,
+    CheckedSensitivity, JacobianEntry, JacobianEvidence, SensitivityEntry, SensitivityError,
+    SensitivityKernel, SensitivityObligation, SensitivityOperand, SensitivityRecipe,
 };
 use crate::{CheckedDeclarations, CheckedExpression, Context, Declaration, PairingWitness};
 
@@ -82,7 +82,9 @@ impl Context {
     ) -> Result<CheckedSensitivity, SensitivityError> {
         if !matches!(
             recipe,
-            SensitivityRecipe::Square | SensitivityRecipe::Reciprocal
+            SensitivityRecipe::Square
+                | SensitivityRecipe::Reciprocal
+                | SensitivityRecipe::PositiveRoot
         ) {
             return Err(SensitivityError::UnsupportedRecipe);
         }
@@ -243,7 +245,11 @@ fn lower_entries(
     for (column, input) in inputs.iter().enumerate() {
         for (row, original) in originals.iter().enumerate() {
             let active = selected.get(row).copied().flatten() == Some(column);
-            let expected = coefficient(graph, recipe, input, active, paired)?;
+            let expected = if recipe == SensitivityRecipe::PositiveRoot && paired {
+                paired_root_coefficient(graph, original, input, active)?
+            } else {
+                coefficient(graph, recipe, input, active, paired)?
+            };
             let cell = cells
                 .get(derivatives.len())
                 .ok_or(SensitivityError::WitnessMismatch)?;
@@ -286,6 +292,7 @@ fn select(
         {
             input
         }
+        (SensitivityRecipe::PositiveRoot, Operator::Call(name), [input]) if name == "sqrt" => input,
         _ => return Err(SensitivityError::UnsupportedRecipe),
     };
     let (Operator::Free(key), _) = graph.cas.expression(operand, &mut graph.budget)? else {
@@ -296,7 +303,9 @@ fn select(
         None if allow_fixed
             && matches!(
                 recipe,
-                SensitivityRecipe::Square | SensitivityRecipe::Reciprocal
+                SensitivityRecipe::Square
+                    | SensitivityRecipe::Reciprocal
+                    | SensitivityRecipe::PositiveRoot
             )
             && matches!(
                 builder.declarations.get(key),
@@ -321,6 +330,41 @@ fn premises(
     if recipe == SensitivityRecipe::Square {
         return Ok(Vec::new());
     }
+    if recipe == SensitivityRecipe::PositiveRoot {
+        let mut terms = Vec::new();
+        let mut obligations = Vec::new();
+        for (original, selected) in originals.iter().zip(selected) {
+            let operand = if let Some(coordinate) = selected {
+                SensitivityOperand::Coordinate(*coordinate)
+            } else if allow_fixed {
+                let operands = graph
+                    .cas
+                    .operands(&original.original().syntax, &mut graph.budget)?;
+                let input = operands
+                    .first()
+                    .ok_or(SensitivityError::UnsupportedRecipe)?;
+                let (Operator::Free(key), _) = graph.cas.expression(input, &mut graph.budget)?
+                else {
+                    return Err(SensitivityError::UnsupportedRecipe);
+                };
+                SensitivityOperand::FixedInput(key.clone())
+            } else {
+                return Err(SensitivityError::Coordinates);
+            };
+            let key = match &operand {
+                SensitivityOperand::Coordinate(index) => {
+                    format!("bindings:sensitivity:positive:coordinate:{index}")
+                }
+                SensitivityOperand::FixedInput(name) => {
+                    format!("bindings:sensitivity:positive:fixed:{name}")
+                }
+            };
+            terms.push((key, original.coordinates.clone()));
+            obligations.push(SensitivityObligation::PositiveOperand { operand });
+        }
+        graph.positive_root_context_named(&terms)?;
+        return Ok(obligations);
+    }
     let unique = selected.iter().copied().flatten().collect::<BTreeSet<_>>();
     let mut terms = Vec::new();
     let mut obligations = Vec::new();
@@ -330,7 +374,7 @@ fn premises(
             .ok_or(SensitivityError::Coordinates)?;
         terms.push((coordinate, input.original().syntax.clone()));
         obligations.push(SensitivityObligation::Nonzero {
-            operand: NonzeroOperand::Coordinate(coordinate),
+            operand: SensitivityOperand::Coordinate(coordinate),
         });
     }
     graph.nonzero_context(&terms)?;
@@ -352,11 +396,30 @@ fn premises(
                 operand.clone(),
             )])?;
             obligations.push(SensitivityObligation::Nonzero {
-                operand: NonzeroOperand::FixedInput(key),
+                operand: SensitivityOperand::FixedInput(key),
             });
         }
     }
     Ok(obligations)
+}
+
+/// Keep the root's value node shared between its checked formula and native law.
+fn paired_root_coefficient(
+    graph: &mut Graph<'_>,
+    original: &CheckedExpression,
+    input: &CheckedExpression,
+    active: bool,
+) -> Result<Handle, SensitivityError> {
+    let one = graph.constant(Rational::one())?;
+    let two = graph.constant(crate::exact::ratio(2, 1)?)?;
+    let doubled_root = graph.term(Operator::Mul, &[two, original.coordinates.clone()])?;
+    let partial = graph.term(Operator::Div, &[one, doubled_root])?;
+    let seed = if active {
+        graph.constant(input.descriptor().measure().rational_scale()?.clone())?
+    } else {
+        graph.constant(Rational::zero())?
+    };
+    graph.term(Operator::Mul, &[partial, seed])
 }
 
 /// The fixed derivative formula includes the input measure's exact chain-rule factor.
@@ -413,6 +476,9 @@ const fn kernel(
         SensitivityRecipe::Square => Ok(SensitivityKernel::Square { coordinate }),
         SensitivityRecipe::Reciprocal if paired => {
             Ok(SensitivityKernel::PairedReciprocal { coordinate })
+        }
+        SensitivityRecipe::PositiveRoot if paired => {
+            Ok(SensitivityKernel::PairedPositiveRoot { coordinate })
         }
         SensitivityRecipe::Reciprocal => Ok(SensitivityKernel::Reciprocal { coordinate }),
         SensitivityRecipe::PositiveRoot

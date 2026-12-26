@@ -13,8 +13,8 @@ use crate::{CheckedOperation, Heap};
 use nrz_bindings::readings::algebra::{Fault, FaultKind, Location, limits::BudgetKind};
 use nrz_bindings::{
     BindingSymbols, Budget, CheckedLocalChain, CheckedSensitivity, LocalUnaryMember,
-    ManagedInventory, ManagedSymbol, NonzeroOperand, QuantitySymbol, SensitivityKernel,
-    SensitivityObligation, SensitivityRecipe, UnaryPairHeader, UnaryPairSymbols,
+    ManagedInventory, ManagedSymbol, QuantitySymbol, SensitivityKernel, SensitivityObligation,
+    SensitivityOperand, SensitivityRecipe, UnaryPairHeader, UnaryPairSymbols,
 };
 use nrz_scalar::{ArithmeticContext, ArithmeticFailure, Enclosure, Finite};
 use std::rc::Rc;
@@ -520,9 +520,9 @@ fn authenticate_proof(
         NativeUnaryLaw::Square => proof.obligations().is_empty(),
         NativeUnaryLaw::Reciprocal => {
             let expected_operand = if request.symbols.identity_seed() {
-                NonzeroOperand::Coordinate(0)
+                SensitivityOperand::Coordinate(0)
             } else {
-                NonzeroOperand::FixedInput(String::from("x"))
+                SensitivityOperand::FixedInput(String::from("x"))
             };
             proof.obligations()
                 == [SensitivityObligation::Nonzero {

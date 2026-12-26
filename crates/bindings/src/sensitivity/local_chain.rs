@@ -14,7 +14,7 @@ use nrz_cas::{Cas, Fault, Handle, InvalidCode, Location, Rational};
 
 use super::chain::rebuild_judgment;
 use super::graph::Graph;
-use super::{CheckedSensitivity, NonzeroOperand, SensitivityError, SensitivityObligation};
+use super::{CheckedSensitivity, SensitivityError, SensitivityObligation, SensitivityOperand};
 use crate::{BinaryOp, Context, Descriptor, PairingWitness, Registry};
 
 /// Local derivative continuation refusal site.
@@ -389,13 +389,13 @@ impl Context {
                 for obligation in previous.obligations() {
                     match obligation {
                         SensitivityObligation::Nonzero {
-                            operand: NonzeroOperand::Coordinate(0),
+                            operand: SensitivityOperand::Coordinate(0),
                         } => {
                             let input = graph.term(Operator::Free(coordinate.into()), &[])?;
                             graph.nonzero_context(&[(0, input)])?;
                         }
                         SensitivityObligation::Nonzero {
-                            operand: NonzeroOperand::FixedInput(key),
+                            operand: SensitivityOperand::FixedInput(key),
                         } => {
                             if !matches!(
                                 self.declarations.get(key),
@@ -412,7 +412,8 @@ impl Context {
                         SensitivityObligation::Nonzero { .. } => {
                             return Err(SensitivityError::Coordinates);
                         }
-                        SensitivityObligation::PositiveRoot { .. }
+                        SensitivityObligation::PositiveOperand { .. }
+                        | SensitivityObligation::PositiveRoot { .. }
                         | SensitivityObligation::Invertible
                         | SensitivityObligation::NominalSolution => {
                             return Err(SensitivityError::WitnessMismatch);
