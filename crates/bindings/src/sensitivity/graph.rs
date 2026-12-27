@@ -213,6 +213,37 @@ impl<'a> Graph<'a> {
         Ok(())
     }
 
+    /// Assume both conditions of a checked strict-real root at its own value node.
+    pub(crate) fn positive_root_context_named(
+        &mut self,
+        terms: &[(String, Handle)],
+    ) -> Result<(), SensitivityError> {
+        let mut assumptions = Vec::new();
+        for (key, term) in terms {
+            for (suffix, kind) in [
+                ("defined", PredicateKind::Defined),
+                ("nonzero", PredicateKind::NonZero),
+            ] {
+                let predicate = self.admit(Draft::Condition {
+                    kind,
+                    header: Reference::Existing(self.header.clone()),
+                    scope: Vec::new(),
+                    arguments: vec![Reference::Existing(term.clone())],
+                })?;
+                assumptions.push(AssumptionDraft {
+                    key: format!("{key}:{suffix}"),
+                    condition: Reference::Existing(predicate),
+                });
+            }
+        }
+        self.context = self.admit(Draft::Context(ContextDraft::Root {
+            header: Reference::Existing(self.header.clone()),
+            admissible: Reference::Existing(self.domain.clone()),
+            assumptions,
+        }))?;
+        Ok(())
+    }
+
     /// Materialize every use of a fixed native defining relation as original syntax.
     pub(crate) fn original(
         &mut self,

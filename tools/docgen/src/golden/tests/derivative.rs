@@ -1469,7 +1469,7 @@ fn derivative_golden_mixed_directory() {
     assert!(super::super::check_inputs(root.path()).is_ok());
 }
 
-/// Six authored rows pass the same per-entry profile as document admission.
+/// Six Square and twelve Reciprocal rows pass the same per-entry profile as document admission.
 /// # Panics
 /// Panics only if the authored file, its identity or its row count changes.
 /// ´claim:docgen:derivative-golden-corpus-admission´

@@ -259,7 +259,7 @@ fn reproduced(fixed: bool, bounds: Option<[&str; 2]>, reciprocal: bool) -> TestR
 
 /// Original checked member derivatives and fresh replay match each retained CAS interval.
 /// # Panics
-/// Panics only if a route interval, original request, or value refusal changes.
+/// Panics only if a route interval, original request, or refusal changes.
 /// ´claim:docgen:derivative-golden-cas-route´
 /// ´test:integration:derivative-golden-cas-route´
 #[test]

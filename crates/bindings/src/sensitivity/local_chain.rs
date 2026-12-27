@@ -9,24 +9,27 @@ use nrz_cas::proof::{
     ApplicationDraft, Certificate, LocalChain, LocalHandle, LocalMemberBuilder, LocalMemberStep,
     Primitive, Statement, VerifiedWitness,
 };
-use nrz_cas::syntax::Operator;
+use nrz_cas::syntax::{Branch, Operator};
 use nrz_cas::{Cas, Fault, Handle, InvalidCode, Location, Rational};
 
-use super::chain::rebuild_judgment;
+use super::chain::{rebuild_judgment, rebuild_source_expression};
 use super::graph::Graph;
-use super::{CheckedSensitivity, NonzeroOperand, SensitivityError, SensitivityObligation};
+use super::native::positive_operand_key;
+use super::{CheckedSensitivity, SensitivityError, SensitivityObligation, SensitivityOperand};
 use crate::{BinaryOp, Context, Descriptor, PairingWitness, Registry};
 
 /// Local derivative continuation refusal site.
 const AT: Location = Location::new("bindings local derivative chain");
 
-/// The two unary physical laws admitted by this symbolic owner.
+/// Unary physical laws admitted by this symbolic owner.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LocalUnaryMember {
     /// The original power of two and its checked chain rule.
     Square,
     /// The original literal-one quotient and its checked nonzero guard.
     Reciprocal,
+    /// The strict-real half power and its two retained root guards.
+    PositiveRoot,
 }
 
 /// One store, one fixed context and the checked root source of a chain.
@@ -107,6 +110,7 @@ fn member_expressions(
     one_value: &LocalHandle,
     candidate: &mut LocalMemberBuilder<'_>,
     two: Option<&Rational>,
+    half: Option<&Rational>,
 ) -> Result<(LocalHandle, LocalHandle), Fault> {
     let value = match member {
         LocalUnaryMember::Square => candidate.expression(
@@ -115,6 +119,17 @@ fn member_expressions(
         )?,
         LocalUnaryMember::Reciprocal => {
             candidate.expression(Operator::Div, &[one_value.clone(), previous.value.clone()])?
+        }
+        LocalUnaryMember::PositiveRoot => {
+            let half = half
+                .cloned()
+                .ok_or_else(|| Fault::invalid(InvalidCode::Rule, AT))?;
+            let exponent = candidate.expression(Operator::Rational(half), &[])?;
+            candidate.literal_derivative(&exponent)?;
+            candidate.expression(
+                Operator::GeneralPower(Branch::StrictReal),
+                &[previous.value.clone(), exponent],
+            )?
         }
     };
     let local = match member {
@@ -133,6 +148,14 @@ fn member_expressions(
             let square =
                 candidate.expression(Operator::IntegerPower(2), std::slice::from_ref(&value))?;
             candidate.expression(Operator::Neg, &[square])?
+        }
+        LocalUnaryMember::PositiveRoot => {
+            let two = two
+                .cloned()
+                .ok_or_else(|| Fault::invalid(InvalidCode::Rule, AT))?;
+            let two = candidate.expression(Operator::Rational(two), &[])?;
+            let twice = candidate.expression(Operator::Mul, &[two, value.clone()])?;
+            candidate.expression(Operator::Div, &[one_value.clone(), twice])?
         }
     };
     let derivative = candidate.expression(Operator::Mul, &[local, previous.derivative.clone()])?;
@@ -235,6 +258,10 @@ impl CheckedLocalChain {
     ///
     /// # Errors
     /// Refuses a foreign predecessor or any failed physical or local proof check.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "member admission retains one complete caller ledger"
+    )]
     pub fn append_from(
         self: &Rc<Self>,
         previous: &Rc<Self>,
@@ -253,12 +280,13 @@ impl CheckedLocalChain {
                 .ok_or(SensitivityError::ResourceLimit)?;
             caller.check(BudgetKind::Depth, depth, AT)?;
             caller.work(1, AT)?;
-            let (descriptor, exponent) = match member {
+            let (descriptor, two, half) = match member {
                 LocalUnaryMember::Square => {
                     let exponent = Rational::from_ratio(2, 1, caller)?;
                     (
                         self.owner.registry.power(&previous.descriptor, &exponent)?,
                         Some(exponent),
+                        None,
                     )
                 }
                 LocalUnaryMember::Reciprocal => (
@@ -268,7 +296,17 @@ impl CheckedLocalChain {
                         &previous.descriptor,
                     )?,
                     None,
+                    None,
                 ),
+                LocalUnaryMember::PositiveRoot => {
+                    let half = Rational::from_ratio(1, 2, caller)?;
+                    let two = Rational::from_ratio(2, 1, caller)?;
+                    (
+                        self.owner.registry.power(&previous.descriptor, &half)?,
+                        Some(two),
+                        Some(half),
+                    )
+                }
             };
             caller.work(1, AT)?;
             let pairing = PairingWitness::sensitivity(&descriptor, &self.owner.input)?;
@@ -303,7 +341,7 @@ impl CheckedLocalChain {
                         previous.step.judgment.clone(),
                     ];
                     let selected = match member {
-                        LocalUnaryMember::Square => &premises[1..],
+                        LocalUnaryMember::Square | LocalUnaryMember::PositiveRoot => &premises[1..],
                         LocalUnaryMember::Reciprocal => &premises[..],
                     };
                     let result = self.owner.chain.append_member_step(
@@ -317,7 +355,8 @@ impl CheckedLocalChain {
                                 &previous.step,
                                 &self.owner.one_value,
                                 candidate,
-                                exponent.as_ref(),
+                                two.as_ref(),
+                                half.as_ref(),
                             )
                         },
                     );
@@ -375,16 +414,9 @@ impl Context {
             {
                 return Err(SensitivityError::Coordinates);
             }
-            // JacobianEvidence seals these original and coordinate identities
-            // with its proofs. An implicit root instead proves a derivative of
-            // its defining relation, not of its published root original.
-            let [source] = previous.jacobian().originals() else {
-                return Err(SensitivityError::WitnessMismatch);
-            };
-            if source.original().syntax != previous.originals()[0].original().syntax
-                || previous.jacobian().coordinates().len() != 1
-                || previous.jacobian().coordinates()[0] != coordinate
-            {
+            // The scalar shape is checked above; the proved first cell must
+            // also name the published original and coordinate.
+            if !previous.first_proof_matches(coordinate) {
                 return Err(SensitivityError::WitnessMismatch);
             }
             self.check_all_cumulative(caller)?;
@@ -393,16 +425,17 @@ impl Context {
             child_limits.work = Some(child_limits.work.unwrap_or(u64::MAX).min(remaining));
             let mut graph = Graph::new_charged(&self, &child_limits, caller)?;
             let imported = (|| {
+                let old = previous.declarations().cas()?;
                 for obligation in previous.obligations() {
                     match obligation {
                         SensitivityObligation::Nonzero {
-                            operand: NonzeroOperand::Coordinate(0),
+                            operand: SensitivityOperand::Coordinate(0),
                         } => {
                             let input = graph.term(Operator::Free(coordinate.into()), &[])?;
                             graph.nonzero_context(&[(0, input)])?;
                         }
                         SensitivityObligation::Nonzero {
-                            operand: NonzeroOperand::FixedInput(key),
+                            operand: SensitivityOperand::FixedInput(key),
                         } => {
                             if !matches!(
                                 self.declarations.get(key),
@@ -419,6 +452,31 @@ impl Context {
                         SensitivityObligation::Nonzero { .. } => {
                             return Err(SensitivityError::Coordinates);
                         }
+                        SensitivityObligation::PositiveOperand { operand } => {
+                            match operand {
+                                SensitivityOperand::Coordinate(0) => {}
+                                SensitivityOperand::FixedInput(name) => {
+                                    if !matches!(
+                                        self.declarations.get(name),
+                                        Some(crate::Declaration::Input { .. })
+                                    ) {
+                                        return Err(SensitivityError::Coordinates);
+                                    }
+                                }
+                                SensitivityOperand::Coordinate(_) => {
+                                    return Err(SensitivityError::Coordinates);
+                                }
+                            }
+                            let root = rebuild_source_expression(
+                                &mut graph,
+                                &old,
+                                &previous.originals()[0].coordinates,
+                            )?;
+                            graph.positive_root_context_named(&[(
+                                positive_operand_key(operand),
+                                root,
+                            )])?;
+                        }
                         SensitivityObligation::PositiveRoot { .. }
                         | SensitivityObligation::Invertible
                         | SensitivityObligation::NominalSolution => {
@@ -426,7 +484,6 @@ impl Context {
                         }
                     }
                 }
-                let old = previous.declarations().cas()?;
                 let witness = previous
                     .jacobian()
                     .witnesses()
@@ -576,16 +633,19 @@ mod tests {
     use nrz_cas::proof::{
         ApplicationDraft, Certificate, ChainCell, Primitive, Statement, VerifiedWitness,
     };
-    use nrz_cas::syntax::Operator;
     use nrz_cas::syntax::{AtomicSort, Draft, ExpressionDraft, PredicateKind, Sort};
+    use nrz_cas::syntax::{Branch, Operator};
     use nrz_cas::{FaultKind, InvalidCode};
     use nrz_cas::{Rational, Reference};
 
     use super::{CheckedLocalChain, LocalUnaryMember};
     use crate::SensitivityError;
-    use crate::sensitivity::SensitivityRecipe;
     use crate::sensitivity::graph::Graph;
-    use crate::{Context, Declaration, Descriptor, Evidence, ExponentPolicy, Registry};
+    use crate::sensitivity::{SensitivityObligation, SensitivityOperand, SensitivityRecipe};
+    use crate::{
+        Context, Declaration, Descriptor, Evidence, ExponentPolicy, Kind, Measure, Registry, Role,
+        Scale,
+    };
 
     static OBSERVERS: Mutex<()> = Mutex::new(());
     static NOOP: LazyLock<tracing::Dispatch> =
@@ -746,6 +806,281 @@ mod tests {
         root_with_reciprocal_source(false)
     }
 
+    fn positive_root() -> Result<Rc<CheckedLocalChain>, Box<dyn std::error::Error>> {
+        let first = builder()?;
+        let original = first.parse("positive root", "sqrt(x)")?;
+        let source = first.check_unary_pair(
+            SensitivityRecipe::PositiveRoot,
+            &original,
+            "x",
+            &LimitsOverride::default(),
+        )?;
+        let mut caller = Budget::new(Limits::default())?;
+        Ok(builder()?.start_local_derivative_chain(
+            source,
+            "x",
+            &LimitsOverride::default(),
+            &mut caller,
+        )?)
+    }
+
+    /// A positive root starts a chain with both declared guards discharged.
+    /// ´test:unit:derivative-local-owner-positive-root-start´
+    #[test]
+    fn derivative_local_owner_positive_root_start() -> Result<(), Box<dyn std::error::Error>> {
+        let root = positive_root()?;
+        assert_eq!(root.owner.root.obligations().len(), 1);
+        assert_eq!(root.owner.root_witness.hypotheses().len(), 2);
+        assert_eq!(root.owner.root_witness.judgment().residuals.len(), 0);
+        let mut caller = Budget::new(Limits::default())?;
+        let next = root.append(
+            LocalUnaryMember::PositiveRoot,
+            &LimitsOverride::default(),
+            &mut caller,
+        )?;
+        let mut cas = root.owner.lock_store()?;
+        let mut budget = Budget::new(Limits::default())?;
+        let expected = indexed_members(
+            &root,
+            &[LocalUnaryMember::PositiveRoot],
+            &mut cas,
+            &mut budget,
+        )?;
+        let exported = root.owner.chain.export(
+            &mut cas,
+            &next.step.judgment,
+            expected.judgment(),
+            &mut budget,
+        )?;
+        assert_eq!(exported.judgment(), expected.judgment());
+        drop(cas);
+        Ok(())
+    }
+
+    /// Declare the operand and a second symbol with one common measure.
+    fn two_symbols(
+        second: &str,
+        descriptor: &Descriptor,
+    ) -> Result<Context, Box<dyn std::error::Error>> {
+        let mut builder = Context::with_real_symbols(
+            Registry::new(ExponentPolicy::Rational),
+            Limits::default(),
+            &["x", second],
+        )?;
+        for key in ["x", second] {
+            builder.declare(
+                key.into(),
+                Declaration::Input {
+                    descriptor: descriptor.clone(),
+                    nonzero: false,
+                    evidence: Evidence::default(),
+                },
+            )?;
+        }
+        Ok(builder)
+    }
+
+    /// Start at the paired root of `x`, after optionally replacing its recorded obligations.
+    fn paired_root_start(
+        descriptor: &Descriptor,
+        coordinate: &str,
+        obligations: Option<Vec<SensitivityObligation>>,
+    ) -> Result<Result<Rc<CheckedLocalChain>, SensitivityError>, Box<dyn std::error::Error>> {
+        let first = two_symbols("s", descriptor)?;
+        let original = first.parse("paired root", "sqrt(x)")?;
+        let mut source = first.check_unary_pair(
+            SensitivityRecipe::PositiveRoot,
+            &original,
+            coordinate,
+            &LimitsOverride::default(),
+        )?;
+        if let Some(obligations) = obligations {
+            source.obligations = obligations;
+        }
+        let mut caller = Budget::new(Limits::default())?;
+        Ok(two_symbols("s", descriptor)?.start_local_derivative_chain(
+            source,
+            coordinate,
+            &LimitsOverride::default(),
+            &mut caller,
+        ))
+    }
+
+    /// A missing or exchanged obligation rebuilds other guards than the proof used.
+    /// ´test:unit:derivative-local-owner-positive-root-obligations´
+    #[test]
+    fn derivative_local_owner_positive_root_obligations() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let ratio = Descriptor::ratio();
+        assert!(paired_root_start(&ratio, "x", None)?.is_ok());
+        for obligations in [
+            Vec::new(),
+            vec![SensitivityObligation::Nonzero {
+                operand: SensitivityOperand::Coordinate(0),
+            }],
+            vec![SensitivityObligation::PositiveOperand {
+                operand: SensitivityOperand::Coordinate(1),
+            }],
+            vec![SensitivityObligation::PositiveOperand {
+                operand: SensitivityOperand::FixedInput("x".into()),
+            }],
+            vec![SensitivityObligation::PositiveOperand {
+                operand: SensitivityOperand::FixedInput("s".into()),
+            }],
+        ] {
+            let started = paired_root_start(&ratio, "x", Some(obligations.clone()))?;
+            assert!(started.is_err(), "{obligations:?}");
+        }
+        Ok(())
+    }
+
+    /// The guards of a scaled root name the root of the input times its measure scale.
+    /// ´test:unit:derivative-local-owner-scaled-positive-root-start´
+    #[test]
+    fn derivative_local_owner_scaled_positive_root_start() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let scale = Rational::from_ratio(1, 100, &mut Budget::new(Limits::default())?)?;
+        let percent = Descriptor::new(
+            Kind::Ratio,
+            Measure::new("percent", Scale::Exact(scale), Rational::zero())?,
+            Role::Difference,
+        )?;
+        for coordinate in ["x", "s"] {
+            let root = paired_root_start(&percent, coordinate, None)??;
+            assert_eq!(root.owner.root_witness.hypotheses().len(), 2);
+            assert_eq!(
+                root.owner.root_witness.judgment().residuals,
+                [] as [nrz_cas::proof::GuardedObligation; 0]
+            );
+        }
+        Ok(())
+    }
+
+    /// A root member's charged Work depends on the new layer, not prior chain depth.
+    /// ´test:unit:derivative-local-owner-positive-root-depth-work´
+    #[test]
+    fn derivative_local_owner_positive_root_depth_work() -> Result<(), Box<dyn std::error::Error>> {
+        let root = root()?;
+        let mut current = Rc::clone(&root);
+        let mut caller = Budget::new(Limits::default())?;
+        let mut second = None;
+        let mut sixth = None;
+        for depth in 1..=6 {
+            let before = caller.usage().work;
+            current = current.append(
+                LocalUnaryMember::PositiveRoot,
+                &LimitsOverride::default(),
+                &mut caller,
+            )?;
+            let spent = caller.usage().work - before;
+            if depth == 2 {
+                second = Some(spent);
+            }
+            if depth == 6 {
+                sixth = Some(spent);
+            }
+        }
+        assert_eq!(second, sixth);
+        assert_eq!(second, Some(19_217));
+        Ok(())
+    }
+
+    /// One root layer fits 19,217 caller Work and refuses one unit below.
+    /// ´test:unit:derivative-local-owner-positive-root-work-boundary´
+    #[test]
+    fn derivative_local_owner_positive_root_work_boundary() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let root = root()?;
+        let before = root.owner.lock_store()?.counts().payload_bytes;
+        let mut below = Budget::new(Limits {
+            work: 19_216,
+            ..Limits::default()
+        })?;
+        let refusal = root.append(
+            LocalUnaryMember::PositiveRoot,
+            &LimitsOverride::default(),
+            &mut below,
+        );
+        assert!(
+            matches!(refusal, Err(SensitivityError::Algebra(fault)) if matches!(fault.kind, FaultKind::Exhausted { budget: BudgetKind::Work, .. }))
+        );
+        assert_eq!(root.owner.lock_store()?.counts().payload_bytes, before);
+        let mut exact = Budget::new(Limits {
+            work: 19_217,
+            ..Limits::default()
+        })?;
+        root.append(
+            LocalUnaryMember::PositiveRoot,
+            &LimitsOverride::default(),
+            &mut exact,
+        )?;
+        assert_eq!(exact.usage().work, 19_217);
+        Ok(())
+    }
+
+    /// One root layer fits 77,558 bytes of staged headroom and refuses one below.
+    /// ´test:unit:derivative-local-owner-positive-root-staged-boundary´
+    #[test]
+    fn derivative_local_owner_positive_root_staged_boundary()
+    -> Result<(), Box<dyn std::error::Error>> {
+        for (limit, succeeds) in [(77_558, true), (77_557, false)] {
+            let root = root()?;
+            let before = root.owner.lock_store()?.counts().payload_bytes;
+            let mut caller = Budget::new(Limits {
+                staged_payload_bytes: limit,
+                ..Limits::default()
+            })?;
+            let result = root.append(
+                LocalUnaryMember::PositiveRoot,
+                &LimitsOverride::default(),
+                &mut caller,
+            );
+            if succeeds {
+                result?;
+            } else {
+                assert!(
+                    matches!(result, Err(SensitivityError::Algebra(fault)) if matches!(fault.kind, FaultKind::Exhausted { budget: BudgetKind::StagedPayloadBytes, .. }))
+                );
+                assert_eq!(root.owner.lock_store()?.counts().payload_bytes, before);
+            }
+        }
+        Ok(())
+    }
+
+    /// Every ordered root placement exports as the independently checked indexed claim.
+    /// ´test:unit:derivative-local-owner-positive-root-orders´
+    #[test]
+    fn derivative_local_owner_positive_root_orders() -> Result<(), Box<dyn std::error::Error>> {
+        let sequences = [
+            vec![LocalUnaryMember::PositiveRoot],
+            vec![LocalUnaryMember::PositiveRoot, LocalUnaryMember::Square],
+            vec![LocalUnaryMember::Square, LocalUnaryMember::PositiveRoot],
+            vec![LocalUnaryMember::PositiveRoot, LocalUnaryMember::Reciprocal],
+            vec![LocalUnaryMember::Reciprocal, LocalUnaryMember::PositiveRoot],
+            vec![LocalUnaryMember::PositiveRoot; 5],
+        ];
+        for sequence in sequences {
+            let root = root()?;
+            let mut caller = Budget::new(Limits::default())?;
+            let mut current = Rc::clone(&root);
+            for member in &sequence {
+                current = current.append(*member, &LimitsOverride::default(), &mut caller)?;
+            }
+            let mut cas = root.owner.lock_store()?;
+            let mut budget = Budget::new(Limits::default())?;
+            let expected = indexed_members(&root, &sequence, &mut cas, &mut budget)?;
+            let exported = root.owner.chain.export(
+                &mut cas,
+                &current.step.judgment,
+                expected.judgment(),
+                &mut budget,
+            )?;
+            assert_eq!(exported.judgment(), expected.judgment());
+            drop(cas);
+        }
+        Ok(())
+    }
+
     /// Admit the same syntax independently in the indexed receiving graph.
     fn indexed_term(
         cas: &mut nrz_cas::Cas,
@@ -768,6 +1103,10 @@ mod tests {
     }
 
     /// Independently check the same ordered member sequence in the indexed route.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the indexed reference retains each complete member identity"
+    )]
     fn indexed_members(
         root: &CheckedLocalChain,
         members: &[LocalUnaryMember],
@@ -801,7 +1140,7 @@ mod tests {
                 context: context.clone(),
                 conclusion: Statement::DerivativeOn {
                     function: one.clone(),
-                    derivative: zero,
+                    derivative: zero.clone(),
                     coordinate: "x".into(),
                     domain,
                 },
@@ -811,6 +1150,31 @@ mod tests {
             }],
             budget,
         )?;
+        let half_premise = if members.contains(&LocalUnaryMember::PositiveRoot) {
+            let half = Rational::from_ratio(1, 2, budget)?;
+            let half = indexed_term(cas, context, Operator::Rational(half), &[], budget)?;
+            let domain = cas.admissible_region(context, budget)?;
+            let witness = cas.check_proof(
+                context,
+                &[ApplicationDraft {
+                    rule: Primitive::DifferentiateConstant,
+                    context: context.clone(),
+                    conclusion: Statement::DerivativeOn {
+                        function: half.clone(),
+                        derivative: zero,
+                        coordinate: "x".into(),
+                        domain,
+                    },
+                    premises: Vec::new(),
+                    substitutions: Vec::new(),
+                    certificate: Certificate::None,
+                }],
+                budget,
+            )?;
+            Some((half, witness))
+        } else {
+            None
+        };
         let first = ChainCell { row: 0, column: 0 };
         let mut previous = root.owner.root_witness.clone();
         for member in members {
@@ -853,12 +1217,36 @@ mod tests {
                     let local = indexed_term(cas, context, Operator::Neg, &[squared], budget)?;
                     (quotient, local)
                 }
+                LocalUnaryMember::PositiveRoot => {
+                    let (half, _) = half_premise.as_ref().ok_or("missing half premise")?;
+                    let rooted = indexed_term(
+                        cas,
+                        context,
+                        Operator::GeneralPower(Branch::StrictReal),
+                        &[value.clone(), half.clone()],
+                        budget,
+                    )?;
+                    let two = Rational::from_ratio(2, 1, budget)?;
+                    let two = indexed_term(cas, context, Operator::Rational(two), &[], budget)?;
+                    let twice =
+                        indexed_term(cas, context, Operator::Mul, &[two, rooted.clone()], budget)?;
+                    let local =
+                        indexed_term(cas, context, Operator::Div, &[one.clone(), twice], budget)?;
+                    (rooted, local)
+                }
             };
             let next_derivative =
                 indexed_term(cas, context, Operator::Mul, &[local, derivative], budget)?;
             let witnesses = match member {
                 LocalUnaryMember::Square => vec![(&previous, first)],
                 LocalUnaryMember::Reciprocal => vec![(&constant, first), (&previous, first)],
+                LocalUnaryMember::PositiveRoot => vec![
+                    (&previous, first),
+                    (
+                        &half_premise.as_ref().ok_or("missing half premise")?.1,
+                        first,
+                    ),
+                ],
             };
             let next = cas.check_chain_step(
                 context,

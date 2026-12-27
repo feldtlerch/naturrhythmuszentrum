@@ -54,7 +54,7 @@ pub enum SensitivityRecipe {
     Square,
     /// Elementwise reciprocal of a declared continuous difference input.
     Reciprocal,
-    /// Positive square root established through its polynomial relation.
+    /// Positive square root established by the paired root or the polynomial relation.
     PositiveRoot,
     /// One nonempty square operator shared by all right-hand sides.
     Solve {
@@ -107,6 +107,11 @@ pub enum SensitivityKernel {
         /// Index in the retained ordered coordinate inventory.
         coordinate: usize,
     },
+    /// Evaluate `s/(2*t)` with the paired root's shared positive value `t`.
+    PairedPositiveRoot {
+        /// Index in the retained ordered coordinate inventory.
+        coordinate: usize,
+    },
     /// Evaluate `s/(2*t)` using the enclosure of the exact positive output root `t`.
     PositiveRoot {
         /// Input coordinate whose exact measure scale is `s`.
@@ -133,7 +138,12 @@ pub enum SensitivityObligation {
     /// Establish a nonzero operating coordinate and a separated divisor enclosure.
     Nonzero {
         /// Checked operand requiring a separated numerical box.
-        operand: NonzeroOperand,
+        operand: SensitivityOperand,
+    },
+    /// Establish a strictly positive operand on the complete numerical box.
+    PositiveOperand {
+        /// Checked operand requiring a positive numerical box.
+        operand: SensitivityOperand,
     },
     /// Enclose the exact root satisfying `t*t = c`, with `t > 0` and a smooth neighborhood.
     PositiveRoot {
@@ -148,9 +158,9 @@ pub enum SensitivityObligation {
     NominalSolution,
 }
 
-/// Closed identity of an operand whose nonzero assumption needs numerical discharge.
+/// Closed identity of an operand whose domain assumption needs numerical discharge.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub enum NonzeroOperand {
+pub enum SensitivityOperand {
     /// Index in the retained ordered coordinate inventory.
     Coordinate(usize),
     /// A separately declared fixed input outside that inventory.

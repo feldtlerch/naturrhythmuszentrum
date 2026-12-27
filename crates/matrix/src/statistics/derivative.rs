@@ -126,6 +126,7 @@ pub(crate) fn check_unary_pair(
     let function = match member {
         LocalUnaryMember::Square => Elementwise::Square,
         LocalUnaryMember::Reciprocal => Elementwise::Reciprocal,
+        LocalUnaryMember::PositiveRoot => Elementwise::SquareRoot,
     };
     if !matches!(&operation.recipe, NativeRecipe::Kernel(contract)
         if matches!(&contract.recipe, crate::kernels::contract::Recipe::Elementwise(found) if *found == function))
@@ -148,6 +149,11 @@ pub(crate) fn check_unary_pair(
             "matrix Reciprocal pair",
             "1/x",
             SensitivityRecipe::Reciprocal,
+        ),
+        LocalUnaryMember::PositiveRoot => (
+            "matrix positive root pair",
+            "sqrt(x)",
+            SensitivityRecipe::PositiveRoot,
         ),
     };
     let original = builder

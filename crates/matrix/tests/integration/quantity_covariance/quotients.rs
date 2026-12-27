@@ -49,7 +49,7 @@ fn oracle<P: Scalar + 'static>() -> TestResult {
     assert_eq!(
         proof.obligations(),
         &[nrz_bindings::SensitivityObligation::Nonzero {
-            operand: nrz_bindings::NonzeroOperand::Coordinate(1),
+            operand: nrz_bindings::SensitivityOperand::Coordinate(1),
         }]
     );
     assert_eq!(proof.outputs(), std::slice::from_ref(result.descriptor()));

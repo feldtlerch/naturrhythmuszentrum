@@ -3,12 +3,14 @@
 
 use nrz_bindings::{
     BaseDimension, Declaration, Descriptor, Dimension, Evidence, ExponentPolicy, Kind, Measure,
-    NonzeroOperand, Registry, Role, Scale, SensitivityError, SensitivityKernel,
-    SensitivityObligation, SensitivityRecipe,
+    Registry, Role, Scale, SensitivityError, SensitivityKernel, SensitivityObligation,
+    SensitivityOperand, SensitivityRecipe,
 };
 use nrz_cas::{
-    Rational,
+    Cas, Handle, Rational,
     limits::{Budget, Limits, LimitsOverride},
+    proof::Statement,
+    syntax::{Branch, Operator},
 };
 
 use crate::testing::declarations::{TestResult, derived, input, length};
@@ -34,7 +36,7 @@ fn native_paired_reciprocal_fixed_guard() -> TestResult {
     assert_eq!(
         checked.obligations(),
         [SensitivityObligation::Nonzero {
-            operand: NonzeroOperand::FixedInput("x".into()),
+            operand: SensitivityOperand::FixedInput("x".into()),
         }]
     );
     let mut receiving = context(&["x", "s"])?;
@@ -115,7 +117,7 @@ fn native_paired_reciprocal_coordinate_and_strict_general_entry() -> TestResult 
     assert_eq!(
         checked.obligations(),
         [SensitivityObligation::Nonzero {
-            operand: NonzeroOperand::Coordinate(0),
+            operand: SensitivityOperand::Coordinate(0),
         }]
     );
     let mut strict = context(&["x", "s"])?;
@@ -131,6 +133,309 @@ fn native_paired_reciprocal_coordinate_and_strict_general_entry() -> TestResult 
         ),
         Err(SensitivityError::Coordinates)
     ));
+    Ok(())
+}
+
+/// A percent input keeps its 1/100 scale in the raw paired-root derivative identity.
+/// ´test:integration:native-paired-root-measure-identity´
+#[test]
+fn native_paired_root_measure_identity() -> TestResult {
+    let mut builder = context(&["x"])?;
+    let scale = Rational::from_ratio(1, 100, &mut Budget::new(Limits::default())?)?;
+    let descriptor = Descriptor::new(
+        Kind::Ratio,
+        Measure::new("percent", Scale::Exact(scale), Rational::zero())?,
+        Role::Difference,
+    )?;
+    input(&mut builder, "x", &descriptor)?;
+    let original = builder.parse("scaled root", "sqrt(x)")?;
+    let checked = builder.check_unary_pair(
+        SensitivityRecipe::PositiveRoot,
+        &original,
+        "x",
+        &request_limits(),
+    )?;
+    assert_eq!(
+        checked.entries()[0].kernel(),
+        SensitivityKernel::PairedPositiveRoot { coordinate: 0 }
+    );
+    assert_eq!(
+        checked.obligations(),
+        [SensitivityObligation::PositiveOperand {
+            operand: SensitivityOperand::Coordinate(0)
+        }]
+    );
+    Ok(())
+}
+
+/// A fixed root retains positivity even though its selected derivative seed is zero.
+/// ´test:integration:native-paired-root-fixed-guard´
+#[test]
+fn native_paired_root_fixed_guard() -> TestResult {
+    let mut builder = context(&["x", "s"])?;
+    input(&mut builder, "x", &Descriptor::ratio())?;
+    input(&mut builder, "s", &Descriptor::ratio())?;
+    let original = builder.parse("fixed root", "sqrt(x)")?;
+    let checked = builder.check_unary_pair(
+        SensitivityRecipe::PositiveRoot,
+        &original,
+        "s",
+        &request_limits(),
+    )?;
+    assert_eq!(checked.entries()[0].kernel(), SensitivityKernel::Zero);
+    assert_eq!(
+        checked.obligations(),
+        [SensitivityObligation::PositiveOperand {
+            operand: SensitivityOperand::FixedInput("x".into())
+        }]
+    );
+    Ok(())
+}
+
+/// Only the paired entry admits the named positive root and its one input.
+/// ´test:integration:native-paired-root-strict-entries´
+#[test]
+fn native_paired_root_strict_entries() -> TestResult {
+    let mut builder = context(&["x"])?;
+    input(&mut builder, "x", &Descriptor::ratio())?;
+    let other_power = builder.parse("other power", "x^(1/3)")?;
+    assert!(matches!(
+        builder.check_unary_pair(
+            SensitivityRecipe::PositiveRoot,
+            &other_power,
+            "x",
+            &request_limits()
+        ),
+        Err(SensitivityError::UnsupportedRecipe)
+    ));
+    let mut builder = context(&["x"])?;
+    input(&mut builder, "x", &Descriptor::ratio())?;
+    let root = builder.parse("root", "sqrt(x)")?;
+    assert!(matches!(
+        builder.check_unary_pair(SensitivityRecipe::Reciprocal, &root, "x", &request_limits()),
+        Err(SensitivityError::UnsupportedRecipe)
+    ));
+    let mut builder = context(&["x"])?;
+    input(&mut builder, "x", &Descriptor::ratio())?;
+    let root = builder.parse("root", "sqrt(x)")?;
+    assert!(matches!(
+        builder.check_sensitivity(
+            SensitivityRecipe::PositiveRoot,
+            &[root],
+            &["x".into()],
+            &request_limits()
+        ),
+        Err(SensitivityError::UnsupportedRecipe)
+    ));
+    Ok(())
+}
+
+/// Read one graph node's operator and ordered operands for a structural comparison.
+fn node(cas: &Cas, handle: &Handle) -> TestResult<(Operator, Vec<Handle>)> {
+    let mut ledger = Budget::new(Limits::default())?;
+    let operator = cas.expression(handle, &mut ledger)?.0.clone();
+    Ok((operator, cas.operands(handle, &mut ledger)?))
+}
+
+/// The proved cell is `(1/(2*t))*v`, with `t` the original's own scaled root, under both guards.
+/// ´test:integration:native-paired-root-raw-derivative´
+#[test]
+fn native_paired_root_raw_derivative() -> TestResult {
+    let scale = Rational::from_ratio(1, 100, &mut Budget::new(Limits::default())?)?;
+    let percent = Descriptor::new(
+        Kind::Ratio,
+        Measure::new("percent", Scale::Exact(scale), Rational::zero())?,
+        Role::Difference,
+    )?;
+    for (coordinate, seed, kernel, operand) in [
+        (
+            "x",
+            (1, 100),
+            SensitivityKernel::PairedPositiveRoot { coordinate: 0 },
+            SensitivityOperand::Coordinate(0),
+        ),
+        (
+            "s",
+            (0, 1),
+            SensitivityKernel::Zero,
+            SensitivityOperand::FixedInput("x".into()),
+        ),
+    ] {
+        let mut builder = context(&["x", "s"])?;
+        input(&mut builder, "x", &percent)?;
+        input(&mut builder, "s", &percent)?;
+        let original = builder.parse("scaled root", "sqrt(x)")?;
+        let checked = builder.check_unary_pair(
+            SensitivityRecipe::PositiveRoot,
+            &original,
+            coordinate,
+            &request_limits(),
+        )?;
+        assert_eq!(checked.entries()[0].kernel(), kernel);
+        assert_eq!(
+            checked.obligations(),
+            [SensitivityObligation::PositiveOperand { operand }]
+        );
+        let [witness] = checked.jacobian().witnesses() else {
+            return Err("expected one derivative proof".into());
+        };
+        assert!(witness.is_discharged());
+        assert_eq!(witness.hypotheses().len(), 2);
+        let Statement::Jacobian { input: source, .. } = &witness.judgment().statement else {
+            return Err("expected the assembled derivative".into());
+        };
+        let cas = checked.declarations().cas()?;
+        let (_, sources) = node(&cas, source)?;
+        let [root] = sources.as_slice() else {
+            return Err("expected one differentiated original".into());
+        };
+        let (operator, operands) = node(&cas, root)?;
+        assert_eq!(operator, Operator::GeneralPower(Branch::StrictReal));
+        let [base, exponent] = operands.as_slice() else {
+            return Err("expected a base and an exponent".into());
+        };
+        equal_fraction(coefficient(&cas, base, &[("x", 125)])?, (5, 4))?;
+        equal_fraction(coefficient(&cas, exponent, &[])?, (1, 2))?;
+
+        let [entry] = checked.jacobian().entries() else {
+            return Err("expected one derivative cell".into());
+        };
+        let (operator, operands) = node(&cas, entry.expression())?;
+        assert_eq!(operator, Operator::Mul);
+        let [partial, factor] = operands.as_slice() else {
+            return Err("expected a partial and a seed".into());
+        };
+        equal_fraction(coefficient(&cas, factor, &[])?, seed)?;
+        let (operator, operands) = node(&cas, partial)?;
+        assert_eq!(operator, Operator::Div);
+        let [one, doubled] = operands.as_slice() else {
+            return Err("expected a quotient".into());
+        };
+        equal_fraction(coefficient(&cas, one, &[])?, (1, 1))?;
+        let (operator, operands) = node(&cas, doubled)?;
+        assert_eq!(operator, Operator::Mul);
+        let [two, shared] = operands.as_slice() else {
+            return Err("expected a doubled root".into());
+        };
+        equal_fraction(coefficient(&cas, two, &[])?, (2, 1))?;
+        assert_eq!(shared, root);
+    }
+    Ok(())
+}
+
+/// The half-power spelling, a compound operand and a compound original stay outside the entry.
+/// ´test:integration:native-paired-root-refused-originals´
+#[test]
+fn native_paired_root_refused_originals() -> TestResult {
+    for body in [
+        "x^(1/2)",
+        "sqrt(x*x)",
+        "sqrt(sqrt(x))",
+        "sqrt(x)^2",
+        "2*sqrt(x)",
+    ] {
+        let mut builder = context(&["x"])?;
+        input(&mut builder, "x", &Descriptor::ratio())?;
+        let original = builder.parse("neighbouring root", body)?;
+        assert!(
+            matches!(
+                builder.check_unary_pair(
+                    SensitivityRecipe::PositiveRoot,
+                    &original,
+                    "x",
+                    &request_limits()
+                ),
+                Err(SensitivityError::UnsupportedRecipe)
+            ),
+            "{body}"
+        );
+    }
+    Ok(())
+}
+
+/// A derived operand can depend on the coordinate, so no paired member may give it a zero seed.
+/// ´test:integration:native-paired-dependent-operand-refusal´
+#[test]
+fn native_paired_dependent_operand_refusal() -> TestResult {
+    for (recipe, body) in [
+        (SensitivityRecipe::Square, "y^2"),
+        (SensitivityRecipe::Reciprocal, "1/y"),
+        (SensitivityRecipe::PositiveRoot, "sqrt(y)"),
+    ] {
+        let mut builder = context(&["s", "y"])?;
+        input(&mut builder, "s", &Descriptor::ratio())?;
+        derived(&mut builder, "y", "s^2", &Descriptor::ratio())?;
+        let original = builder.parse("dependent operand", body)?;
+        assert!(
+            matches!(
+                builder.check_unary_pair(recipe, &original, "s", &request_limits()),
+                Err(SensitivityError::Coordinates)
+            ),
+            "{body}"
+        );
+    }
+    Ok(())
+}
+
+/// Both root routes share one recipe; kernel, obligation and assumptions keep their results apart.
+/// ´test:integration:native-root-routes-stay-distinct´
+#[test]
+fn native_root_routes_stay_distinct() -> TestResult {
+    let mut builder = context(&["x", "t"])?;
+    input(&mut builder, "x", &Descriptor::ratio())?;
+    input(&mut builder, "t", &Descriptor::ratio())?;
+    let original = builder.parse("paired root", "sqrt(x)")?;
+    let paired = builder.check_unary_pair(
+        SensitivityRecipe::PositiveRoot,
+        &original,
+        "x",
+        &request_limits(),
+    )?;
+    let mut builder = context(&["x", "t"])?;
+    input(&mut builder, "x", &Descriptor::ratio())?;
+    input(&mut builder, "t", &Descriptor::ratio())?;
+    let original = builder.parse("relation root", "sqrt(x)")?;
+    let relation = builder.check_root_sensitivity(
+        &[original],
+        &["x".into()],
+        &["t".into()],
+        &request_limits(),
+    )?;
+
+    assert_eq!(paired.recipe(), relation.recipe());
+    assert_eq!(
+        paired.entries()[0].kernel(),
+        SensitivityKernel::PairedPositiveRoot { coordinate: 0 }
+    );
+    assert_eq!(
+        relation.entries()[0].kernel(),
+        SensitivityKernel::PositiveRoot {
+            coordinate: 0,
+            output: 0
+        }
+    );
+    assert_eq!(
+        paired.obligations(),
+        [SensitivityObligation::PositiveOperand {
+            operand: SensitivityOperand::Coordinate(0)
+        }]
+    );
+    assert_eq!(
+        relation.obligations(),
+        [SensitivityObligation::PositiveRoot {
+            coordinate: 0,
+            output: 0
+        }]
+    );
+    let no_auxiliary_symbols: &[String] = &[];
+    assert_eq!(paired.auxiliary_symbols(), no_auxiliary_symbols);
+    assert_eq!(relation.auxiliary_symbols(), ["t"]);
+    assert_eq!(paired.jacobian().coordinates(), ["x"]);
+    assert_eq!(relation.jacobian().coordinates(), ["t", "x"]);
+    assert_eq!(paired.jacobian().witnesses()[0].hypotheses().len(), 2);
+    for witness in relation.jacobian().witnesses() {
+        assert_eq!(witness.hypotheses(), []);
+    }
     Ok(())
 }
 
@@ -232,10 +537,10 @@ fn native_reciprocal_retains_domain_premises() -> TestResult {
         checked.obligations(),
         [
             SensitivityObligation::Nonzero {
-                operand: nrz_bindings::NonzeroOperand::Coordinate(0),
+                operand: nrz_bindings::SensitivityOperand::Coordinate(0),
             },
             SensitivityObligation::Nonzero {
-                operand: nrz_bindings::NonzeroOperand::Coordinate(1),
+                operand: nrz_bindings::SensitivityOperand::Coordinate(1),
             }
         ]
     );
