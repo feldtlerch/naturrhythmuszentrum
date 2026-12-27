@@ -7223,24 +7223,38 @@ mod tests {
     /// ´test:unit:lc-future-union-receipt-physical-gap´
     #[test]
     fn clipped_shared_root_authenticates_both_pending_attachments() -> TestResult {
-        let sent = clipped_shared_root_inventory(None)?.ok_or("sender controls")?;
-        clipped_shared_root_inventory(Some((
-            &sent.wire,
-            &sent.receipt,
-            &sent.split_wire,
-            &sent.split_receipt,
+        let sent = clipped_shared_root_inventory(None, false)?.ok_or("sender controls")?;
+        clipped_shared_root_inventory(
+            Some((
+                &sent.wire,
+                &sent.receipt,
+                &sent.split_wire,
+                &sent.split_receipt,
+                false,
+            )),
             false,
-        )))?;
-        clipped_shared_root_inventory(Some((
-            &sent.wire,
-            &sent.receipt,
-            &sent.split_wire,
-            &sent.split_receipt,
-            true,
-        )))?;
+        )?;
+        clipped_shared_root_inventory(
+            Some((
+                &sent.wire,
+                &sent.receipt,
+                &sent.split_wire,
+                &sent.split_receipt,
+                true,
+            )),
+            false,
+        )?;
         assert_ne!(sent.paired_wire, sent.wire);
         assert_ne!(sent.paired_receipt.judgment(), sent.receipt.judgment());
         assert_ne!(sent.split_receipt.judgment(), sent.receipt.judgment());
+        Ok(())
+    }
+
+    /// A staged restricted child proves both directions and refuses missing evidence.
+    /// ´test:unit:lc-future-bridge-staged-initial-restriction´
+    #[test]
+    fn staged_clipped_initial_restriction() -> TestResult {
+        clipped_shared_root_inventory(None, true)?;
         Ok(())
     }
 
@@ -7250,6 +7264,7 @@ mod tests {
     )]
     fn clipped_shared_root_inventory(
         external: crate::enclosure::lc_future_union::fixture::ExternalUnion<'_>,
+        staged_probe: bool,
     ) -> TestResult<Option<crate::enclosure::lc_future_union::fixture::PublicUnionControls>> {
         let (mut cas, header, mut coords, future, _) = fixture()?;
         coords.clock = None;
@@ -8333,6 +8348,158 @@ mod tests {
                 .is_err()
             );
             lifting_paths[changed_ordinal] = changed_path;
+            if staged_probe {
+                use crate::wire_build::{
+                    UnionBridgeCoordinates, UnionBridgeObservation, UnionInitialRestriction,
+                };
+                let drafts = [
+                    Draft::Expression(crate::graph::ExpressionDraft {
+                        space: None,
+                        operator: Operator::Free("r".into()),
+                        sort: real(),
+                        header: Reference::Existing(header.clone()),
+                        scope: Vec::new(),
+                        binding: None,
+                        operands: Vec::new(),
+                    }),
+                    Draft::Region(RegionDraft {
+                        header: Reference::Existing(header.clone()),
+                        scope: Vec::new(),
+                        ambient: AmbientDomain::Assignments,
+                        expression: RegionExpr::GuardTrue {
+                            base: Reference::Existing(domain.clone()),
+                            predicate: Reference::Existing(fibre.occurrences[turn].lower.clone()),
+                        },
+                    }),
+                ];
+                let mapped = UnionBridgeCoordinates {
+                    rate: coords.rate.clone(),
+                    initial: coords.initial.clone(),
+                    clock: None,
+                    offset: None,
+                    observations: vec![UnionBridgeObservation {
+                        time: coords.observations[0].time.clone(),
+                        error: None,
+                        turn: coords.observations[0].turn.clone(),
+                    }],
+                };
+                let restriction = restriction[0];
+                let public_restriction = UnionInitialRestriction {
+                    source_position: restriction.source_position,
+                    source_version: restriction.source_version,
+                    initial_role: restriction.initial_role,
+                    declaration: restriction.declaration,
+                    root: restriction.root,
+                    child_occurrence: restriction.child_occurrence,
+                };
+                let make = |ray, direction, restrictions| public::StagedBridgeProposal {
+                    question: &question,
+                    sources: &sources,
+                    ray,
+                    drafts: &drafts,
+                    cell_draft: 1,
+                    future_time_draft: 0,
+                    coordinates: mapped.clone(),
+                    roles: roles.clone(),
+                    occurrences: positions.clone(),
+                    leaf_guards: vec![[u32::try_from(turn).unwrap_or(u32::MAX), 0]],
+                    restrictions,
+                    branch: [u32::try_from(index).unwrap_or(u32::MAX), 0],
+                    start: start.clone(),
+                    direction,
+                    wrapper_output_bytes: 0,
+                };
+                let before = cas.counts();
+                let ray = cas.construct_lc_future_ray(&child, &mut budget()?)?;
+                assert!(
+                    cas.prepare_staged_lc_future_union_bridge(
+                        make(ray, 0, Vec::new()),
+                        &mut budget()?,
+                    )
+                    .is_err()
+                );
+                assert_eq!(cas.counts(), before);
+                let ray = cas.construct_lc_future_ray(&child, &mut budget()?)?;
+                let (staged_child, forward_claim, forward_frame) = cas
+                    .prepare_staged_lc_future_union_bridge(
+                        make(ray, 0, vec![public_restriction]),
+                        &mut budget()?,
+                    )?;
+                let mut scaled_path = public_paths.clone();
+                let public::BridgeStep::LinearOrder(order) = &mut scaled_path[0].links[0].step
+                else {
+                    return Err("scaled order path".into());
+                };
+                order.premises[1].scaled = None;
+                let scale = public::StagedBridgeScale {
+                    path: 0,
+                    link: 0,
+                    premise: 1,
+                    time_bound: time_bound.clone(),
+                    rate: coords.rate.clone(),
+                };
+                let proposal = public::BridgeProposal {
+                    question: &question,
+                    sources: &sources,
+                    child: &staged_child,
+                    claim: &forward_claim,
+                    local: &[],
+                    root: &[],
+                };
+                let before = cas.counts();
+                let mut wrong_scale = scale.clone();
+                wrong_scale.time_bound = rate_bound.clone();
+                assert!(
+                    cas.construct_staged_lc_future_union_bridge(
+                        public::StagedBridgeProofProposal {
+                            bridge: proposal,
+                            root: scaled_path.clone(),
+                            frame: &forward_frame,
+                            scales: &[wrong_scale],
+                            wrapper_output_bytes: 0,
+                        },
+                        &mut budget()?,
+                    )
+                    .is_err()
+                );
+                assert_eq!(cas.counts(), before);
+                let staged_forward = cas.construct_staged_lc_future_union_bridge(
+                    public::StagedBridgeProofProposal {
+                        bridge: proposal,
+                        root: scaled_path,
+                        frame: &forward_frame,
+                        scales: &[scale],
+                        wrapper_output_bytes: 0,
+                    },
+                    &mut budget()?,
+                )?;
+                assert_eq!(staged_forward.transcript(), produced.transcript());
+                let ray = cas.construct_lc_future_ray(&child, &mut budget()?)?;
+                let (lifting_child, lifting_claim, lifting_frame) = cas
+                    .prepare_staged_lc_future_union_bridge(
+                        make(ray, 1, vec![public_restriction]),
+                        &mut budget()?,
+                    )?;
+                let staged_lifting = cas.construct_staged_lc_future_union_bridge(
+                    public::StagedBridgeProofProposal {
+                        bridge: public::BridgeProposal {
+                            question: &question,
+                            sources: &sources,
+                            child: &lifting_child,
+                            claim: &lifting_claim,
+                            local: &[],
+                            root: &[],
+                        },
+                        root: public_lifting.clone(),
+                        frame: &lifting_frame,
+                        scales: &[],
+                        wrapper_output_bytes: 0,
+                    },
+                    &mut budget()?,
+                )?;
+                assert_eq!(staged_lifting.transcript(), produced_lifting.transcript());
+                return Ok(None);
+            }
             children.push(child);
             receipts.push(checked);
             bridges.push(forward.judgment().clone());
@@ -9834,6 +10001,7 @@ mod tests {
                     roles: roles.clone(),
                     occurrences: occurrences.clone(),
                     leaf_guards: Vec::new(),
+                    restrictions: Vec::new(),
                     branch: [0, 0],
                     start: start.clone(),
                     direction: 0,

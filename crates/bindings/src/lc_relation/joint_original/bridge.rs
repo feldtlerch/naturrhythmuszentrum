@@ -551,6 +551,7 @@ impl LcJointOriginal {
                         roles: (0..role_count).collect(),
                         occurrences,
                         leaf_guards,
+                        restrictions: Vec::new(),
                         branch: [0, 0],
                         start: PiAffine::rational(self.reference.clone()),
                         direction: match request.direction {

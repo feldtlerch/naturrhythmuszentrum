@@ -15,6 +15,7 @@ use crate::pi_bounds::PiBoundCertificate;
 use crate::proof_model::VerifiedWitness;
 use crate::wire_build::UnionBridgeClaim;
 use crate::wire_build::UnionBridgeCoordinates;
+use crate::wire_build::UnionInitialRestriction;
 use crate::{Cas, Fault, Handle, Rational};
 
 /// One exact guard combination for a closed order implication.
@@ -145,6 +146,8 @@ pub struct StagedBridgeProposal<'a> {
     pub occurrences: Vec<[u32; 2]>,
     /// Selected turn guards.
     pub leaf_guards: Vec<[u32; 2]>,
+    /// Ordered initial-interval restrictions.
+    pub restrictions: Vec<UnionInitialRestriction>,
     /// Original and child branch positions.
     pub branch: [u32; 2],
     /// Exact requested start.
@@ -625,7 +628,7 @@ impl Cas {
                 roles: proposal.roles,
                 occurrences: proposal.occurrences,
                 leaf_guards: proposal.leaf_guards,
-                restrictions: Vec::new(),
+                restrictions: proposal.restrictions,
                 branch: proposal.branch,
                 start: proposal.start,
                 direction: proposal.direction,
