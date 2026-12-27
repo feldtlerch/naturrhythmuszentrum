@@ -21,6 +21,53 @@ pub(crate) use interval::{IntervalRequest, check_interval, interval_premise};
 
 const AT: Location = Location::new("LC scale band transport");
 
+/// Convert one supplied count without depending on machine layout.
+fn count(value: usize) -> Result<u64, Fault> {
+    u64::try_from(value).map_err(|_| Fault::capacity(BudgetKind::Work, AT))
+}
+
+/// Add symbolic quantities without wrapping the Work tariff.
+fn sum(left: u64, right: u64) -> Result<u64, Fault> {
+    left.checked_add(right)
+        .ok_or_else(|| Fault::capacity(BudgetKind::Work, AT))
+}
+
+/// Multiply symbolic quantities without wrapping the Work tariff.
+fn product(left: u64, right: u64) -> Result<u64, Fault> {
+    left.checked_mul(right)
+        .ok_or_else(|| Fault::capacity(BudgetKind::Work, AT))
+}
+
+/// Count the supplied original question's ordered handle occurrences.
+fn question_slots(question: &original::Question) -> Result<u64, Fault> {
+    let mut total = 1_u64;
+    for len in [
+        question.variables.len(),
+        question.constraints.len(),
+        question.predicates.len(),
+        question.denominators.len(),
+        question.queries.len(),
+    ] {
+        total = sum(total, count(len)?)?;
+    }
+    total = sum(total, u64::from(question.solve_problem.is_some()))?;
+    sum(total, u64::from(question.solve_domain.is_some()))
+}
+
+/// Debit one checked local remainder, leaving charged children independent.
+fn debit(budget: &mut Budget, amount: Result<u64, Fault>) -> Result<(), Fault> {
+    budget.work(amount?, AT)
+}
+
+/// Report the records reached by one local owner, including a refused prefix.
+fn layout<T>(operation: &'static str, visits: u64, result: &Result<T, Fault>) {
+    tracing::event!(name: "nrz.layout", target: "nrz::work", tracing::Level::TRACE,
+        family = "cas.lc-scale", operation, tariff_revision = 1_u64,
+        phase = "local", action = "record-visit", count = visits, unit = "records",
+        outcome = if result.is_ok() { "completed" } else { "refused" },
+        complete = true, loss = false);
+}
+
 /// The physical amplitude whose positive-branch energy law supplies a band.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Kind {
@@ -140,21 +187,49 @@ impl ConditionalInterval {
             )
     }
 
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "independent interval copy has direct controls")
+    )]
     fn copy(&self, budget: &mut Budget) -> Result<Self, Fault> {
-        let count = self.lowers.len().saturating_add(self.uppers.len());
-        budget.check(BudgetKind::MatrixEntries, count as u64, AT)?;
+        let mut visits = 0_u64;
+        let result = budget.with_work_phase("lc-scale", "interval-copy", |budget| {
+            self.copy_owned(budget, false, &mut visits)
+        });
+        layout("interval-copy", visits, &result);
+        result
+    }
+
+    /// Copy within a paid evidence owner or under an independent local tariff.
+    fn copy_owned(
+        &self,
+        budget: &mut Budget,
+        owned: bool,
+        visits: &mut u64,
+    ) -> Result<Self, Fault> {
+        if !owned {
+            budget.work(1, AT)?;
+        }
+        let lower = count(self.lowers.len())?;
+        let upper = count(self.uppers.len())?;
+        let total = sum(lower, upper)?;
+        budget.check(BudgetKind::MatrixEntries, total, AT)?;
         budget.check(BudgetKind::StagedPayloadBytes, self.retained_bytes(), AT)?;
-        budget.work((count as u64).saturating_mul(8).saturating_add(9), AT)?;
+        if !owned {
+            debit(budget, sum(lower, upper))?;
+        }
         let mut lowers = Vec::new();
         lowers
             .try_reserve_exact(self.lowers.len())
             .map_err(|_| Fault::allocation(AT))?;
         lowers.extend_from_slice(&self.lowers);
+        *visits = visits.saturating_add(lower);
         let mut uppers = Vec::new();
         uppers
             .try_reserve_exact(self.uppers.len())
             .map_err(|_| Fault::allocation(AT))?;
         uppers.extend_from_slice(&self.uppers);
+        *visits = visits.saturating_add(upper);
         Ok(Self {
             lowers,
             uppers,
@@ -199,26 +274,48 @@ impl Evidence {
     }
 
     pub(crate) fn copy(&self, budget: &mut Budget) -> Result<Self, Fault> {
-        budget.check(BudgetKind::MatrixEntries, self.bands.len() as u64, AT)?;
+        let mut visits = 0_u64;
+        let result = budget.with_work_phase("lc-scale", "evidence-copy", |budget| {
+            self.copy_owned(budget, false, &mut visits)
+        });
+        layout("evidence-copy", visits, &result);
+        result
+    }
+
+    /// Copy as an interval-check leaf or under an independent local tariff.
+    fn copy_owned(
+        &self,
+        budget: &mut Budget,
+        owned: bool,
+        visits: &mut u64,
+    ) -> Result<Self, Fault> {
+        if !owned {
+            budget.work(1, AT)?;
+        }
+        let bands = count(self.bands.len())?;
+        budget.check(BudgetKind::MatrixEntries, bands, AT)?;
         budget.check(BudgetKind::StagedPayloadBytes, self.retained_bytes(), AT)?;
-        budget.work(
-            (self.bands.len() as u64)
-                .saturating_mul(8)
-                .saturating_add(self.root_premises.len() as u64)
-                .saturating_add(7)
-                .saturating_add(if self.interval.is_some() { 2 } else { 0 }),
-            AT,
-        )?;
+        if !owned {
+            let mut remainder = sum(count(self.root_premises.len())?, bands)?;
+            if let Some(interval) = &self.interval {
+                let bounds = sum(count(interval.lowers.len())?, count(interval.uppers.len())?)?;
+                budget.check(BudgetKind::MatrixEntries, bounds, AT)?;
+                remainder = sum(remainder, bounds)?;
+            }
+            debit(budget, Ok(remainder))?;
+        }
         let mut root_premises = Vec::new();
         root_premises
             .try_reserve_exact(self.root_premises.len())
             .map_err(|_| Fault::allocation(AT))?;
         root_premises.extend_from_slice(&self.root_premises);
+        *visits = visits.saturating_add(count(self.root_premises.len())?);
         let mut bands = Vec::new();
         bands
             .try_reserve_exact(self.bands.len())
             .map_err(|_| Fault::allocation(AT))?;
         bands.extend_from_slice(&self.bands);
+        *visits = visits.saturating_add(bands.len() as u64);
         Ok(Self {
             root: self.root.clone(),
             a: self.a.clone(),
@@ -233,7 +330,7 @@ impl Evidence {
             interval: self
                 .interval
                 .as_ref()
-                .map(|value| value.copy(budget).map(Box::new))
+                .map(|value| value.copy_owned(budget, true, visits).map(Box::new))
                 .transpose()?,
         })
     }
@@ -244,12 +341,10 @@ fn node<'a>(
     handle: &Handle,
     budget: &mut Budget,
 ) -> Result<&'a crate::graph::Expression, Fault> {
-    budget.work(1, AT)?;
     cas.state.expression(cas.checked(handle, budget)?, budget)
 }
 
 fn child(cas: &Cas, id: crate::LogicalId, budget: &mut Budget) -> Result<Handle, Fault> {
-    budget.work(1, AT)?;
     cas.checked(&cas.handle(id), budget)?;
     Ok(cas.handle(id))
 }
@@ -413,7 +508,8 @@ fn expression(kind: Kind, a: &Handle, c: &Handle, endpoint: Handle) -> EnergyBou
 /// nonemptiness or physical witness follows from this statement.
 #[expect(
     clippy::too_many_lines,
-    reason = "bounded band replay keeps its endpoint cases together"
+    clippy::many_single_char_names,
+    reason = "bounded band replay and settled tariff symbols share one scope"
 )]
 pub(crate) fn check(
     cas: &Cas,
@@ -422,219 +518,230 @@ pub(crate) fn check(
     request: &Request,
     budget: &mut Budget,
 ) -> Result<Evidence, Fault> {
-    budget.work(1, AT)?;
-    budget.check(BudgetKind::MatrixEntries, request.bands.len() as u64, AT)?;
-    budget.check(
-        BudgetKind::StagedPayloadBytes,
-        (request.bands.len() as u64).saturating_mul(size_of::<CheckedBand>() as u64),
-        AT,
-    )?;
-    let root_request = root.request(cas, budget)?;
-    let [l, c] = root_request
-        .positions
-        .map(|index| root_request.inputs.get(index));
-    let [Some(l), Some(c)] = [l, c] else {
-        return Err(invalid());
-    };
-    let mut next_constraint = 0;
-    budget.check(
-        BudgetKind::StagedPayloadBytes,
-        (root_request.constraints.len() as u64).saturating_mul(size_of::<u32>() as u64),
-        AT,
-    )?;
-    budget.work(2, AT)?;
-    let mut root_premises = Vec::new();
-    root_premises
-        .try_reserve_exact(root_request.constraints.len())
-        .map_err(|_| Fault::allocation(AT))?;
-    for premise in &root_request.constraints {
-        budget.work((question.constraints.len() as u64).saturating_add(1), AT)?;
-        let Some(offset) = question.constraints[next_constraint..]
-            .iter()
-            .position(|candidate| candidate == premise)
-        else {
+    let mut visits = 0_u64;
+    let result = budget.with_work_phase("lc-scale", "band-check", |budget| {
+        budget.work(1, AT)?;
+        budget.check(BudgetKind::MatrixEntries, request.bands.len() as u64, AT)?;
+        budget.check(
+            BudgetKind::StagedPayloadBytes,
+            (request.bands.len() as u64).saturating_mul(size_of::<CheckedBand>() as u64),
+            AT,
+        )?;
+        let root_request = root.request(cas, budget)?;
+        let [l, c] = root_request
+            .positions
+            .map(|index| root_request.inputs.get(index));
+        let [Some(l), Some(c)] = [l, c] else {
             return Err(invalid());
         };
-        next_constraint += offset + 1;
-        root_premises.push(u32::try_from(next_constraint - 1).map_err(|_| invalid())?);
-    }
-    let e = question
-        .variables
-        .get(request.energy as usize)
-        .ok_or_else(invalid)?;
-    let voltage = question
-        .variables
-        .get(request.voltage as usize)
-        .ok_or_else(invalid)?;
-    let current = question
-        .variables
-        .get(request.current as usize)
-        .ok_or_else(invalid)?;
-    budget.work((question.variables.len() as u64).saturating_mul(2), AT)?;
-    // Names the cause early; the positive L/C premises' support walk would also
-    // refuse a root input outside the original inventory.
-    if root_request.context != question.context
-        || !question.variables.contains(l)
-        || !question.variables.contains(c)
-    {
-        return Err(invalid());
-    }
-    positive(cas, question, request.positive_l, l, budget)?;
-    positive(cas, question, request.positive_c, c, budget)?;
-    positive(cas, question, request.positive_e, e, budget)?;
-    positive(cas, question, request.positive_v, voltage, budget)?;
-    positive(cas, question, request.positive_i, current, budget)?;
-    energy_law(
-        cas,
-        question,
-        &Band {
-            kind: Kind::Voltage,
-            amplitude: request.voltage,
-            positive_amplitude: request.positive_v,
-            energy_law: request.voltage_law,
-            lower: None,
-            upper: None,
-        },
-        c,
-        e,
-        budget,
-    )?;
-    energy_law(
-        cas,
-        question,
-        &Band {
-            kind: Kind::Current,
-            amplitude: request.current,
-            positive_amplitude: request.positive_i,
-            energy_law: request.current_law,
-            lower: None,
-            upper: None,
-        },
-        l,
-        e,
-        budget,
-    )?;
-    let a = &root_request.targets[2];
-    let mut bands = Vec::new();
-    budget.work(2, AT)?;
-    bands
-        .try_reserve_exact(request.bands.len())
-        .map_err(|_| Fault::allocation(AT))?;
-    for band in &request.bands {
-        budget.work(8, AT)?;
-        let expected = match band.kind {
-            Kind::Voltage => (request.voltage, request.positive_v, request.voltage_law),
-            Kind::Current => (request.current, request.positive_i, request.current_law),
-        };
-        if (band.amplitude, band.positive_amplitude, band.energy_law) != expected {
+        let mut next_constraint = 0;
+        budget.check(
+            BudgetKind::StagedPayloadBytes,
+            (root_request.constraints.len() as u64).saturating_mul(size_of::<u32>() as u64),
+            AT,
+        )?;
+        let q = question_slots(question)?;
+        let p = count(root_request.constraints.len())?;
+        let bands = count(request.bands.len())?;
+        let mut j = product(3, bands)?;
+        for band in &request.bands {
+            j = sum(j, u64::from(band.lower.is_some()))?;
+            j = sum(j, u64::from(band.upper.is_some()))?;
+        }
+        debit(budget, sum(sum(q, p)?, sum(bands, j)?))?;
+        let mut root_premises = Vec::new();
+        root_premises
+            .try_reserve_exact(root_request.constraints.len())
+            .map_err(|_| Fault::allocation(AT))?;
+        for premise in &root_request.constraints {
+            visits = visits.saturating_add(1);
+            let Some(offset) = question.constraints[next_constraint..]
+                .iter()
+                .position(|candidate| candidate == premise)
+            else {
+                return Err(invalid());
+            };
+            next_constraint += offset + 1;
+            root_premises.push(u32::try_from(next_constraint - 1).map_err(|_| invalid())?);
+        }
+        let e = question
+            .variables
+            .get(request.energy as usize)
+            .ok_or_else(invalid)?;
+        let voltage = question
+            .variables
+            .get(request.voltage as usize)
+            .ok_or_else(invalid)?;
+        let current = question
+            .variables
+            .get(request.current as usize)
+            .ok_or_else(invalid)?;
+        // Names the cause early; the positive L/C premises' support walk would also
+        // refuse a root input outside the original inventory.
+        if root_request.context != question.context
+            || !question.variables.contains(l)
+            || !question.variables.contains(c)
+        {
             return Err(invalid());
         }
-        let amplitude = question
-            .variables
-            .get(band.amplitude as usize)
-            .ok_or_else(invalid)?;
-        positive(cas, question, band.positive_amplitude, amplitude, budget)?;
-        let factor = match band.kind {
-            Kind::Voltage => c,
-            Kind::Current => l,
-        };
-        energy_law(cas, question, band, factor, e, budget)?;
-        let lower = band
-            .lower
-            .map(|index| endpoint(cas, question, index, amplitude, true, budget))
-            .transpose()?;
-        let upper = band
-            .upper
-            .map(|index| endpoint(cas, question, index, amplitude, false, budget))
-            .transpose()?;
-        let lower_number = lower
-            .as_ref()
-            .map(|(value, _)| rational(cas, value, budget))
-            .transpose()?
-            .flatten();
-        let upper_number = upper
-            .as_ref()
-            .map(|(value, _)| rational(cas, value, budget))
-            .transpose()?
-            .flatten();
-        let endpoint_order = match (&lower_number, &upper_number) {
-            (Some(low), Some(high)) => Some(low.compare(high, budget)?),
-            _ => None,
-        };
-        let open_touch = endpoint_order == Some(Ordering::Equal)
-            && (lower.as_ref().is_some_and(|(_, owned)| !owned)
-                || upper.as_ref().is_some_and(|(_, owned)| !owned));
-        let excluded = upper_number
-            .as_ref()
-            .is_some_and(|value| value.is_negative() || value.is_zero())
-            || endpoint_order == Some(Ordering::Greater)
-            || open_touch;
-        let unknown_order = !excluded
-            && lower.is_some()
-            && upper.is_some()
-            && (lower_number.is_none() || upper_number.is_none());
-        let lower = match lower {
-            Some((value, owned))
-                if lower_number
-                    .as_ref()
-                    .is_some_and(|number| !number.is_negative() && !number.is_zero()) =>
-            {
-                Bound {
-                    expression: expression(band.kind, a, c, value),
-                    owned,
-                }
+        positive(cas, question, request.positive_l, l, budget)?;
+        positive(cas, question, request.positive_c, c, budget)?;
+        positive(cas, question, request.positive_e, e, budget)?;
+        positive(cas, question, request.positive_v, voltage, budget)?;
+        positive(cas, question, request.positive_i, current, budget)?;
+        energy_law(
+            cas,
+            question,
+            &Band {
+                kind: Kind::Voltage,
+                amplitude: request.voltage,
+                positive_amplitude: request.positive_v,
+                energy_law: request.voltage_law,
+                lower: None,
+                upper: None,
+            },
+            c,
+            e,
+            budget,
+        )?;
+        energy_law(
+            cas,
+            question,
+            &Band {
+                kind: Kind::Current,
+                amplitude: request.current,
+                positive_amplitude: request.positive_i,
+                energy_law: request.current_law,
+                lower: None,
+                upper: None,
+            },
+            l,
+            e,
+            budget,
+        )?;
+        let a = &root_request.targets[2];
+        let mut bands = Vec::new();
+        bands
+            .try_reserve_exact(request.bands.len())
+            .map_err(|_| Fault::allocation(AT))?;
+        for band in &request.bands {
+            visits = visits.saturating_add(1);
+            let expected = match band.kind {
+                Kind::Voltage => (request.voltage, request.positive_v, request.voltage_law),
+                Kind::Current => (request.current, request.positive_i, request.current_law),
+            };
+            if (band.amplitude, band.positive_amplitude, band.energy_law) != expected {
+                return Err(invalid());
             }
-            Some((value, owned)) if lower_number.is_none() => Bound {
-                expression: EnergyBound::Unresolved(value),
-                owned,
-            },
-            _ => Bound {
-                expression: EnergyBound::Zero,
-                owned: false,
-            },
-        };
-        let upper = upper.map(|(value, owned)| Bound {
-            expression: if upper_number
+            let amplitude = question
+                .variables
+                .get(band.amplitude as usize)
+                .ok_or_else(invalid)?;
+            positive(cas, question, band.positive_amplitude, amplitude, budget)?;
+            let factor = match band.kind {
+                Kind::Voltage => c,
+                Kind::Current => l,
+            };
+            energy_law(cas, question, band, factor, e, budget)?;
+            let lower = band
+                .lower
+                .map(|index| endpoint(cas, question, index, amplitude, true, budget))
+                .transpose()?;
+            let upper = band
+                .upper
+                .map(|index| endpoint(cas, question, index, amplitude, false, budget))
+                .transpose()?;
+            let lower_number = lower
                 .as_ref()
-                .is_none_or(|number| number.is_negative() || number.is_zero())
-            {
-                EnergyBound::Unresolved(value)
-            } else {
-                expression(band.kind, a, c, value)
-            },
-            owned,
-        });
-        bands.push(CheckedBand {
-            kind: band.kind,
-            amplitude: band.amplitude,
-            energy_law: band.energy_law,
-            lower_predicate: band.lower,
-            upper_predicate: band.upper,
-            lower,
-            upper,
-            excluded,
-            unknown_order,
-        });
-    }
-    Ok(Evidence {
-        root: root.judgment.clone(),
-        a: a.clone(),
-        c: c.clone(),
-        e: e.clone(),
-        voltage: voltage.clone(),
-        current: current.clone(),
-        laws: [request.voltage_law, request.current_law],
-        positives: [
-            request.positive_l,
-            request.positive_c,
-            request.positive_e,
-            request.positive_v,
-            request.positive_i,
-        ],
-        root_premises,
-        bands,
-        interval: None,
-    })
+                .map(|(value, _)| rational(cas, value, budget))
+                .transpose()?
+                .flatten();
+            let upper_number = upper
+                .as_ref()
+                .map(|(value, _)| rational(cas, value, budget))
+                .transpose()?
+                .flatten();
+            let endpoint_order = match (&lower_number, &upper_number) {
+                (Some(low), Some(high)) => Some(low.compare(high, budget)?),
+                _ => None,
+            };
+            let open_touch = endpoint_order == Some(Ordering::Equal)
+                && (lower.as_ref().is_some_and(|(_, owned)| !owned)
+                    || upper.as_ref().is_some_and(|(_, owned)| !owned));
+            let excluded = upper_number
+                .as_ref()
+                .is_some_and(|value| value.is_negative() || value.is_zero())
+                || endpoint_order == Some(Ordering::Greater)
+                || open_touch;
+            let unknown_order = !excluded
+                && lower.is_some()
+                && upper.is_some()
+                && (lower_number.is_none() || upper_number.is_none());
+            let lower = match lower {
+                Some((value, owned))
+                    if lower_number
+                        .as_ref()
+                        .is_some_and(|number| !number.is_negative() && !number.is_zero()) =>
+                {
+                    Bound {
+                        expression: expression(band.kind, a, c, value),
+                        owned,
+                    }
+                }
+                Some((value, owned)) if lower_number.is_none() => Bound {
+                    expression: EnergyBound::Unresolved(value),
+                    owned,
+                },
+                _ => Bound {
+                    expression: EnergyBound::Zero,
+                    owned: false,
+                },
+            };
+            let upper = upper.map(|(value, owned)| Bound {
+                expression: if upper_number
+                    .as_ref()
+                    .is_none_or(|number| number.is_negative() || number.is_zero())
+                {
+                    EnergyBound::Unresolved(value)
+                } else {
+                    expression(band.kind, a, c, value)
+                },
+                owned,
+            });
+            bands.push(CheckedBand {
+                kind: band.kind,
+                amplitude: band.amplitude,
+                energy_law: band.energy_law,
+                lower_predicate: band.lower,
+                upper_predicate: band.upper,
+                lower,
+                upper,
+                excluded,
+                unknown_order,
+            });
+        }
+        Ok(Evidence {
+            root: root.judgment.clone(),
+            a: a.clone(),
+            c: c.clone(),
+            e: e.clone(),
+            voltage: voltage.clone(),
+            current: current.clone(),
+            laws: [request.voltage_law, request.current_law],
+            positives: [
+                request.positive_l,
+                request.positive_c,
+                request.positive_e,
+                request.positive_v,
+                request.positive_i,
+            ],
+            root_premises,
+            bands,
+            interval: None,
+        })
+    });
+    layout("band-check", visits, &result);
+    result
 }
 
 /// Bind the checked root transcript and every original position in one leaf closure.
@@ -644,41 +751,48 @@ pub(crate) fn premise(
     request: &Request,
     budget: &mut Budget,
 ) -> Result<Vec<u8>, Fault> {
-    let source = root.certificate(cas, budget)?.to_bytes(budget)?;
-    let additional = request.bands.len().saturating_mul(21).saturating_add(40);
-    let total = source.len().saturating_add(additional);
-    budget.check(BudgetKind::WitnessBytes, total as u64, AT)?;
-    budget.check(
-        BudgetKind::StagedPayloadBytes,
-        total.saturating_add(source.capacity()) as u64,
-        AT,
-    )?;
-    budget.work(total as u64, AT)?;
-    let mut result = Vec::new();
+    let mut visits = 0_u64;
+    let result = budget.with_work_phase("lc-scale", "band-premise", |budget| {
+        budget.work(1, AT)?;
+        let source = root.certificate(cas, budget)?.to_bytes(budget)?;
+        let additional = sum(40, product(21, count(request.bands.len())?)?)?;
+        let total = sum(count(source.len())?, additional)?;
+        budget.check(BudgetKind::WitnessBytes, total, AT)?;
+        budget.check(
+            BudgetKind::StagedPayloadBytes,
+            total.saturating_add(source.capacity() as u64),
+            AT,
+        )?;
+        debit(budget, Ok(total))?;
+        let mut result = Vec::new();
+        result
+            .try_reserve_exact(usize::try_from(total).map_err(|_| Fault::allocation(AT))?)
+            .map_err(|_| Fault::allocation(AT))?;
+        result.extend_from_slice(&source);
+        result.extend_from_slice(&request.energy.to_le_bytes());
+        result.extend_from_slice(&request.voltage.to_le_bytes());
+        result.extend_from_slice(&request.current.to_le_bytes());
+        result.extend_from_slice(&request.positive_l.to_le_bytes());
+        result.extend_from_slice(&request.positive_c.to_le_bytes());
+        result.extend_from_slice(&request.positive_e.to_le_bytes());
+        result.extend_from_slice(&request.positive_v.to_le_bytes());
+        result.extend_from_slice(&request.positive_i.to_le_bytes());
+        result.extend_from_slice(&request.voltage_law.to_le_bytes());
+        result.extend_from_slice(&request.current_law.to_le_bytes());
+        for band in &request.bands {
+            visits = visits.saturating_add(1);
+            result.push(match band.kind {
+                Kind::Voltage => 0,
+                Kind::Current => 1,
+            });
+            result.extend_from_slice(&band.amplitude.to_le_bytes());
+            result.extend_from_slice(&band.positive_amplitude.to_le_bytes());
+            result.extend_from_slice(&band.energy_law.to_le_bytes());
+            result.extend_from_slice(&band.lower.unwrap_or(u32::MAX).to_le_bytes());
+            result.extend_from_slice(&band.upper.unwrap_or(u32::MAX).to_le_bytes());
+        }
+        Ok(result)
+    });
+    layout("band-premise", visits, &result);
     result
-        .try_reserve_exact(total)
-        .map_err(|_| Fault::allocation(AT))?;
-    result.extend_from_slice(&source);
-    result.extend_from_slice(&request.energy.to_le_bytes());
-    result.extend_from_slice(&request.voltage.to_le_bytes());
-    result.extend_from_slice(&request.current.to_le_bytes());
-    result.extend_from_slice(&request.positive_l.to_le_bytes());
-    result.extend_from_slice(&request.positive_c.to_le_bytes());
-    result.extend_from_slice(&request.positive_e.to_le_bytes());
-    result.extend_from_slice(&request.positive_v.to_le_bytes());
-    result.extend_from_slice(&request.positive_i.to_le_bytes());
-    result.extend_from_slice(&request.voltage_law.to_le_bytes());
-    result.extend_from_slice(&request.current_law.to_le_bytes());
-    for band in &request.bands {
-        result.push(match band.kind {
-            Kind::Voltage => 0,
-            Kind::Current => 1,
-        });
-        result.extend_from_slice(&band.amplitude.to_le_bytes());
-        result.extend_from_slice(&band.positive_amplitude.to_le_bytes());
-        result.extend_from_slice(&band.energy_law.to_le_bytes());
-        result.extend_from_slice(&band.lower.unwrap_or(u32::MAX).to_le_bytes());
-        result.extend_from_slice(&band.upper.unwrap_or(u32::MAX).to_le_bytes());
-    }
-    Ok(result)
 }

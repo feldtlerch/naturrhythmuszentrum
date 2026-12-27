@@ -2,8 +2,8 @@
 //! Closed conditional-energy intersection over one checked scale projection.
 
 use super::{
-    AT, Bound, ConditionalInterval, EnergyBound, Evidence, IntervalOrder, PositiveConverse,
-    endpoint, invalid, node, original, rational,
+    AT, Bound, ConditionalInterval, EnergyBound, Evidence, IntervalOrder, PositiveConverse, count,
+    debit, endpoint, invalid, layout, node, original, product, question_slots, rational, sum,
 };
 use crate::budget::{Budget, BudgetKind};
 use crate::enclosure::lc_joint::{Direction, service::Receipt};
@@ -22,19 +22,6 @@ pub(crate) struct EnergyBand {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct IntervalRequest {
     pub(crate) bands: Vec<EnergyBand>,
-}
-
-fn inventory_len(question: &original::Question) -> u64 {
-    question
-        .variables
-        .len()
-        .saturating_add(question.constraints.len())
-        .saturating_add(question.predicates.len())
-        .saturating_add(question.denominators.len())
-        .saturating_add(question.queries.len())
-        .saturating_add(1)
-        .saturating_add(usize::from(question.solve_problem.is_some()))
-        .saturating_add(usize::from(question.solve_domain.is_some())) as u64
 }
 
 fn endpoint_number(
@@ -59,7 +46,6 @@ fn compare(
     upper: &EnergyBound,
     budget: &mut Budget,
 ) -> Result<Option<Ordering>, Fault> {
-    budget.work(1, AT)?;
     if lower == upper && !matches!(lower, EnergyBound::Unresolved(_)) {
         return Ok(Some(Ordering::Equal));
     }
@@ -128,171 +114,184 @@ pub(crate) fn check_interval(
     request: &IntervalRequest,
     budget: &mut Budget,
 ) -> Result<Evidence, Fault> {
-    budget.work(1, AT)?;
-    let (expected, direction, relation) = source.claim(cas, budget)?;
-    budget.work(
-        inventory_len(question)
-            .max(inventory_len(expected))
-            .saturating_add(5),
-        AT,
-    )?;
-    // ScaleBand and this route are the only checked scale-evidence sources;
-    // both issue Projection. No checked source reaches the direction refusal.
-    if expected != question || direction != Direction::Projection {
-        return Err(invalid());
-    }
-    let evidence = relation.scale.as_ref().ok_or_else(invalid)?;
-    if evidence.interval.is_some() {
-        return Err(invalid());
-    }
-    let count = request
-        .bands
-        .len()
-        .saturating_mul(2)
-        .saturating_add(evidence.bands.len().saturating_mul(2))
-        .saturating_add(1);
-    budget.check(BudgetKind::MatrixEntries, count as u64, AT)?;
-    budget.check(
-        BudgetKind::StagedPayloadBytes,
-        (count as u64).saturating_mul(size_of::<Bound>() as u64),
-        AT,
-    )?;
-    budget.work((count as u64).saturating_mul(8).saturating_add(4), AT)?;
-    let mut lowers = Vec::new();
-    let mut uppers = Vec::new();
-    lowers
-        .try_reserve_exact(
-            evidence
-                .bands
-                .len()
-                .saturating_add(request.bands.len())
-                .saturating_add(1),
-        )
-        .map_err(|_| Fault::allocation(AT))?;
-    uppers
-        .try_reserve_exact(evidence.bands.len().saturating_add(request.bands.len()))
-        .map_err(|_| Fault::allocation(AT))?;
-    lowers.push(Bound {
-        expression: EnergyBound::Zero,
-        owned: false,
-    });
-    let mut excluded = false;
-    let mut unresolved = false;
-    for band in &evidence.bands {
+    let mut visits = 0_u64;
+    let result = budget.with_work_phase("lc-scale", "interval-check", |budget| {
         budget.work(1, AT)?;
-        lowers.push(band.lower.clone());
-        if let Some(upper) = &band.upper {
-            uppers.push(upper.clone());
-        }
-        excluded |= band.excluded;
-        unresolved |= band.unknown_order;
-        unresolved |= matches!(&band.lower.expression, EnergyBound::Unresolved(_))
-            || band
-                .upper
-                .as_ref()
-                .is_some_and(|upper| matches!(&upper.expression, EnergyBound::Unresolved(_)));
-    }
-    for band in &request.bands {
-        budget.work(1, AT)?;
-        if let Some(index) = band.lower {
-            let (value, owned) = endpoint(cas, question, index, &evidence.e, true, budget)?;
-            original::independent_endpoint(
-                cas,
-                question,
-                &value,
-                [&evidence.e, &evidence.voltage, &evidence.current],
-                budget,
-            )?;
-            lowers.push(Bound {
-                expression: EnergyBound::Energy(value),
-                owned,
-            });
-        }
-        if let Some(index) = band.upper {
-            let (value, owned) = endpoint(cas, question, index, &evidence.e, false, budget)?;
-            original::independent_endpoint(
-                cas,
-                question,
-                &value,
-                [&evidence.e, &evidence.voltage, &evidence.current],
-                budget,
-            )?;
-            uppers.push(Bound {
-                expression: EnergyBound::Energy(value),
-                owned,
-            });
-        }
-    }
-    // Every original difference inequality directly bounding E must occur in
-    // the requested energy inventory. Other E predicates remain residual to
-    // this projection and cannot be promoted to physical feasibility.
-    for (index, predicate) in question.constraints.iter().enumerate() {
-        budget.work(
-            (request.bands.len() as u64)
-                .saturating_mul(2)
-                .saturating_add(1),
-            AT,
-        )?;
-        let face = node(cas, predicate, budget)?;
-        if !matches!(
-            face.operator,
-            Operator::Predicate(PredicateKind::Positive | PredicateKind::NonNegative)
-        ) {
-            continue;
-        }
-        let [difference] = face.operands.as_slice() else {
-            continue;
-        };
-        let difference = node(cas, &cas.handle(*difference), budget)?;
-        if difference.operator != Operator::Sub {
-            continue;
-        }
-        let [left, right] = difference.operands.as_slice() else {
-            continue;
-        };
-        let is_energy_band = *left == evidence.e.logical_id() || *right == evidence.e.logical_id();
-        let listed = request.bands.iter().any(|band| {
-            band.lower == u32::try_from(index).ok() || band.upper == u32::try_from(index).ok()
-        });
-        if is_energy_band && !listed {
+        let (expected, direction, relation) = source.claim(cas, budget)?;
+        // ScaleBand and this route are the only checked scale-evidence sources;
+        // both issue Projection. No checked source reaches the direction refusal.
+        if direction != Direction::Projection {
             return Err(invalid());
         }
-    }
-    for lower in &lowers {
-        for upper in &uppers {
-            match compare(cas, &lower.expression, &upper.expression, budget)? {
-                Some(Ordering::Greater) => excluded = true,
-                Some(Ordering::Equal) if !lower.owned || !upper.owned => excluded = true,
-                Some(_) => {}
-                None => unresolved = true,
+        let evidence = relation.scale.as_ref().ok_or_else(invalid)?;
+        if evidence.interval.is_some() {
+            return Err(invalid());
+        }
+        let s = count(request.bands.len())?;
+        let a = count(evidence.bands.len())?;
+        let bounds = sum(1, product(2, sum(s, a)?)?)?;
+        budget.check(BudgetKind::MatrixEntries, bounds, AT)?;
+        budget.check(
+            BudgetKind::StagedPayloadBytes,
+            bounds.saturating_mul(size_of::<Bound>() as u64),
+            AT,
+        )?;
+        budget.check(BudgetKind::MatrixEntries, a, AT)?;
+        budget.check(
+            BudgetKind::StagedPayloadBytes,
+            evidence.retained_bytes(),
+            AT,
+        )?;
+        budget.check(
+            BudgetKind::StagedPayloadBytes,
+            size_of::<ConditionalInterval>() as u64,
+            AT,
+        )?;
+        let p = count(evidence.root_premises.len())?;
+        let mut j = 0_u64;
+        for band in &request.bands {
+            j = sum(j, u64::from(band.lower.is_some()))?;
+            j = sum(j, u64::from(band.upper.is_some()))?;
+        }
+        let questions = sum(question_slots(question)?, question_slots(expected)?)?;
+        debit(budget, sum(sum(questions, p)?, sum(sum(a, s)?, j)?))?;
+        if expected != question {
+            return Err(invalid());
+        }
+        let mut lowers = Vec::new();
+        let mut uppers = Vec::new();
+        lowers
+            .try_reserve_exact(
+                evidence
+                    .bands
+                    .len()
+                    .saturating_add(request.bands.len())
+                    .saturating_add(1),
+            )
+            .map_err(|_| Fault::allocation(AT))?;
+        uppers
+            .try_reserve_exact(evidence.bands.len().saturating_add(request.bands.len()))
+            .map_err(|_| Fault::allocation(AT))?;
+        lowers.push(Bound {
+            expression: EnergyBound::Zero,
+            owned: false,
+        });
+        let mut excluded = false;
+        let mut unresolved = false;
+        for band in &evidence.bands {
+            visits = visits.saturating_add(1);
+            lowers.push(band.lower.clone());
+            if let Some(upper) = &band.upper {
+                uppers.push(upper.clone());
+            }
+            excluded |= band.excluded;
+            unresolved |= band.unknown_order;
+            unresolved |= matches!(&band.lower.expression, EnergyBound::Unresolved(_))
+                || band
+                    .upper
+                    .as_ref()
+                    .is_some_and(|upper| matches!(&upper.expression, EnergyBound::Unresolved(_)));
+        }
+        for band in &request.bands {
+            visits = visits.saturating_add(1);
+            if let Some(index) = band.lower {
+                let (value, owned) = endpoint(cas, question, index, &evidence.e, true, budget)?;
+                original::independent_endpoint(
+                    cas,
+                    question,
+                    &value,
+                    [&evidence.e, &evidence.voltage, &evidence.current],
+                    budget,
+                )?;
+                lowers.push(Bound {
+                    expression: EnergyBound::Energy(value),
+                    owned,
+                });
+            }
+            if let Some(index) = band.upper {
+                let (value, owned) = endpoint(cas, question, index, &evidence.e, false, budget)?;
+                original::independent_endpoint(
+                    cas,
+                    question,
+                    &value,
+                    [&evidence.e, &evidence.voltage, &evidence.current],
+                    budget,
+                )?;
+                uppers.push(Bound {
+                    expression: EnergyBound::Energy(value),
+                    owned,
+                });
             }
         }
-    }
-    let order = if excluded {
-        IntervalOrder::Empty
-    } else if unresolved {
-        IntervalOrder::Unresolved
-    } else {
-        IntervalOrder::Nonempty
-    };
-    let mut result = evidence.copy(budget)?;
-    budget.work(7, AT)?;
-    budget.check(
-        BudgetKind::StagedPayloadBytes,
-        size_of::<ConditionalInterval>() as u64,
-        AT,
-    )?;
-    result.interval = Some(Box::new(ConditionalInterval {
-        lowers,
-        uppers,
-        order,
-        converse: PositiveConverse {
-            inverse: [evidence.a.clone(), evidence.c.clone(), evidence.e.clone()],
-            voltage: evidence.voltage.clone(),
-            current: evidence.current.clone(),
-        },
-    }));
-    Ok(result)
+        // Every original difference inequality directly bounding E must occur in
+        // the requested energy inventory. Other E predicates remain residual to
+        // this projection and cannot be promoted to physical feasibility.
+        for (index, predicate) in question.constraints.iter().enumerate() {
+            visits = visits.saturating_add(1);
+            let face = node(cas, predicate, budget)?;
+            if !matches!(
+                face.operator,
+                Operator::Predicate(PredicateKind::Positive | PredicateKind::NonNegative)
+            ) {
+                continue;
+            }
+            let [difference] = face.operands.as_slice() else {
+                continue;
+            };
+            let difference = node(cas, &cas.handle(*difference), budget)?;
+            if difference.operator != Operator::Sub {
+                continue;
+            }
+            let [left, right] = difference.operands.as_slice() else {
+                continue;
+            };
+            let is_energy_band =
+                *left == evidence.e.logical_id() || *right == evidence.e.logical_id();
+            let listed = request.bands.iter().any(|band| {
+                band.lower == u32::try_from(index).ok() || band.upper == u32::try_from(index).ok()
+            });
+            if is_energy_band && !listed {
+                return Err(invalid());
+            }
+        }
+        for lower in &lowers {
+            for upper in &uppers {
+                visits = visits.saturating_add(1);
+                match compare(cas, &lower.expression, &upper.expression, budget)? {
+                    Some(Ordering::Greater) => excluded = true,
+                    Some(Ordering::Equal) if !lower.owned || !upper.owned => excluded = true,
+                    Some(_) => {}
+                    None => unresolved = true,
+                }
+            }
+        }
+        let order = if excluded {
+            IntervalOrder::Empty
+        } else if unresolved {
+            IntervalOrder::Unresolved
+        } else {
+            IntervalOrder::Nonempty
+        };
+        let mut result = evidence.copy_owned(budget, true, &mut visits)?;
+        budget.check(
+            BudgetKind::StagedPayloadBytes,
+            size_of::<ConditionalInterval>() as u64,
+            AT,
+        )?;
+        result.interval = Some(Box::new(ConditionalInterval {
+            lowers,
+            uppers,
+            order,
+            converse: PositiveConverse {
+                inverse: [evidence.a.clone(), evidence.c.clone(), evidence.e.clone()],
+                voltage: evidence.voltage.clone(),
+                current: evidence.current.clone(),
+            },
+        }));
+        Ok(result)
+    });
+    layout("interval-check", visits, &result);
+    result
 }
 
 /// Bind the prior checked projection and each additional original energy face.
@@ -302,25 +301,32 @@ pub(crate) fn interval_premise(
     request: &IntervalRequest,
     budget: &mut Budget,
 ) -> Result<Vec<u8>, Fault> {
-    let prior = source.certificate(cas, budget)?;
-    let additional = request.bands.len().saturating_mul(8).saturating_add(4);
-    let total = prior.len().saturating_add(additional);
-    budget.check(BudgetKind::WitnessBytes, total as u64, AT)?;
-    budget.check(
-        BudgetKind::StagedPayloadBytes,
-        total.saturating_add(prior.capacity()) as u64,
-        AT,
-    )?;
-    budget.work(total as u64, AT)?;
-    let mut result = Vec::new();
+    let mut visits = 0_u64;
+    let result = budget.with_work_phase("lc-scale", "interval-premise", |budget| {
+        budget.work(1, AT)?;
+        let prior = source.certificate(cas, budget)?;
+        let additional = sum(4, product(8, count(request.bands.len())?)?)?;
+        let total = sum(count(prior.len())?, additional)?;
+        budget.check(BudgetKind::WitnessBytes, total, AT)?;
+        budget.check(
+            BudgetKind::StagedPayloadBytes,
+            total.saturating_add(prior.capacity() as u64),
+            AT,
+        )?;
+        debit(budget, Ok(total))?;
+        let mut result = Vec::new();
+        result
+            .try_reserve_exact(usize::try_from(total).map_err(|_| Fault::allocation(AT))?)
+            .map_err(|_| Fault::allocation(AT))?;
+        result.extend_from_slice(&prior);
+        result.extend_from_slice(&1_u32.to_le_bytes());
+        for band in &request.bands {
+            visits = visits.saturating_add(1);
+            result.extend_from_slice(&band.lower.unwrap_or(u32::MAX).to_le_bytes());
+            result.extend_from_slice(&band.upper.unwrap_or(u32::MAX).to_le_bytes());
+        }
+        Ok(result)
+    });
+    layout("interval-premise", visits, &result);
     result
-        .try_reserve_exact(total)
-        .map_err(|_| Fault::allocation(AT))?;
-    result.extend_from_slice(&prior);
-    result.extend_from_slice(&1_u32.to_le_bytes());
-    for band in &request.bands {
-        result.extend_from_slice(&band.lower.unwrap_or(u32::MAX).to_le_bytes());
-        result.extend_from_slice(&band.upper.unwrap_or(u32::MAX).to_le_bytes());
-    }
-    Ok(result)
 }

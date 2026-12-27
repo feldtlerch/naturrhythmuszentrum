@@ -22,6 +22,34 @@ use crate::{Cas, Handle, Rational, Reference};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
+/// Exercise an independent boundary with seven units of prior caller spend.
+fn work_boundary(mut run: impl FnMut(&mut Budget) -> Result<(), crate::Fault>) -> TestResult {
+    let mut measured = Budget::new(Limits::blind_cubic())?;
+    measured.work(7, super::AT)?;
+    run(&mut measured)?;
+    let exact = measured.usage().work;
+    let mut allowed = Budget::new(Limits {
+        work: exact,
+        ..Limits::blind_cubic()
+    })?;
+    allowed.work(7, super::AT)?;
+    run(&mut allowed)?;
+    assert_eq!(allowed.usage().work, exact);
+    let mut below = Budget::new(Limits {
+        work: exact - 1,
+        ..Limits::blind_cubic()
+    })?;
+    below.work(7, super::AT)?;
+    assert!(run(&mut below).is_err_and(|fault| matches!(
+        fault.kind,
+        crate::FaultKind::Exhausted {
+            budget: BudgetKind::Work,
+            ..
+        }
+    )));
+    Ok(())
+}
+
 fn budget() -> Result<Budget, Box<dyn std::error::Error>> {
     Ok(Budget::new(Limits::blind_cubic())?)
 }
@@ -1234,5 +1262,346 @@ fn closure_admission_bytes_have_one_below_refusal() -> TestResult {
         needed,
         ..
     } if limit == expected - 1 && needed == expected));
+    Ok(())
+}
+
+/// Read one complete local tariff from the refusal of its first debit after entry.
+fn refused_tariff(
+    run: impl FnOnce(&mut Budget) -> Result<(), crate::Fault>,
+) -> Result<u64, Box<dyn std::error::Error>> {
+    let mut ledger = Budget::new(Limits {
+        work: 8,
+        ..Limits::blind_cubic()
+    })?;
+    ledger.work(7, super::AT)?;
+    let Err(fault) = run(&mut ledger) else {
+        return Err("only the entry is affordable".into());
+    };
+    assert_eq!(ledger.usage().work, 8);
+    let crate::FaultKind::Exhausted {
+        budget: BudgetKind::Work,
+        needed,
+        ..
+    } = fault.kind
+    else {
+        return Err("expected a Work refusal".into());
+    };
+    Ok(needed - 7)
+}
+
+/// Each local tariff equals a count made independently of the checker.
+/// ´test:unit:lc-joint-scale-independent-tariffs´
+#[test]
+fn independent_local_tariffs() -> TestResult {
+    let (mut cas, mut question, root, mut scale) = fixture(Some(1), Some(3), true, true, false)?;
+    let header = header(&cas, &question)?;
+    let one = rational(&mut cas, &header, 1)?;
+    let two = rational(&mut cas, &header, 2)?;
+    let energy = energy_band(&mut cas, &mut question, &one, &two, true, true)?;
+    let mut root_request = root.request(&cas, &mut budget()?)?.clone();
+    root_request.constraints = vec![
+        question.constraints[0].clone(),
+        question.constraints[2].clone(),
+    ];
+    let conditional = cas.construct_lc_root(&root_request, &mut budget()?)?;
+    scale.bands.push(scale.bands[0].clone());
+    scale.bands[1].upper = None;
+    let mut optional = question.clone();
+    optional.solve_problem = Some(question.context.clone());
+    optional.solve_domain = Some(question.context.clone());
+
+    // Q = 1 context + 7 variables + 13 constraints + 13 predicates + 2 queries = 36;
+    // the two solve slots add 2. P = 2, S = 2 and J = (3 + 2) + (3 + 1) = 9.
+    for (current, expected) in [(&question, 50), (&optional, 52)] {
+        let tariff = refused_tariff(|ledger| {
+            check(&cas, current, &conditional, &scale, ledger).map(|_| ())
+        })?;
+        assert_eq!(tariff, expected);
+    }
+
+    let source = scale_receipt(&mut cas, &question, &conditional, &scale)?;
+    let request = IntervalRequest {
+        bands: vec![
+            energy,
+            EnergyBand {
+                upper: None,
+                ..energy
+            },
+        ],
+    };
+    // The prior Q is 36, with P = 2, A = 2, S = 2 and J = 2 + 1 = 3.
+    for (current, expected) in [(&question, 82), (&optional, 84)] {
+        let tariff = refused_tariff(|ledger| {
+            check_interval(&cas, current, &source, &request, ledger).map(|_| ())
+        })?;
+        assert_eq!(tariff, expected);
+    }
+    let mut changed = budget()?;
+    assert!(check_interval(&cas, &optional, &source, &request, &mut changed).is_err());
+    assert_eq!(changed.usage().work, 84);
+
+    let mut child = budget()?;
+    let transcript = conditional
+        .certificate(&cas, &mut child)?
+        .to_bytes(&mut child)?;
+    let mut spent = budget()?;
+    let closure = premise(&cas, &conditional, &scale, &mut spent)?;
+    assert_eq!(closure.len(), transcript.len() + 40 + 2 * 21);
+    assert_eq!(
+        spent.usage().work,
+        1 + child.usage().work + u64::try_from(closure.len())?
+    );
+
+    let mut child = budget()?;
+    let transcript = source.certificate(&cas, &mut child)?;
+    let mut spent = budget()?;
+    let closure = interval_premise(&cas, &source, &request, &mut spent)?;
+    assert_eq!(closure.len(), transcript.len() + 4 + 2 * 8);
+    assert_eq!(
+        spent.usage().work,
+        1 + child.usage().work + u64::try_from(closure.len())?
+    );
+    Ok(())
+}
+
+/// Each scale boundary preserves prior spend at its exact Work limit.
+/// ´test:unit:lc-joint-scale-symbolic-work-boundaries´
+#[test]
+fn symbolic_work_boundaries() -> TestResult {
+    let (mut cas, question, root, request) = fixture(Some(1), Some(3), true, true, false)?;
+    let evidence = check(&cas, &question, &root, &request, &mut budget()?)?;
+    let mut copy_budget = budget()?;
+    evidence.copy(&mut copy_budget)?;
+    assert_eq!(
+        copy_budget.usage().work,
+        1 + u64::try_from(evidence.root_premises.len())? + u64::try_from(evidence.bands.len())?
+    );
+    work_boundary(|ledger| check(&cas, &question, &root, &request, ledger).map(|_| ()))?;
+    work_boundary(|ledger| premise(&cas, &root, &request, ledger).map(|_| ()))?;
+    work_boundary(|ledger| evidence.copy(ledger).map(|_| ()))?;
+
+    let source = scale_receipt(&mut cas, &question, &root, &request)?;
+    let interval_request = IntervalRequest { bands: Vec::new() };
+    let interval_evidence =
+        check_interval(&cas, &question, &source, &interval_request, &mut budget()?)?;
+    let interval = interval_evidence.interval.as_ref().ok_or("interval")?;
+    let mut interval_budget = budget()?;
+    interval.copy(&mut interval_budget)?;
+    assert_eq!(
+        interval_budget.usage().work,
+        1 + u64::try_from(interval.lowers.len())? + u64::try_from(interval.uppers.len())?
+    );
+    let mut nested_budget = budget()?;
+    interval_evidence.copy(&mut nested_budget)?;
+    assert_eq!(
+        nested_budget.usage().work,
+        1 + u64::try_from(interval_evidence.root_premises.len())?
+            + u64::try_from(interval_evidence.bands.len())?
+            + u64::try_from(interval.lowers.len())?
+            + u64::try_from(interval.uppers.len())?
+    );
+    let mut storage = Budget::new(Limits {
+        matrix_entries: 2,
+        ..Limits::blind_cubic()
+    })?;
+    assert!(interval_evidence.copy(&mut storage).is_err());
+    assert_eq!(storage.usage().work, 1);
+    work_boundary(|ledger| {
+        check_interval(&cas, &question, &source, &interval_request, ledger).map(|_| ())
+    })?;
+    work_boundary(|ledger| interval_premise(&cas, &source, &interval_request, ledger).map(|_| ()))?;
+    work_boundary(|ledger| interval.copy(ledger).map(|_| ()))?;
+    Ok(())
+}
+
+/// Symbolic overflow and an entry refusal spend no wrapped Work.
+/// ´test:unit:lc-joint-scale-symbolic-work-overflow´
+#[test]
+fn symbolic_work_overflow() -> TestResult {
+    assert!(super::sum(u64::MAX, 1).is_err());
+    assert!(super::product(u64::MAX, 2).is_err());
+    let (cas, question, root, request) = fixture(None, None, true, true, false)?;
+    let mut entry = Budget::new(Limits {
+        work: 0,
+        ..Limits::blind_cubic()
+    })?;
+    assert!(
+        check(&cas, &question, &root, &request, &mut entry).is_err_and(|fault| matches!(
+            fault.kind,
+            crate::FaultKind::Exhausted {
+                budget: BudgetKind::Work,
+                ..
+            }
+        ))
+    );
+    assert_eq!(entry.usage().work, 0);
+    let mut storage = Budget::new(Limits {
+        work: 1,
+        matrix_entries: 0,
+        ..Limits::blind_cubic()
+    })?;
+    assert!(
+        check(&cas, &question, &root, &request, &mut storage).is_err_and(|fault| matches!(
+            fault.kind,
+            crate::FaultKind::Exhausted {
+                budget: BudgetKind::MatrixEntries,
+                ..
+            }
+        ))
+    );
+    assert_eq!(storage.usage().work, 1);
+    let mut child = Budget::new(Limits {
+        work: 1,
+        ..Limits::blind_cubic()
+    })?;
+    assert!(
+        premise(&cas, &root, &request, &mut child).is_err_and(|fault| matches!(
+            fault.kind,
+            crate::FaultKind::Exhausted {
+                budget: BudgetKind::Work,
+                ..
+            }
+        ))
+    );
+    assert_eq!(child.usage().work, 1);
+    Ok(())
+}
+
+/// Observation preserves scale acceptance and refused-prefix ledger usage.
+/// ´test:unit:lc-joint-scale-observation-equivalence´
+#[test]
+fn observation_preserves_scale_ledger() -> TestResult {
+    let (cas, question, root, request) = fixture(Some(1), Some(3), true, true, false)?;
+    let (enabled, report) = crate::testing::work_trace::observed(1024, || {
+        let mut ledger = budget()?;
+        let result = check(&cas, &question, &root, &request, &mut ledger);
+        Ok::<_, Box<dyn std::error::Error>>((result, ledger.usage()))
+    });
+    let enabled = enabled?;
+    let disabled = crate::testing::work_trace::without_observation(|| {
+        let mut ledger = budget()?;
+        let result = check(&cas, &question, &root, &request, &mut ledger);
+        Ok::<_, Box<dyn std::error::Error>>((result, ledger.usage()))
+    })?;
+    assert_eq!(enabled.0?, disabled.0?);
+    assert_eq!(enabled.1.work, disabled.1.work);
+    assert_eq!(enabled.1.condition_steps, disabled.1.condition_steps);
+    assert!(report.complete);
+    assert!(
+        report
+            .receipts
+            .keys()
+            .any(|(_, _, _, operation)| operation == "band-check")
+    );
+
+    let mut invalid = request.clone();
+    invalid.bands[0].energy_law = u32::MAX;
+    let (enabled, report) = crate::testing::work_trace::observed(1024, || {
+        let mut ledger = budget()?;
+        let result = check(&cas, &question, &root, &invalid, &mut ledger);
+        Ok::<_, Box<dyn std::error::Error>>((result, ledger.usage()))
+    });
+    let enabled = enabled?;
+    let disabled = crate::testing::work_trace::without_observation(|| {
+        let mut ledger = budget()?;
+        let result = check(&cas, &question, &root, &invalid, &mut ledger);
+        Ok::<_, Box<dyn std::error::Error>>((result, ledger.usage()))
+    })?;
+    assert!(enabled.0.is_err());
+    assert!(disabled.0.is_err());
+    assert_eq!(enabled.1.work, disabled.1.work);
+    assert_eq!(enabled.1.condition_steps, disabled.1.condition_steps);
+    assert!(report.complete);
+    assert!(
+        report
+            .receipts
+            .keys()
+            .any(|(_, _, _, operation)| operation == "band-check")
+    );
+    Ok(())
+}
+
+/// Execute one composed scale route on a fresh graph and caller ledger.
+fn composed_scale_route(
+    interval: bool,
+    limit: u64,
+) -> Result<(u64, Result<(), crate::Fault>), Box<dyn std::error::Error>> {
+    let (mut cas, question, root, request) = fixture(Some(1), Some(3), true, true, false)?;
+    let source = if interval {
+        Some(scale_receipt(&mut cas, &question, &root, &request)?)
+    } else {
+        None
+    };
+    let interval_request = IntervalRequest { bands: Vec::new() };
+    let closure = if let Some(source) = &source {
+        interval_premise(&cas, source, &interval_request, &mut budget()?)?
+    } else {
+        premise(&cas, &root, &request, &mut budget()?)?
+    };
+    let forms = [Form::Leaf {
+        authority: 0,
+        recipe: if interval {
+            Recipe::ScaleInterval
+        } else {
+            Recipe::ScaleBand
+        },
+        premise: closure,
+        variables: (0..u32::try_from(question.variables.len())?).collect(),
+        constraints: (0..u32::try_from(question.constraints.len())?).collect(),
+        direction: Direction::Projection,
+    }];
+    let mut caller = Budget::new(Limits {
+        work: limit,
+        ..Limits::blind_cubic()
+    })?;
+    caller.work(7, super::AT)?;
+    let outcome = if let Some(source) = &source {
+        cas.check_lc_joint(
+            &question,
+            &[Authority::ScaleInterval {
+                source,
+                request: &interval_request,
+            }],
+            &forms,
+            1,
+            &mut caller,
+        )
+    } else {
+        cas.check_lc_joint(
+            &question,
+            &[Authority::ScaleBand {
+                root: &root,
+                request: &request,
+            }],
+            &forms,
+            1,
+            &mut caller,
+        )
+    };
+    Ok((caller.usage().work, outcome.map(|_| ())))
+}
+
+/// Both composed scale routes accept exactly and refuse one Work below.
+/// ´test:unit:lc-joint-scale-composed-work-boundaries´
+#[test]
+fn composed_scale_work_boundaries() -> TestResult {
+    let mut measured = [0_u64; 2];
+    for (slot, interval) in [false, true].into_iter().enumerate() {
+        let (exact, outcome) = composed_scale_route(interval, Limits::blind_cubic().work)?;
+        outcome?;
+        measured[slot] = exact;
+        let (spent, outcome) = composed_scale_route(interval, exact)?;
+        outcome?;
+        assert_eq!(spent, exact);
+        let (_, outcome) = composed_scale_route(interval, exact - 1)?;
+        assert!(outcome.is_err_and(|fault| matches!(
+            fault.kind,
+            crate::FaultKind::Exhausted {
+                budget: BudgetKind::Work,
+                ..
+            }
+        )));
+    }
+    assert_eq!(measured, [386_836, 465_576]);
     Ok(())
 }
