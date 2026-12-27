@@ -189,6 +189,16 @@ fn native_paired_root_fixed_guard() -> TestResult {
             operand: SensitivityOperand::FixedInput("x".into())
         }]
     );
+    let mut ambient = context(&["x", "s"])?;
+    input(&mut ambient, "x", &Descriptor::ratio())?;
+    input(&mut ambient, "s", &Descriptor::ratio())?;
+    let next = ambient.parse("next square", "sqrt(x)^2")?;
+    let mut caller = Budget::new(Limits::default())?;
+    let refusal =
+        ambient.check_chain_from_sensitivity(&checked, &next, "s", &request_limits(), &mut caller);
+    assert!(
+        matches!(refusal, Err(SensitivityError::Algebra(fault)) if matches!(fault.kind, nrz_cas::FaultKind::Invalid(nrz_cas::InvalidCode::EndpointMismatch)) && fault.location.operation == "typed proof admission")
+    );
     Ok(())
 }
 
