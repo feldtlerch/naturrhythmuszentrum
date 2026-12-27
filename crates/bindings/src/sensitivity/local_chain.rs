@@ -913,23 +913,45 @@ mod tests {
     {
         let ratio = Descriptor::ratio();
         assert!(paired_root_start(&ratio, "x", None)?.is_ok());
-        for obligations in [
-            Vec::new(),
-            vec![SensitivityObligation::Nonzero {
-                operand: SensitivityOperand::Coordinate(0),
-            }],
-            vec![SensitivityObligation::PositiveOperand {
-                operand: SensitivityOperand::Coordinate(1),
-            }],
-            vec![SensitivityObligation::PositiveOperand {
-                operand: SensitivityOperand::FixedInput("x".into()),
-            }],
-            vec![SensitivityObligation::PositiveOperand {
-                operand: SensitivityOperand::FixedInput("s".into()),
-            }],
+        for (obligations, coordinates) in [
+            (Vec::new(), false),
+            (
+                vec![SensitivityObligation::Nonzero {
+                    operand: SensitivityOperand::Coordinate(0),
+                }],
+                false,
+            ),
+            (
+                vec![SensitivityObligation::PositiveOperand {
+                    operand: SensitivityOperand::Coordinate(1),
+                }],
+                true,
+            ),
+            (
+                vec![SensitivityObligation::PositiveOperand {
+                    operand: SensitivityOperand::FixedInput("x".into()),
+                }],
+                false,
+            ),
+            (
+                vec![SensitivityObligation::PositiveOperand {
+                    operand: SensitivityOperand::FixedInput("s".into()),
+                }],
+                false,
+            ),
         ] {
             let started = paired_root_start(&ratio, "x", Some(obligations.clone()))?;
-            assert!(started.is_err(), "{obligations:?}");
+            if coordinates {
+                assert!(
+                    matches!(started, Err(SensitivityError::Coordinates)),
+                    "{obligations:?}"
+                );
+            } else {
+                assert!(
+                    matches!(started, Err(SensitivityError::Algebra(fault)) if fault.kind == FaultKind::Invalid(InvalidCode::EndpointMismatch) && fault.location.operation == "typed proof admission"),
+                    "{obligations:?}"
+                );
+            }
         }
         Ok(())
     }
