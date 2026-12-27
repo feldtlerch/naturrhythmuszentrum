@@ -187,7 +187,7 @@ fn expanded_representation_costs() -> TestResult {
             121_700,
             292,
             1_732,
-            507_193,
+            483_205,
             1_732,
             vec![("poly.jets-equal", 0)]
         )
@@ -220,7 +220,7 @@ fn expanded_representation_inventory_boundaries() -> TestResult {
     let mut measured = ledger()?;
     let expected = cas.witness_dependencies(&witness, &mut measured)?;
     for (kind, needed) in [
-        (BudgetKind::Work, 507_193),
+        (BudgetKind::Work, 483_205),
         (BudgetKind::StagedPayloadBytes, 61_028),
         (BudgetKind::OutputBytes, 23_380),
     ] {
@@ -236,5 +236,184 @@ fn expanded_representation_inventory_boundaries() -> TestResult {
     let mut cumulative = limited(BudgetKind::Work, measured.usage().work)?;
     cumulative.work(1, crate::Location::new("prior inventory work"))?;
     assert!(cas.witness_dependencies(&witness, &mut cumulative).is_err());
+    Ok(())
+}
+
+/// Each proof and reading inventory root pays entry and remainder before its children.
+/// ´test:crate:proof-inventory-root-prefixes´
+#[test]
+fn proof_inventory_root_prefixes() -> TestResult {
+    use crate::limits::{Budget, BudgetKind};
+    use crate::{Fault, FaultKind};
+    const PRIOR: u64 = 17;
+    let (mut cas, claim) = fixture()?;
+    let Statement::Equality { left, right, .. } = &claim.statement else {
+        return Err("representation equality".into());
+    };
+    let witness = cas.prove_reading_equality(&claim.context, left, right, &mut ledger()?)?;
+    let citations = cas.proof_citations(witness.proof(), &mut ledger()?)?;
+    let citation = citations.first().ok_or("proof citation")?;
+    for mode in 0..5 {
+        let run = |limit: u64| -> TestResult<(Result<(), FaultKind>, u64)> {
+            let mut budget = Budget::new(Limits {
+                work: limit,
+                ..Limits::default()
+            })?;
+            budget.work(PRIOR, crate::Location::new("inventory prior spend"))?;
+            let result: Result<(), Fault> = match mode {
+                0 => cas
+                    .proof_citations(witness.proof(), &mut budget)
+                    .map(|_| ()),
+                1 => cas.reading_dependencies(left, &mut budget).map(|_| ()),
+                2 => cas.witness_dependencies(&witness, &mut budget).map(|_| ()),
+                3 => citation.constant_schema(&cas, &mut budget).map(|_| ()),
+                _ => citation.auxiliary_schema(&cas, &mut budget).map(|_| ()),
+            };
+            Ok((result.map_err(|fault| fault.kind), budget.usage().work))
+        };
+        for (limit, spent) in [(PRIOR, PRIOR), (PRIOR + 1, PRIOR + 1)] {
+            let (result, usage) = run(limit)?;
+            assert!(matches!(
+                result,
+                Err(FaultKind::Exhausted {
+                    budget: BudgetKind::Work,
+                    ..
+                })
+            ));
+            assert_eq!(usage, spent);
+        }
+        let (result, exact) = run(Limits::default().work)?;
+        assert_eq!(result, Ok(()));
+        match mode {
+            1 => assert!(exact > PRIOR + 2),
+            2 => assert_eq!(exact, PRIOR + 483_205),
+            _ => assert_eq!(exact, PRIOR + 2),
+        }
+        assert_eq!(run(exact)?, (Ok(()), exact));
+        let (refused, spent) = run(exact - 1)?;
+        assert!(matches!(
+            refused,
+            Err(FaultKind::Exhausted {
+                budget: BudgetKind::Work,
+                ..
+            })
+        ));
+        assert!(spent > PRIOR && spent < exact);
+    }
+    Ok(())
+}
+
+/// Check owned and foreign inventory receipts at each bound.
+fn check_inventory_observation_receipts(receipts: &[(Result<(), crate::FaultKind>, u64)]) {
+    use crate::FaultKind;
+    use crate::limits::BudgetKind;
+    for (index, (result, work)) in receipts.iter().enumerate() {
+        if index % 3 == 1 {
+            assert!(matches!(
+                result,
+                Err(FaultKind::Exhausted {
+                    budget: BudgetKind::Work,
+                    ..
+                })
+            ));
+            assert_eq!(*work, 1);
+        } else if index >= 15 && index % 3 == 0 {
+            assert!(result.is_err());
+            assert_eq!(*work, 2);
+        } else if index < 15 && index % 3 == 0 {
+            assert!(result.is_ok());
+        } else if index < 9 {
+            assert!(matches!(
+                result,
+                Err(FaultKind::Exhausted {
+                    budget: BudgetKind::StagedPayloadBytes,
+                    ..
+                })
+            ));
+        }
+    }
+}
+
+/// Observation records inventory events without changing successful or refused Work.
+/// ´test:crate:proof-inventory-observation-equivalence´
+#[test]
+fn proof_inventory_observation_equivalence() -> TestResult {
+    use crate::limits::Budget;
+    use crate::{Fault, FaultKind};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    struct Enabled(Arc<AtomicUsize>);
+    impl tracing::Subscriber for Enabled {
+        fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+            true
+        }
+        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+        fn event(&self, event: &tracing::Event<'_>) {
+            if event.metadata().name() == "nrz.layout" {
+                self.0.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        fn enter(&self, _: &tracing::span::Id) {}
+        fn exit(&self, _: &tracing::span::Id) {}
+    }
+    let (mut cas, claim) = fixture()?;
+    let Statement::Equality { left, right, .. } = &claim.statement else {
+        return Err("representation equality".into());
+    };
+    let witness = cas.prove_reading_equality(&claim.context, left, right, &mut ledger()?)?;
+    let (foreign, _) = fixture()?;
+    let citation = cas
+        .proof_citations(witness.proof(), &mut ledger()?)?
+        .into_iter()
+        .next()
+        .ok_or("proof citation")?;
+    let run = || -> TestResult<Vec<(Result<(), FaultKind>, u64)>> {
+        let mut receipts = Vec::new();
+        for owner in [&cas, &foreign] {
+            for mode in 0..5 {
+                for limits in [
+                    Limits::default(),
+                    Limits {
+                        work: 1,
+                        ..Limits::default()
+                    },
+                    Limits {
+                        staged_payload_bytes: 1,
+                        ..Limits::default()
+                    },
+                ] {
+                    let mut budget = Budget::new(limits)?;
+                    let result: Result<(), Fault> = match mode {
+                        0 => owner
+                            .proof_citations(witness.proof(), &mut budget)
+                            .map(|_| ()),
+                        1 => owner.reading_dependencies(left, &mut budget).map(|_| ()),
+                        2 => owner
+                            .witness_dependencies(&witness, &mut budget)
+                            .map(|_| ()),
+                        3 => citation.constant_schema(owner, &mut budget).map(|_| ()),
+                        _ => citation.auxiliary_schema(owner, &mut budget).map(|_| ()),
+                    };
+                    receipts.push((result.map_err(|fault| fault.kind), budget.usage().work));
+                }
+            }
+        }
+        check_inventory_observation_receipts(&receipts);
+        Ok(receipts)
+    };
+    let _guard = crate::testing::work_trace::dispatcher_guard();
+    let events = Arc::new(AtomicUsize::new(0));
+    let enabled = tracing::subscriber::with_default(Enabled(Arc::clone(&events)), || {
+        tracing::callsite::rebuild_interest_cache();
+        run()
+    })?;
+    assert!(events.load(Ordering::Relaxed) > 0);
+    let disabled =
+        tracing::subscriber::with_default(tracing::subscriber::NoSubscriber::new(), run)?;
+    assert_eq!(enabled, disabled);
     Ok(())
 }

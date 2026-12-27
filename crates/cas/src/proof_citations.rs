@@ -58,6 +58,16 @@ impl ProofCitation {
         cas: &Cas,
         budget: &mut Budget,
     ) -> Result<Option<&'static crate::proof::LemmaSchema>, Fault> {
+        if !budget.work_prepaid() {
+            budget.with_work_phase("cas.proof-citations", "constant schema entry", |budget| {
+                budget.work(1, AT)
+            })?;
+            budget.with_work_phase(
+                "cas.proof-citations",
+                "constant schema remainder",
+                |budget| budget.work(1, AT),
+            )?;
+        }
         let Source::Scoped(value) = Source::read(cas, cas.checked(&self.proof, budget)?, budget)?
         else {
             return Ok(None);
@@ -67,13 +77,11 @@ impl ProofCitation {
                 crate::lattice::selection::wire::uses_pi(enclosure, budget)?
             }
             crate::proof_model::Certificate::IntegerSelection(enclosure) => {
-                budget.work(1, AT)?;
                 enclosure.origin.pi_citation(budget)?
             }
             crate::proof_model::Certificate::Decision(evidence) => {
                 let mut found = false;
                 for enclosure in &evidence.enclosures {
-                    budget.work(1, AT)?;
                     found |= enclosure.origin.pi_citation(budget)?;
                 }
                 found
@@ -92,6 +100,16 @@ impl ProofCitation {
         cas: &Cas,
         budget: &mut Budget,
     ) -> Result<Option<&'static crate::proof::LemmaSchema>, Fault> {
+        if !budget.work_prepaid() {
+            budget.with_work_phase("cas.proof-citations", "auxiliary schema entry", |budget| {
+                budget.work(1, AT)
+            })?;
+            budget.with_work_phase(
+                "cas.proof-citations",
+                "auxiliary schema remainder",
+                |budget| budget.work(1, AT),
+            )?;
+        }
         let Source::Scoped(value) = Source::read(cas, cas.checked(&self.proof, budget)?, budget)?
         else {
             return Ok(None);
@@ -222,15 +240,17 @@ impl<'a> Source<'a> {
 struct Meter {
     /// Cumulative reserved element payload, never refunded during extraction.
     bytes: u64,
+    /// Proof occurrences taken from the pending list, including repeated edges.
+    visits: u64,
 }
 
 impl Meter {
-    /// Reserve and charge an exact additional vector length before any owned payload is copied.
+    /// Reserve an exact additional vector length before any owned payload is copied.
     fn reserve<T>(
         &mut self,
         values: &mut Vec<T>,
         count: usize,
-        budget: &mut Budget,
+        budget: &Budget,
     ) -> Result<(), Fault> {
         let bytes = size(count, AT)?
             .checked_mul(size(std::mem::size_of::<T>(), AT)?)
@@ -241,7 +261,6 @@ impl Meter {
             .ok_or_else(|| Fault::capacity(BudgetKind::StagedPayloadBytes, AT))?;
         budget.check(BudgetKind::StagedPayloadBytes, total, AT)?;
         budget.check(BudgetKind::OutputBytes, total, AT)?;
-        budget.work(bytes, AT)?;
         values
             .try_reserve_exact(count)
             .map_err(|_| Fault::allocation(AT))?;
@@ -262,7 +281,7 @@ fn closure(
     pending.push(root);
     let mut visited = Vec::new();
     while let Some(proof) = pending.pop() {
-        budget.work(size(visited.len(), AT)?.saturating_add(1), AT)?;
+        meter.visits = meter.visits.saturating_add(1);
         if visited.contains(&proof) {
             continue;
         }
@@ -275,7 +294,6 @@ fn closure(
         meter.reserve(&mut visited, 1, budget)?;
         visited.push(proof);
         let premises = source.premises();
-        budget.work(size(premises.len(), AT)?, AT)?;
         meter.reserve(&mut pending, premises.len(), budget)?;
         pending.extend_from_slice(premises);
         if let Some(introduction) = source.introduction(cas, budget)? {
@@ -283,15 +301,6 @@ fn closure(
             pending.push(introduction);
         }
     }
-    let count = size(visited.len(), AT)?;
-    budget.work_lazy(
-        || {
-            count
-                .checked_mul(count)
-                .ok_or_else(|| Fault::capacity(BudgetKind::Work, AT))
-        },
-        AT,
-    )?;
     visited.sort_unstable();
     Ok(visited)
 }
@@ -299,7 +308,6 @@ fn closure(
 /// Scalar named assumptions live in the exact root frame of the checked application.
 fn root_frame(cas: &Cas, mut context: LogicalId, budget: &mut Budget) -> Result<LogicalId, Fault> {
     loop {
-        budget.work(1, AT)?;
         let frame = cas.state.context(context, budget)?;
         budget.check(BudgetKind::HypothesisDepth, frame.depth, AT)?;
         let Some(parent) = frame.parent else {
@@ -318,7 +326,6 @@ fn named_slot(cas: &Cas, context: LogicalId, key: &str, budget: &mut Budget) -> 
         .iter()
         .enumerate()
     {
-        budget.work(size(name.len().max(key.len()), AT)?.saturating_add(1), AT)?;
         if name == key {
             return u32::try_from(slot).map_err(|_| invalid());
         }
@@ -341,7 +348,6 @@ fn scalar_hypotheses(
     let context = root_frame(cas, value.context, budget)?;
     for key in &value.conditions.hypotheses {
         let slot = named_slot(cas, context, key, budget)?;
-        budget.work(1, AT)?;
         let reference = HypothesisRef {
             context: cas.handle(context),
             slot,
@@ -350,7 +356,6 @@ fn scalar_hypotheses(
     }
     meter.reserve(&mut result, value.conditions.qualified.len(), budget)?;
     for (frame, slot) in &value.conditions.qualified {
-        budget.work(1, AT)?;
         let reference = HypothesisRef {
             context: cas.handle(*frame),
             slot: *slot,
@@ -373,7 +378,6 @@ fn hypotheses(
             let mut result = Vec::new();
             meter.reserve(&mut result, value.conditions.hypotheses.len(), budget)?;
             for reference in &value.conditions.hypotheses {
-                budget.work(1, AT)?;
                 result.push(reference.qualified(cas, budget)?);
             }
             Ok(result)
@@ -393,7 +397,6 @@ fn residuals(
         Source::Scalar(value) => {
             meter.reserve(&mut result, value.conditions.residuals.len(), budget)?;
             for guard in &value.conditions.residuals {
-                budget.work(1, AT)?;
                 result.push(match guard.kind {
                     GuardKind::Defined => HypothesisKind::DomainGuard,
                     GuardKind::NonZero => HypothesisKind::NonZero,
@@ -403,7 +406,6 @@ fn residuals(
         Source::Scoped(value) => {
             meter.reserve(&mut result, value.conditions.residuals.len(), budget)?;
             for guard in &value.conditions.residuals {
-                budget.work(1, AT)?;
                 result.push(cas.predicate_hypothesis_kind(&guard.predicate, budget)?);
             }
         }
@@ -421,7 +423,6 @@ fn premises(
     let mut result = Vec::new();
     meter.reserve(&mut result, source.premises().len(), budget)?;
     for proof in source.premises() {
-        budget.work(1, AT)?;
         let kind = Source::read(cas, *proof, budget)?.kind(cas, budget)?;
         result.push(PremiseCitation {
             proof: cas.handle(*proof),
@@ -430,7 +431,6 @@ fn premises(
     }
     if let Some(proof) = source.introduction(cas, budget)? {
         meter.reserve(&mut result, 1, budget)?;
-        budget.work(1, AT)?;
         result.push(PremiseCitation {
             proof: cas.handle(proof),
             kind: HypothesisKind::CertifiedRegionMembership,
@@ -446,7 +446,6 @@ fn citation(
     meter: &mut Meter,
     budget: &mut Budget,
 ) -> Result<ProofCitation, Fault> {
-    budget.work(1, AT)?;
     let source = Source::read(cas, proof, budget)?;
     Ok(ProofCitation {
         proof: cas.handle(proof),
@@ -472,9 +471,19 @@ impl Cas {
         proof: &Handle,
         budget: &mut Budget,
     ) -> Result<Vec<ProofCitation>, Fault> {
+        if !budget.work_prepaid() {
+            budget.with_work_phase("cas.proof-citations", "entry", |budget| budget.work(1, AT))?;
+        }
         let previous = budget.restrict_storage(&self.limits);
-        let result = self.citations_inner(proof, budget);
+        let mut meter = Meter::default();
+        let result = self.citations_inner(proof, &mut meter, budget);
         budget.restore_limits(previous);
+        tracing::event!(name: "nrz.layout", target: "nrz::work", tracing::Level::TRACE,
+            family = "cas.proof-citations", operation = "citation inventory",
+            tariff_revision = 1_u64, phase = "closure", action = "proof-visit",
+            count = meter.visits, unit = "occurrences",
+            outcome = if result.is_ok() { "completed" } else { "refused" },
+            complete = true, loss = false);
         result
     }
 
@@ -482,16 +491,21 @@ impl Cas {
     fn citations_inner(
         &self,
         proof: &Handle,
+        meter: &mut Meter,
         budget: &mut Budget,
     ) -> Result<Vec<ProofCitation>, Fault> {
+        if !budget.work_prepaid() {
+            budget.with_work_phase("cas.proof-citations", "remainder", |budget| {
+                budget.work(1, AT)
+            })?;
+        }
         let root = self.checked(proof, budget)?;
         Source::read(self, root, budget)?;
-        let mut meter = Meter::default();
-        let ordered = closure(self, root, &mut meter, budget)?;
+        let ordered = closure(self, root, meter, budget)?;
         let mut result = Vec::new();
         meter.reserve(&mut result, ordered.len(), budget)?;
         for id in ordered {
-            result.push(citation(self, id, &mut meter, budget)?);
+            result.push(citation(self, id, meter, budget)?);
         }
         Ok(result)
     }

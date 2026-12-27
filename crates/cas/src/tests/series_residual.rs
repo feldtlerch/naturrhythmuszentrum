@@ -883,9 +883,9 @@ fn residual_complete_owned_payload() -> TestResult {
             // Mode zero reaches 15 first keys, mode one 18 and mode two 24;
             // each adds four Work for lookup and four for insertion.
             let (ceiling, needed, success_work, failure_work) = [
-                (122_578, 24_731, 450_241, 310_594),
+                (122_578, 24_731, 447_541, 309_244),
                 (109_048, 23_015, 3_174, 3_174),
-                (110_434, 23_569, 835_470, 493_422),
+                (110_434, 23_569, 830_559, 491_211),
             ][mode];
             let (failure, work) = attempt(ceiling - 1)?;
             let fault = failure.expect_err("production owns every premise through publication");
@@ -1102,7 +1102,7 @@ fn supplied_inventory_replay(
                 reason: crate::error::Exhaustion::Limit,
                 budget: BudgetKind::Work,
                 limit: 100_000,
-                needed: if paired { 16_871_052 } else { 8_389_885 },
+                needed: if paired { 16_870_504 } else { 8_389_885 },
             }
         );
         assert_eq!(

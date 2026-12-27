@@ -12,9 +12,27 @@ use crate::wire_build::{Assignments, Key};
 pub(super) struct Meter {
     /// Already retained output and lookup storage.
     bytes: u64,
+    /// Whether this meter owns local copy Work independently.
+    charge_work: bool,
 }
 
 impl Meter {
+    /// Borrow an inventory root's already-paid local copy allowance.
+    pub(super) const fn prepaid() -> Self {
+        Self {
+            bytes: 0,
+            charge_work: false,
+        }
+    }
+
+    /// Keep a separately charged comparison or reuse meter.
+    pub(super) const fn charged() -> Self {
+        Self {
+            bytes: 0,
+            charge_work: true,
+        }
+    }
+
     /// Charge before copying or retaining another payload or index record.
     pub(super) fn keep(&mut self, bytes: u64, budget: &mut Budget) -> Result<(), Fault> {
         let total = self
@@ -23,7 +41,9 @@ impl Meter {
             .ok_or_else(|| Fault::capacity(BudgetKind::StagedPayloadBytes, AT))?;
         budget.check(BudgetKind::StagedPayloadBytes, total, AT)?;
         budget.check(BudgetKind::OutputBytes, total, AT)?;
-        budget.work(bytes, AT)?;
+        if self.charge_work {
+            budget.work(bytes, AT)?;
+        }
         self.bytes = total;
         Ok(())
     }
@@ -61,8 +81,13 @@ pub(super) fn table_meter(
     records: &[Vec<u8>],
     assigned: &Assignments,
     budget: &mut Budget,
+    charge_work: bool,
 ) -> Result<Meter, Fault> {
-    let mut meter = Meter::default();
+    let mut meter = if charge_work {
+        Meter::charged()
+    } else {
+        Meter::prepaid()
+    };
     for record in records {
         meter.keep(size(record.len(), AT)?.saturating_add(32), budget)?;
     }
@@ -94,9 +119,8 @@ pub(super) fn table_meter(
 pub(super) fn index(
     assigned: &Assignments,
     id: crate::graph::LogicalId,
-    budget: &mut Budget,
+    _budget: &mut Budget,
 ) -> Result<u32, Fault> {
-    budget.work(size(assigned.len(), AT)?, AT)?;
     assigned
         .get(&Key::Object(id))
         .map(|(index, _)| *index)

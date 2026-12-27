@@ -8,7 +8,7 @@ use nrz_bindings::{Budget, Limits};
 
 const OWNERS: [[u64; 3]; 6] = [
     [217, 2_952, 0],
-    [577_855, 65_170, 13_336],
+    [482_366, 65_170, 13_336],
     [2_577, 616, 0],
     [33_289, 59_698, 59_906],
     [30_216, 60_162, 60_370],
@@ -49,19 +49,19 @@ fn lc_acceptance_owner_costs_and_boundaries() -> TestResult {
 fn lc_acceptance_inventory_costs_reconcile() -> TestResult {
     let case = Case::new()?;
     let expected = [
-        [71_447, 7, 786],
-        [136_470, 13, 1_065],
-        [45_776, 7, 671],
-        [85_249, 13, 895],
-        [45_776, 7, 671],
-        [85_249, 13, 895],
-        [42_767, 10, 667],
-        [42_767, 10, 667],
-        [48_358, 6, 660],
-        [48_358, 6, 660],
+        [62_289, 7, 786],
+        [122_761, 13, 1_065],
+        [37_420, 7, 671],
+        [73_062, 13, 895],
+        [37_420, 7, 671],
+        [73_062, 13, 895],
+        [35_461, 10, 667],
+        [35_461, 10, 667],
+        [39_896, 6, 660],
+        [39_896, 6, 660],
     ];
     let shared_costs = [
-        71_447, 124_225, 38_789, 74_662, 38_789, 74_662, 34_182, 34_182, 42_170, 42_170,
+        62_289, 110_516, 30_433, 62_475, 30_433, 62_475, 26_876, 26_876, 33_708, 33_708,
     ];
     let mut shared = ledger()?;
     let mut total = 0;
@@ -88,7 +88,7 @@ fn lc_acceptance_inventory_costs_reconcile() -> TestResult {
     }
     assert_eq!(
         (measured_profiles, measured_shared, total),
-        (expected, shared_costs, 575_278)
+        (expected, shared_costs, 479_789)
     );
     let mut entries = ledger()?;
     let mut whole = ledger()?;

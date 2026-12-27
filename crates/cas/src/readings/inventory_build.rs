@@ -37,6 +37,8 @@ pub(super) struct Assembly<'a> {
     roots: Vec<LogicalId>,
     /// Conservative simultaneously retained payload.
     pub(super) meter: Meter,
+    /// Number of portable records reached by this build, including refusals.
+    pub(super) visits: &'a mut u64,
 }
 
 /// No dependency is inferred from the receiver's unrelated graph records.
@@ -44,14 +46,16 @@ pub(super) fn build(
     cas: &Cas,
     owner: &Handle,
     table: IndexedTable,
+    visits: &mut u64,
     budget: &mut Budget,
 ) -> Result<DependencyInventory, Fault> {
     let (records, root, _, assigned) = table;
-    let meter = table_meter(&records, &assigned, budget)?;
+    let meter = table_meter(&records, &assigned, budget, false)?;
     let mut assembly = Assembly {
         cas,
         assigned: &assigned,
         meter,
+        visits,
         bases: Vec::new(),
         roots: Vec::new(),
         contents: DependencyContents {
@@ -83,7 +87,7 @@ impl Assembly<'_> {
     fn describe(&mut self, budget: &mut Budget) -> Result<(), Fault> {
         let mut objects = Vec::new();
         for (key, (node, _)) in self.assigned {
-            budget.work(1, AT)?;
+            *self.visits = self.visits.saturating_add(1);
             match key {
                 Key::Object(id) => self.meter.push(&mut objects, (*node, *id), budget)?,
                 Key::Guard(_) => self.premise(*node, DependencyPremiseKind::Guard, budget)?,
@@ -101,8 +105,6 @@ impl Assembly<'_> {
                 | Key::LocalConclusion(_) => return Err(invalid(InvalidCode::Reference)),
             }
         }
-        let count = size(objects.len(), AT)?;
-        budget.work(count.saturating_mul(count), AT)?;
         objects.sort_unstable_by_key(|(node, _)| *node);
         for (node, id) in objects {
             self.object(node, id, budget)?;
@@ -112,7 +114,6 @@ impl Assembly<'_> {
 
     /// Record the actual retained declarations, selections, equations and exact premises.
     fn object(&mut self, node: u32, id: LogicalId, budget: &mut Budget) -> Result<(), Fault> {
-        budget.work(1, AT)?;
         match self.cas.state.node(id, budget)? {
             Vertex::Header(value) => {
                 for declaration in &value.environment.declarations {
@@ -229,7 +230,6 @@ impl Assembly<'_> {
 
     /// Repeated endpoint occurrences do not manufacture independent dependencies.
     fn root(&mut self, root: LogicalId, budget: &mut Budget) -> Result<(), Fault> {
-        budget.work(size(self.roots.len(), AT)?, AT)?;
         if !self.roots.contains(&root) {
             self.meter.push(&mut self.roots, root, budget)?;
         }
@@ -244,7 +244,6 @@ impl Assembly<'_> {
         budget: &mut Budget,
     ) -> Result<(), Fault> {
         let premise = DependencyPremise { node, kind };
-        budget.work(size(self.contents.premises.len(), AT)?, AT)?;
         if !self.contents.premises.contains(&premise) {
             self.meter
                 .push(&mut self.contents.premises, premise, budget)?;
@@ -258,7 +257,6 @@ impl Assembly<'_> {
         id: LogicalId,
         budget: &mut Budget,
     ) -> Result<usize, Fault> {
-        budget.work(size(self.bases.len(), AT)?, AT)?;
         if let Some(position) = self.bases.iter().position(|base| base.id == id) {
             return Ok(position);
         }
@@ -296,7 +294,6 @@ impl Assembly<'_> {
     /// Exact graph identity includes every ancestor header and declaration; names alone never match.
     fn snapshot(&self, header: LogicalId, budget: &mut Budget) -> Result<Vec<u8>, Fault> {
         for base in &self.bases {
-            budget.work(1, AT)?;
             if bases::declaration(self.cas, base.id, budget)?.header == header {
                 return self.meter.run(budget, |budget| {
                     let mut out = Encoder::witness(budget, AT);
@@ -312,18 +309,12 @@ impl Assembly<'_> {
 
     /// Portable sorting happens only after every source and premise has been traversed.
     fn finish(mut self, owner: &Handle, budget: &mut Budget) -> Result<DependencyInventory, Fault> {
-        let count = size(self.bases.len(), AT)?;
-        budget.work(count.saturating_mul(count), AT)?;
         self.bases.sort_unstable_by_key(|base| base.value.node);
-        let count = size(self.contents.premises.len(), AT)?;
-        budget.work(count.saturating_mul(count), AT)?;
         self.contents
             .premises
             .sort_unstable_by_key(|premise| (premise.node, premise.kind));
         let mut bases = Vec::new();
         for mut base in self.bases {
-            let count = size(base.value.entries.len(), AT)?;
-            budget.work(count.saturating_mul(count), AT)?;
             base.value
                 .entries
                 .sort_unstable_by_key(|entry| (entry.column, entry.row));

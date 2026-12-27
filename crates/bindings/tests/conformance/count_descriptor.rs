@@ -130,7 +130,7 @@ fn bindings_count_descriptor_routes() -> TestResult {
     assert!(matches!(count.evidence(), CountEvidence::Proved { .. }));
     assert_eq!(decided_work.usage().work, 59);
     assert_eq!(declared_work.usage().work, 96);
-    assert_eq!(proved_work.usage().work, 229);
+    assert_eq!(proved_work.usage().work, 94);
     Ok(())
 }
 
@@ -346,8 +346,8 @@ fn bindings_count_work_boundaries() -> TestResult {
         (0, 75, false),
         (1, 113, true),
         (1, 112, false),
-        (2, 246, true),
-        (2, 245, false),
+        (2, 111, true),
+        (2, 110, false),
     ] {
         let mut budget = nrz_bindings::Budget::new(nrz_bindings::Limits {
             work,
@@ -564,7 +564,7 @@ fn bindings_signed_count_capacity() -> TestResult {
 /// ´claim:bindings:signed-count-work-boundaries´ Declared, proved and selected negative counts retain their evidence at measured Work and storage boundaries while one-below refusals preserve original owners and prior spending.
 #[test]
 fn bindings_signed_count_work_boundaries() -> TestResult {
-    for (route, needed, bytes) in [(0, 97, 2_074), (1, 230, 7_444), (2, 89, 2_068)] {
+    for (route, needed, bytes) in [(0, 97, 2_074), (1, 95, 7_444), (2, 89, 2_068)] {
         for boundary in 0..3 {
             for accepted in [true, false] {
                 let owner = declared("-1", CountDomain::SIGNED)?;

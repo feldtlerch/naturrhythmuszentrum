@@ -25,16 +25,36 @@ impl Cas {
         reading: &Handle,
         budget: &mut Budget,
     ) -> Result<DependencyInventory, Fault> {
-        budget.with_witness_memo_mode(true, |budget| {
+        if !budget.work_prepaid() {
+            budget.with_work_phase("cas.reading-inventory", "reading entry", |budget| {
+                budget.work(1, AT)
+            })?;
+        }
+        let mut visits = 0_u64;
+        let result = budget.with_witness_memo_mode(true, |budget| {
             self.inventory_limits(budget, |budget| {
+                if !budget.work_prepaid() {
+                    budget.with_work_phase(
+                        "cas.reading-inventory",
+                        "reading remainder",
+                        |budget| budget.work(1, AT),
+                    )?;
+                }
                 let id = self.checked(reading, budget)?;
                 if !check::applicable(&self.state, id, id, budget)? {
                     return Err(invalid(InvalidCode::ReadingDefinition));
                 }
                 let table = indexed_table(self, Entity::Object(id), budget)?;
-                build(self, reading, table, budget)
+                build(self, reading, table, &mut visits, budget)
             })
-        })
+        });
+        tracing::event!(name: "nrz.layout", target: "nrz::work", tracing::Level::TRACE,
+            family = "cas.reading-inventory", operation = "reading dependencies",
+            tariff_revision = 1_u64, phase = "build", action = "record-visit",
+            count = visits, unit = "records",
+            outcome = if result.is_ok() { "completed" } else { "refused" },
+            complete = true, loss = false);
+        result
     }
 
     /// Inventory a verified reading equality, including every retained proof premise.
@@ -50,12 +70,32 @@ impl Cas {
         witness: &VerifiedWitness,
         budget: &mut Budget,
     ) -> Result<DependencyInventory, Fault> {
-        budget.with_witness_memo_mode(true, |budget| {
+        if !budget.work_prepaid() {
+            budget.with_work_phase("cas.reading-inventory", "witness entry", |budget| {
+                budget.work(1, AT)
+            })?;
+        }
+        let mut visits = 0_u64;
+        let result = budget.with_witness_memo_mode(true, |budget| {
             self.inventory_limits(budget, |budget| {
+                if !budget.work_prepaid() {
+                    budget.with_work_phase(
+                        "cas.reading-inventory",
+                        "witness remainder",
+                        |budget| budget.work(1, AT),
+                    )?;
+                }
                 let table = self.reading_witness_table(witness, budget)?;
-                build(self, witness.proof(), table, budget)
+                build(self, witness.proof(), table, &mut visits, budget)
             })
-        })
+        });
+        tracing::event!(name: "nrz.layout", target: "nrz::work", tracing::Level::TRACE,
+            family = "cas.reading-inventory", operation = "witness dependencies",
+            tariff_revision = 1_u64, phase = "build", action = "record-visit",
+            count = visits, unit = "records",
+            outcome = if result.is_ok() { "completed" } else { "refused" },
+            complete = true, loss = false);
+        result
     }
 
     /// Authenticate every retained witness field against its graph-owned application.
@@ -118,7 +158,7 @@ fn compare_witness(
     budget: &mut Budget,
 ) -> Result<(), Fault> {
     let (records, root, rules, assigned) = table;
-    let meter = super::inventory_budget::table_meter(records, assigned, budget)?;
+    let meter = super::inventory_budget::table_meter(records, assigned, budget, true)?;
     let actual = meter.run(budget, |budget| {
         envelope(records, *root, rules, crate::wire::MAGIC, budget)
     })?;

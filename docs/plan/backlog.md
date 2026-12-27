@@ -326,7 +326,7 @@ Completed: (`sec:nrz:work-observation-scale-evidence`) prices the 20 local sites
 
 **Step (Implement proof inventory symbolic Work)** · `step:nrz:backlog-work-proof-inventories-pilot`
 
-Implement (`sec:nrz:work-observation-proof-inventories`) with distinct citation and reading inventory owners, explicit meter-call ownership, retained witness-authentication children and cumulative storage bounds. Reconcile composed Work/byte controls and mirrored observations in parallel with LC closing, adding no closing prerequisite.
+Completed: Distinct citation and reading-inventory owners pay supplied root tariffs under (`sec:nrz:work-observation-proof-inventories`). Explicit meter-call ownership retains witness-authentication children and cumulative concrete storage bounds; composed Work controls are reconciled without adding an LC closing prerequisite.
 
 **Step (Implement defined-total symbolic Work)** · `step:nrz:backlog-work-defined-total-pilot`
 

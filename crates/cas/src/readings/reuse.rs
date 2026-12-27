@@ -141,7 +141,7 @@ impl Cas {
             let root =
                 Entity::conclusion(None, judgment, application.conditions.hypotheses.clone());
             let (records, root, rules, assigned) = indexed_table(self, root, budget)?;
-            let meter = super::inventory_budget::table_meter(&records, &assigned, budget)?;
+            let meter = super::inventory_budget::table_meter(&records, &assigned, budget, true)?;
             let bytes = meter.run(budget, |budget| {
                 let body = envelope(records, root, &rules, b"NRZJDG04", budget)?;
                 let previous = budget.reserve_temporary(size(body.len(), AT)?, AT)?;

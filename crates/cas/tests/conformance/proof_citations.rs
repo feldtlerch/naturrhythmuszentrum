@@ -142,7 +142,7 @@ fn proof_citation_extraction_boundaries() -> TestResult {
     let (fixture, witness) = composition()?;
     let before = fixture.cas.canonical_snapshot(&mut budget()?)?;
     let bytes = payload()?;
-    let required = bytes + 61;
+    let required = 2;
     let mut measured = budget()?;
     fixture
         .cas

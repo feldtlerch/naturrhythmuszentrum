@@ -218,9 +218,9 @@ fn source_full_polynomial_degree() -> TestResult {
             [188, 17, 18]
         })
         .zip(if exponent == 0 {
-            [[61_266, 19_003], [51_026, 3476], [51_026, 3476]]
+            [[60_129, 19_003], [49_889, 3476], [49_889, 3476]]
         } else {
-            [[557_316, 497_963], [363_516, 129_511], [363_516, 130_599]]
+            [[556_179, 497_963], [362_379, 129_511], [362_379, 130_599]]
         }) {
             let before = f.base.cas.canonical_snapshot(&mut default_budget()?)?;
             let mut measurements = Vec::new();

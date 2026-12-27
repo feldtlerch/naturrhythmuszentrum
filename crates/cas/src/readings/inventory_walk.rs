@@ -7,7 +7,7 @@ use super::inventory_model::DependencyPremiseKind;
 use super::{AT, AffineMap, EntryIndex, check, invalid, syntax};
 use crate::budget::{Budget, BudgetKind};
 use crate::error::{Fault, InvalidCode};
-use crate::graph::{LogicalId, size};
+use crate::graph::LogicalId;
 use crate::model::{AtomicSort, Operator, Sort};
 
 impl Assembly<'_> {
@@ -24,7 +24,6 @@ impl Assembly<'_> {
                 .checked_add(1)
                 .ok_or_else(|| invalid(InvalidCode::ReadingShape))?;
             budget.check(BudgetKind::Depth, depth, AT)?;
-            budget.work(1, AT)?;
             let value = self.cas.state.expression(current, budget)?;
             if !value.scope.is_empty() || value.space.is_some() {
                 return Err(invalid(InvalidCode::ReadingDefinition));
@@ -114,10 +113,6 @@ impl Assembly<'_> {
         } else {
             super::selection::rectangle(&value.sort)?.1
         };
-        budget.work(
-            u64::from(demand.inputs()).saturating_mul(u64::from(demand.outputs())),
-            AT,
-        )?;
         for column in 0..demand.inputs() {
             let mut read = false;
             for row in 0..demand.outputs() {
@@ -142,7 +137,6 @@ impl Assembly<'_> {
                     .ok_or_else(|| invalid(InvalidCode::Reference))?
                     .value
                     .entries;
-                budget.work(size(retained.len(), AT)?, AT)?;
                 if !retained.contains(&entry) {
                     self.meter.push(retained, entry, budget)?;
                 }
