@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Physical counts retain exact data, structural proof or selected-snapshot provenance.
 
-use super::decision_admission::{physical_source, specification};
+use super::decision_admission::{grow_unrelated_graph, physical_source, specification};
 use super::decision_fixture::{fixture, ledger, signed_fixture};
 use crate::testing::declarations::TestResult;
 use nrz_bindings::{
@@ -18,12 +18,20 @@ use std::sync::{Arc, Mutex};
 
 /// Reuse the nominal physically checked complete-period decision.
 fn selected() -> TestResult<SelectedDecision> {
+    selected_with_extra(false)
+}
+
+/// Construct the same selected request with optional unrelated graph growth.
+fn selected_with_extra(extra: bool) -> TestResult<SelectedDecision> {
     let physical = DecisionExpression::declared(
         physical_source("LC nominal reference", false)?,
         "quotient",
         &mut ledger()?,
     )?;
     let mut source = fixture(false, "3", "10/Pi")?;
+    if extra {
+        grow_unrelated_graph(&mut source.frame.cas)?;
+    }
     let case = IntegerDecisionCase::declare(
         &source.frame.cas,
         physical,
@@ -53,10 +61,24 @@ fn descriptor(domain: CountDomain) -> TestResult<Descriptor> {
 
 /// An exact data declaration requires neither floor cases nor numerical evidence.
 fn declared(value: &str, domain: CountDomain) -> TestResult<Rc<CheckedDeclarations>> {
+    declared_with_extra(value, domain, false)
+}
+
+/// A separate declaration supplies unrelated retained-store growth for local tariff controls.
+fn declared_with_extra(
+    value: &str,
+    domain: CountDomain,
+    extra: bool,
+) -> TestResult<Rc<CheckedDeclarations>> {
+    let names: &[&str] = if extra {
+        &["cycles", "other"]
+    } else {
+        &["cycles"]
+    };
     let mut owner = Context::with_real_symbols(
         Registry::new(ExponentPolicy::Rational),
         nrz_bindings::Limits::default(),
-        &["cycles"],
+        names,
     )?;
     owner.declare(
         "cycles".into(),
@@ -69,12 +91,33 @@ fn declared(value: &str, domain: CountDomain) -> TestResult<Rc<CheckedDeclaratio
             },
         },
     )?;
+    if extra {
+        owner.declare(
+            "other".into(),
+            Declaration::Constant {
+                descriptor: descriptor(domain)?,
+                value: Rational::parse("9", &mut ledger()?)?,
+                evidence: Evidence {
+                    source: "other exact tally".into(),
+                    assurance: "independent declaration".into(),
+                },
+            },
+        )?;
+    }
     Ok(Rc::new(owner.freeze()?))
 }
 
 /// Only reflexivity is checked; the existing fixture supplies syntax, never a decision proof.
 fn proved(value: &str) -> TestResult<(Rc<Cas>, Handle, VerifiedWitness)> {
+    proved_with_extra(value, false)
+}
+
+/// Construct the same structural proof with optional unrelated graph growth.
+fn proved_with_extra(value: &str, extra: bool) -> TestResult<(Rc<Cas>, Handle, VerifiedWitness)> {
     let mut source = fixture(false, value, value)?;
+    if extra {
+        grow_unrelated_graph(&mut source.frame.cas)?;
+    }
     let Statement::IntegerSelection(selection) =
         &source.steps.last().ok_or("missing syntax")?.conclusion
     else {
@@ -128,9 +171,9 @@ fn bindings_count_descriptor_routes() -> TestResult {
     )?;
     assert_eq!(count.value(), 3);
     assert!(matches!(count.evidence(), CountEvidence::Proved { .. }));
-    assert_eq!(decided_work.usage().work, 59);
-    assert_eq!(declared_work.usage().work, 96);
-    assert_eq!(proved_work.usage().work, 94);
+    assert_eq!(decided_work.usage().work, 60);
+    assert_eq!(declared_work.usage().work, 97);
+    assert_eq!(proved_work.usage().work, 96);
     Ok(())
 }
 
@@ -342,12 +385,12 @@ fn bindings_count_work_boundaries() -> TestResult {
     let (graph, value, witness) = proved("3")?;
     let before = graph.counts();
     for (route, work, accepted) in [
-        (0, 76, true),
-        (0, 75, false),
-        (1, 113, true),
-        (1, 112, false),
-        (2, 111, true),
-        (2, 110, false),
+        (0, 77, true),
+        (0, 76, false),
+        (1, 114, true),
+        (1, 113, false),
+        (2, 113, true),
+        (2, 112, false),
     ] {
         let mut budget = nrz_bindings::Budget::new(nrz_bindings::Limits {
             work,
@@ -564,7 +607,7 @@ fn bindings_signed_count_capacity() -> TestResult {
 /// ´claim:bindings:signed-count-work-boundaries´ Declared, proved and selected negative counts retain their evidence at measured Work and storage boundaries while one-below refusals preserve original owners and prior spending.
 #[test]
 fn bindings_signed_count_work_boundaries() -> TestResult {
-    for (route, needed, bytes) in [(0, 97, 2_074), (1, 95, 7_444), (2, 89, 2_068)] {
+    for (route, needed, bytes) in [(0, 96, 2_074), (1, 95, 7_444), (2, 89, 2_068)] {
         for boundary in 0..3 {
             for accepted in [true, false] {
                 let owner = declared("-1", CountDomain::SIGNED)?;
@@ -657,5 +700,189 @@ fn bindings_signed_count_family_domain() -> TestResult {
             .value(),
         -1
     );
+    Ok(())
+}
+
+/// Declared, selected and proved counts preserve Work under diagnostic observation.
+/// ´test:integration:bindings-count-unrelated-observation´
+#[test]
+fn bindings_count_unrelated_observation() -> TestResult {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    struct Enabled(Arc<AtomicUsize>);
+    impl tracing::Subscriber for Enabled {
+        fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+            true
+        }
+        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+        fn event(&self, event: &tracing::Event<'_>) {
+            if event.metadata().name() == "nrz.layout" {
+                self.0.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        fn enter(&self, _: &tracing::span::Id) {}
+        fn exit(&self, _: &tracing::span::Id) {}
+    }
+    let run = || -> TestResult<[(bool, u64); 4]> {
+        let attempt = |extra: bool, limit: u64| -> TestResult<(bool, u64)> {
+            let owner = declared_with_extra("3", CountDomain::NONNEGATIVE, extra)?;
+            let mut budget = nrz_bindings::Budget::new(nrz_bindings::Limits {
+                work: limit,
+                ..nrz_bindings::Limits::default()
+            })?;
+            budget.work(17, nrz_cas::Location::new("prior declared count"))?;
+            let result = CountDescriptor::declared(owner, "cycles", 3, &mut budget);
+            if limit == 114 {
+                assert_eq!(result?.value(), 3);
+            } else {
+                assert!(matches!(
+                    result,
+                    Err(nrz_bindings::DecisionError::Algebra(fault)) if matches!(
+                        fault.kind,
+                        nrz_cas::FaultKind::Exhausted {
+                            budget: nrz_cas::limits::BudgetKind::Work,
+                            ..
+                        }
+                    )
+                ));
+            }
+            Ok((limit == 114, budget.usage().work))
+        };
+        Ok([
+            attempt(false, 114)?,
+            attempt(true, 114)?,
+            attempt(false, 113)?,
+            attempt(true, 113)?,
+        ])
+    };
+    let events = Arc::new(AtomicUsize::new(0));
+    let enabled = tracing::subscriber::with_default(Enabled(Arc::clone(&events)), || {
+        tracing::callsite::rebuild_interest_cache();
+        run()
+    })?;
+    assert!(events.load(Ordering::Relaxed) > 0);
+    let disabled =
+        tracing::subscriber::with_default(tracing::subscriber::NoSubscriber::new(), run)?;
+    assert_eq!(enabled, disabled);
+    assert_eq!(enabled[0], enabled[1]);
+    assert_eq!(enabled[2], enabled[3]);
+    assert_eq!(enabled[0], (true, 114));
+    let enabled = tracing::subscriber::with_default(Enabled(Arc::clone(&events)), || {
+        tracing::callsite::rebuild_interest_cache();
+        observed_other_count_routes(false)
+    })?;
+    let grown = tracing::subscriber::with_default(Enabled(Arc::clone(&events)), || {
+        observed_other_count_routes(true)
+    })?;
+    let disabled =
+        tracing::subscriber::with_default(tracing::subscriber::NoSubscriber::new(), || {
+            observed_other_count_routes(false)
+        })?;
+    assert_eq!(enabled, disabled);
+    assert_eq!(enabled, grown);
+    Ok(())
+}
+
+/// Compare selected and proved requests after independent graph growth.
+fn observed_other_count_routes(extra: bool) -> TestResult<Vec<(bool, u64)>> {
+    let selected = selected_with_extra(extra)?;
+    let (graph, value, witness) = proved_with_extra("3", extra)?;
+    let mut results = Vec::new();
+    for (route, limit) in [(0, 77), (0, 76), (1, 113), (1, 112)] {
+        let mut budget = nrz_bindings::Budget::new(nrz_bindings::Limits {
+            work: limit,
+            ..nrz_bindings::Limits::default()
+        })?;
+        budget.work(17, nrz_cas::Location::new("prior observed count"))?;
+        let result = if route == 0 {
+            selected.count(3, &mut budget)
+        } else {
+            CountDescriptor::proved(
+                Rc::clone(&graph),
+                value.clone(),
+                descriptor(CountDomain::NONNEGATIVE)?,
+                witness.clone(),
+                3,
+                &mut budget,
+            )
+        };
+        assert_eq!(result.is_ok(), limit == 77 || limit == 113);
+        results.push((result.is_ok(), budget.usage().work));
+    }
+    Ok(results)
+}
+
+/// Count construction keeps prior Work across refused entry and atomic remainder.
+/// ´test:integration:bindings-count-entry-remainder-prefixes´
+#[test]
+fn bindings_count_entry_remainder_prefixes() -> TestResult {
+    let owner = declared("3", CountDomain::NONNEGATIVE)?;
+    for (limit, spent, accepted) in [(17, 17, false), (18, 18, false), (114, 114, true)] {
+        let mut budget = nrz_bindings::Budget::new(nrz_bindings::Limits {
+            work: limit,
+            ..nrz_bindings::Limits::default()
+        })?;
+        budget.work(17, nrz_cas::Location::new("prior count prefix"))?;
+        let result = CountDescriptor::declared(Rc::clone(&owner), "cycles", 3, &mut budget);
+        if accepted {
+            assert_eq!(result?.value(), 3);
+        } else {
+            assert!(matches!(
+                result,
+                Err(nrz_bindings::DecisionError::Algebra(fault)) if matches!(
+                    fault.kind,
+                    nrz_cas::FaultKind::Exhausted {
+                        budget: nrz_cas::limits::BudgetKind::Work,
+                        ..
+                    }
+                )
+            ));
+        }
+        assert_eq!(budget.usage().work, spent);
+    }
+    let mut budget = nrz_bindings::Budget::new(nrz_bindings::Limits {
+        work: 18,
+        ..nrz_bindings::Limits::default()
+    })?;
+    budget.work(17, nrz_cas::Location::new("prior malformed count"))?;
+    assert!(matches!(
+        CountDescriptor::declared(owner, "absent", 3, &mut budget),
+        Err(nrz_bindings::DecisionError::CountKind)
+    ));
+    assert_eq!(budget.usage().work, 18);
+    let selected = selected()?;
+    let (graph, value, witness) = proved("3")?;
+    for (route, limit, spent) in [(0, 17, 17), (0, 18, 18), (1, 17, 17), (1, 18, 18)] {
+        let mut budget = nrz_bindings::Budget::new(nrz_bindings::Limits {
+            work: limit,
+            ..nrz_bindings::Limits::default()
+        })?;
+        budget.work(17, nrz_cas::Location::new("prior count route"))?;
+        let result = if route == 0 {
+            selected.count(3, &mut budget)
+        } else {
+            CountDescriptor::proved(
+                Rc::clone(&graph),
+                value.clone(),
+                descriptor(CountDomain::NONNEGATIVE)?,
+                witness.clone(),
+                3,
+                &mut budget,
+            )
+        };
+        assert!(matches!(
+            result,
+            Err(nrz_bindings::DecisionError::Algebra(fault)) if matches!(
+                fault.kind,
+                nrz_cas::FaultKind::Exhausted {
+                    budget: nrz_cas::limits::BudgetKind::Work, ..
+                }
+            )
+        ));
+        assert_eq!(budget.usage().work, spent);
+    }
     Ok(())
 }

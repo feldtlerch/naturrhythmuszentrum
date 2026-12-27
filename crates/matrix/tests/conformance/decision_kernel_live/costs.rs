@@ -10,7 +10,7 @@ use nrz_bindings::readings::algebra::{
     limits::BudgetKind,
     syntax::Constant,
 };
-use nrz_bindings::{Budget, DecisionInputs, Limits};
+use nrz_bindings::{Budget, DecisionError, DecisionInputs, Limits};
 use nrz_matrix::{FrozenRatioKernel, Heap, HeapLimits, LiveDecisionError, ValueBinding};
 use nrz_scalar::ArithmeticContext;
 use std::cmp::Ordering;
@@ -170,7 +170,7 @@ fn kernel_live_selection_work_boundary() -> TestResult {
 /// ´claim:matrix:kernel-live-preparation-work-boundary´
 #[test]
 fn kernel_live_preparation_work_boundary() -> TestResult {
-    for work in [296, 295] {
+    for work in [106, 105] {
         let mut source = Fixture::new()?;
         let trace = source.trace(&mut ledger()?)?;
         let witness = select(&mut source.source, &trace, &mut ledger()?)?;
@@ -185,17 +185,17 @@ fn kernel_live_preparation_work_boundary() -> TestResult {
             witness,
             &mut budget,
         );
-        if work == 296 {
+        if work == 106 {
             result?;
             assert_eq!(budget.usage().work, work);
         } else {
-            let Err(LiveDecisionError::Admission(fault)) = result else {
-                panic!("native preparation must exhaust before selection ownership");
+            let Err(LiveDecisionError::Admission(cause)) = result else {
+                panic!("native preparation must name count-domain Work exhaustion");
             };
-            let nrz_bindings::DecisionError::Algebra(fault) = *fault else {
-                panic!("native preparation must name Work exhaustion");
+            let DecisionError::Units(nrz_bindings::UnitError::Arithmetic(fault)) = *cause else {
+                panic!("native preparation must name count-domain Work exhaustion");
             };
-            exhausted(&fault, work, 296);
+            exhausted(&fault, work, 106);
             assert!(budget.usage().work >= 17);
         }
         assert_eq!(budget.limits(), &limits);

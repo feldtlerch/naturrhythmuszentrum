@@ -46,34 +46,56 @@ impl IntegerDecisionCase {
     /// Refuses inputs without declared families, points, counts and caller resource exhaustion.
     /// No association or mutation of the original declaration graph survives refusal.
     pub fn associate_inputs(&self, budget: &mut Budget) -> Result<DecisionInputs, DecisionError> {
+        budget.work(1, storage::AT)?;
         let source = self.source();
         let original = source.owner().checked(source.name())?;
+        let inventory = original.declarations();
+        let slots = u64::try_from(inventory.len()).map_err(|_| DecisionError::Capacity)?;
+        let names = inventory.keys().try_fold(0_u64, |total, name| {
+            let length = u64::try_from(name.len()).map_err(|_| DecisionError::Capacity)?;
+            total.checked_add(length).ok_or(DecisionError::Capacity)
+        })?;
+        let remainder = 1_u64
+            .checked_add(slots)
+            .and_then(|value| value.checked_add(names))
+            .ok_or(DecisionError::Capacity)?;
+        budget.work(remainder, storage::AT)?;
         let mut bytes = 128_u64;
         let mut count = 0_usize;
-        for (name, declaration) in original.declarations() {
-            budget.work(1, storage::AT)?;
-            match declaration {
-                Declaration::Constant { descriptor, .. }
-                | Declaration::Input { descriptor, .. }
-                    if descriptor.role() == Role::Difference
-                        && descriptor.kind().count_domain().is_none()
-                        && (matches!(declaration, Declaration::Constant { .. })
-                            || source.input_families().iter().any(|(key, _)| key == name)) =>
-                {
-                    count = count.checked_add(1).ok_or(DecisionError::Capacity)?;
-                    bytes = bytes
-                        .checked_add(
-                            u64::try_from(name.len()).map_err(|_| DecisionError::Capacity)?,
-                        )
-                        .and_then(|value| value.checked_add(128))
-                        .ok_or(DecisionError::Capacity)?;
+        let mut visits = 0_u64;
+        let checked: Result<(), DecisionError> = (|| {
+            for (name, declaration) in original.declarations() {
+                visits = visits.saturating_add(1);
+                match declaration {
+                    Declaration::Constant { descriptor, .. }
+                    | Declaration::Input { descriptor, .. }
+                        if descriptor.role() == Role::Difference
+                            && descriptor.kind().count_domain().is_none()
+                            && (matches!(declaration, Declaration::Constant { .. })
+                                || source.input_families().iter().any(|(key, _)| key == name)) =>
+                    {
+                        count = count.checked_add(1).ok_or(DecisionError::Capacity)?;
+                        bytes = bytes
+                            .checked_add(
+                                u64::try_from(name.len()).map_err(|_| DecisionError::Capacity)?,
+                            )
+                            .and_then(|value| value.checked_add(128))
+                            .ok_or(DecisionError::Capacity)?;
+                    }
+                    Declaration::Derived(_) => {}
+                    _ => return Err(DecisionError::Source),
                 }
-                Declaration::Derived(_) => {}
-                _ => return Err(DecisionError::Source),
             }
-        }
+            Ok(())
+        })();
+        tracing::event!(name: "nrz.layout", target: "nrz::work", tracing::Level::TRACE,
+            family = "bindings.decision", operation = "input association",
+            tariff_revision = 1_u64, phase = "inspection", action = "declaration-visit",
+            count = visits, unit = "declarations",
+            outcome = if checked.is_ok() { "completed" } else { "refused" },
+            complete = true, loss = false);
+        checked?;
         storage::retained(bytes, budget)?;
-        budget.work(bytes, storage::AT)?;
         let mut operands = Vec::new();
         operands
             .try_reserve_exact(count)
@@ -122,7 +144,7 @@ impl DecisionInputs {
         budget: &mut Budget,
     ) -> Result<(), DecisionError> {
         case.validate_attachment(&self.0.case.attachment(), budget)?;
-        authenticate(&self.0.operands, symbols, budget)
+        authenticate_scalar(&self.0.operands, symbols, budget)
     }
 }
 
@@ -191,12 +213,38 @@ pub(super) fn authenticate(
     symbols: &[&BindingSymbols],
     budget: &mut Budget,
 ) -> Result<(), DecisionError> {
+    authenticate_with_mode(operands, symbols, false, budget)
+}
+
+/// A scalar input set prepays the complete supplied symbol inventory.
+fn authenticate_scalar(
+    operands: &[DecisionOperand],
+    symbols: &[&BindingSymbols],
+    budget: &mut Budget,
+) -> Result<(), DecisionError> {
+    authenticate_with_mode(operands, symbols, true, budget)
+}
+
+/// Preserve the lattice path's realized comparison schedule.
+fn authenticate_with_mode(
+    operands: &[DecisionOperand],
+    symbols: &[&BindingSymbols],
+    scalar: bool,
+    budget: &mut Budget,
+) -> Result<(), DecisionError> {
     budget.work(1, storage::AT)?;
     if symbols.len() != operands.len() {
         return Err(DecisionError::Association);
     }
+    if scalar {
+        let count = u64::try_from(symbols.len()).map_err(|_| DecisionError::Capacity)?;
+        let remainder = count.checked_mul(3).ok_or(DecisionError::Capacity)?;
+        budget.work(remainder, storage::AT)?;
+    }
     for (actual, expected) in symbols.iter().zip(operands) {
-        budget.work(3, storage::AT)?;
+        if !scalar {
+            budget.work(3, storage::AT)?;
+        }
         if actual.value() != expected.symbols.value()
             || actual.bound() != expected.symbols.bound()
             || actual.error() != expected.symbols.error()

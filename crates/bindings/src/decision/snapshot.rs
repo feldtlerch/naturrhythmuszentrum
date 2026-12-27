@@ -50,19 +50,71 @@ impl IntegerDecisionCase {
         budget: &mut Budget,
     ) -> Result<SelectedDecision, DecisionError> {
         let before = budget.usage();
+        budget.work(1, storage::AT)?;
         self.validate_attachment(&attachment, budget)?;
         let authority = graph.lock().map_err(|_| DecisionError::GraphPoisoned)?;
         let (selection, enclosure) = authority.integer_selection_evidence(&witness, budget)?;
-        budget.work(self.0.comparison, storage::AT)?;
         let expected = &self.0.specification;
-        if selection.family != expected.family
-            || enclosure.target != expected.target
-            || enclosure.context != expected.context
-            || enclosure.input_family != expected.family.domain
-        {
+        let mut i = 4_u64
+            .checked_add(u64::from(expected.family.lower.is_some()))
+            .and_then(|value| value.checked_add(u64::from(expected.family.upper.is_some())))
+            .and_then(|value| value.checked_add(u64::try_from(expected.parameters.len()).ok()?))
+            .ok_or(DecisionError::Capacity)?;
+        let mut b = 0_u64;
+        if let Some(domain) = &expected.family.count {
+            for value in [&domain.lower, &domain.upper].into_iter().flatten() {
+                let (top, bottom) = value.component_bits();
+                b = b
+                    .checked_add(top.div_ceil(8))
+                    .and_then(|value| value.checked_add(bottom.div_ceil(8)))
+                    .ok_or(DecisionError::Capacity)?;
+            }
+        }
+        if let nrz_cas::decision::EnclosureOrigin::ScalarKernel(certificate) = &enclosure.origin {
+            i = i
+                .checked_add(
+                    u64::try_from(certificate.records.len())
+                        .map_err(|_| DecisionError::Capacity)?,
+                )
+                .ok_or(DecisionError::Capacity)?;
+            for record in &certificate.records {
+                let values = match &record.law {
+                    nrz_cas::decision::ScalarKernelLaw::Family(input) => {
+                        [&input.family.lower, &input.family.upper]
+                    }
+                    nrz_cas::decision::ScalarKernelLaw::Reading(reading) => {
+                        [&reading.scale, &reading.offset]
+                    }
+                    _ => continue,
+                };
+                for value in values {
+                    let (top, bottom) = value.component_bits();
+                    b = b
+                        .checked_add(top.div_ceil(8))
+                        .and_then(|value| value.checked_add(bottom.div_ceil(8)))
+                        .ok_or(DecisionError::Capacity)?;
+                }
+            }
+        }
+        let remainder = 2_u64
+            .checked_add(i)
+            .and_then(|value| value.checked_add(b))
+            .ok_or(DecisionError::Capacity)?;
+        budget.work(remainder, storage::AT)?;
+        let same_question = selection.family == expected.family
+            && enclosure.target == expected.target
+            && enclosure.context == expected.context
+            && enclosure.input_family == expected.family.domain;
+        tracing::event!(name: "nrz.layout", target: "nrz::work", tracing::Level::TRACE,
+            family = "bindings.decision", operation = "snapshot admission",
+            tariff_revision = 1_u64, phase = "inspection", action = "identity-comparison",
+            count = 1_u64, unit = "records",
+            outcome = if same_question { "completed" } else { "refused" },
+            complete = true, loss = false);
+        if !same_question {
             return Err(DecisionError::Case);
         }
-        super::family::authenticate(self.source(), enclosure, budget)?;
+        super::family::authenticate(self.source(), enclosure)?;
         let (operator, sort) = authority.expression(&selection.value, budget)?;
         let Operator::Rational(value) = operator else {
             return Err(DecisionError::Case);
@@ -81,10 +133,6 @@ impl IntegerDecisionCase {
             .and_then(|size| size.checked_add(256))
             .ok_or(DecisionError::Capacity)?;
         storage::retained(bytes, budget)?;
-        budget.work(
-            storage::rational_bytes(value).saturating_add(8),
-            storage::AT,
-        )?;
         let value = value.clone();
         drop(authority);
         Ok(SelectedDecision(Rc::new(Data {

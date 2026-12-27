@@ -14,9 +14,9 @@ use crate::{Dimension, ExponentPolicy, UnitError};
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub struct CountDomain {
     /// Optional inclusive mathematical lower bound.
-    minimum: Option<i64>,
+    pub(crate) minimum: Option<i64>,
     /// Optional inclusive mathematical upper bound.
-    maximum: Option<i64>,
+    pub(crate) maximum: Option<i64>,
 }
 
 impl CountDomain {

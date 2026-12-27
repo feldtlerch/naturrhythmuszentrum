@@ -33,8 +33,6 @@ pub(crate) struct CaseData {
     pub(crate) source: DecisionExpression,
     /// Complete declared mathematical and physical interface.
     pub(crate) specification: IntegerDecisionSpec,
-    /// Conservative bounded comparison allowance for the complete family value.
-    pub(crate) comparison: u64,
 }
 
 /// One immutable declared case; cloning retains the original declaration identity.
@@ -63,10 +61,7 @@ impl IntegerDecisionCase {
         specification: IntegerDecisionSpec,
         budget: &mut Budget,
     ) -> Result<Self, DecisionError> {
-        if source.exact().is_none() {
-            return Err(DecisionError::Source);
-        }
-        Self::checked(cas, source, specification, budget)
+        Self::checked(cas, source, specification, false, budget)
     }
 
     /// Declare an original quotient under an explicit physical input-family correspondence.
@@ -78,10 +73,7 @@ impl IntegerDecisionCase {
         specification: IntegerDecisionSpec,
         budget: &mut Budget,
     ) -> Result<Self, DecisionError> {
-        if source.input_families().is_empty() {
-            return Err(DecisionError::Source);
-        }
-        Self::checked(cas, source, specification, budget)
+        Self::checked(cas, source, specification, true, budget)
     }
 
     /// Both source forms share the original case and parameter admission owner.
@@ -89,9 +81,14 @@ impl IntegerDecisionCase {
         cas: &Cas,
         source: DecisionExpression,
         specification: IntegerDecisionSpec,
+        family: bool,
         budget: &mut Budget,
     ) -> Result<Self, DecisionError> {
-        budget.work(8, storage::AT)?;
+        budget.work(1, storage::AT)?;
+        if (family && source.input_families().is_empty()) || (!family && source.exact().is_none()) {
+            return Err(DecisionError::Source);
+        }
+        budget.work(case_remainder(&specification)?, storage::AT)?;
         let Kind::Count(name, _) = specification.count.kind() else {
             return Err(DecisionError::CountKind);
         };
@@ -106,7 +103,6 @@ impl IntegerDecisionCase {
             .and_then(|value| value.checked_add(u64::try_from(name.len()).ok()?))
             .ok_or(DecisionError::Capacity)?;
         storage::retained(bytes, budget)?;
-        budget.work(bytes, storage::AT)?;
         let expected_domain = cas.admissible_region(&specification.context, budget)?;
         if expected_domain != specification.family.domain {
             return Err(DecisionError::Case);
@@ -123,25 +119,33 @@ impl IntegerDecisionCase {
                 return Err(DecisionError::Case);
             }
         }
-        for parameter in &specification.parameters {
-            let syntax = cas.describe_syntax(parameter, budget)?;
-            let (operator, sort) = cas.expression(parameter, budget)?;
-            let integer = matches!(operator, Operator::Rational(number) if number.is_integer());
-            if syntax.header != header
-                || !syntax.scope.is_empty()
-                || syntax.binding.is_some()
-                || sort != &Sort::Value(AtomicSort::Integer)
-                || !integer
-            {
-                return Err(DecisionError::Parameter);
+        let mut visits = 0_u64;
+        let checked: Result<(), DecisionError> = (|| {
+            for parameter in &specification.parameters {
+                visits = visits.saturating_add(1);
+                let syntax = cas.describe_syntax(parameter, budget)?;
+                let (operator, sort) = cas.expression(parameter, budget)?;
+                let integer = matches!(operator, Operator::Rational(number) if number.is_integer());
+                if syntax.header != header
+                    || !syntax.scope.is_empty()
+                    || syntax.binding.is_some()
+                    || sort != &Sort::Value(AtomicSort::Integer)
+                    || !integer
+                {
+                    return Err(DecisionError::Parameter);
+                }
             }
-        }
+            Ok(())
+        })();
+        tracing::event!(name: "nrz.layout", target: "nrz::work", tracing::Level::TRACE,
+            family = "bindings.decision", operation = "case declaration",
+            tariff_revision = 1_u64, phase = "inspection", action = "parameter-visit",
+            count = visits, unit = "parameters",
+            outcome = if checked.is_ok() { "completed" } else { "refused" },
+            complete = true, loss = false);
+        checked?;
         if let Some(expected) = source.exact() {
             let exact = ExactConstant::from_expression(cas, &specification.target, budget)?;
-            budget.work(
-                storage::constant_bytes(&exact).max(storage::constant_bytes(expected)),
-                storage::AT,
-            )?;
             if &exact != expected {
                 return Err(DecisionError::Target);
             }
@@ -165,7 +169,6 @@ impl IntegerDecisionCase {
         Ok(Self(Rc::new(CaseData {
             source,
             specification,
-            comparison,
         })))
     }
 
@@ -200,4 +203,32 @@ impl IntegerDecisionCase {
             Err(DecisionError::Attachment)
         }
     }
+}
+
+/// Count the supplied case handles, parameter slots and count-domain limbs.
+fn case_remainder(specification: &IntegerDecisionSpec) -> Result<u64, DecisionError> {
+    let h = 6_u64
+        .checked_add(u64::from(specification.family.lower.is_some()))
+        .and_then(|value| value.checked_add(u64::from(specification.family.upper.is_some())))
+        .ok_or(DecisionError::Capacity)?;
+    let i = u64::try_from(specification.parameters.len()).map_err(|_| DecisionError::Capacity)?;
+    let name = match specification.count.kind() {
+        Kind::Count(name, _) => Some(name.as_str()),
+        _ => None,
+    };
+    let mut b = u64::try_from(name.map_or(0, str::len)).map_err(|_| DecisionError::Capacity)?;
+    if let Some(domain) = &specification.family.count {
+        for value in [&domain.lower, &domain.upper].into_iter().flatten() {
+            let (top, bottom) = value.component_bits();
+            b = b
+                .checked_add(top.div_ceil(8))
+                .and_then(|value| value.checked_add(bottom.div_ceil(8)))
+                .ok_or(DecisionError::Capacity)?;
+        }
+    }
+    let remainder = h
+        .checked_add(i)
+        .and_then(|value| value.checked_add(b))
+        .ok_or(DecisionError::Capacity)?;
+    Ok(remainder)
 }

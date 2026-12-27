@@ -24,7 +24,6 @@ pub(super) fn check(
     for (name, reading) in readings {
         let size = metadata(reading)
             .saturating_add(u64::try_from(name.len()).map_err(|_| DecisionError::Capacity)?);
-        budget.work(size.saturating_add(5), storage::AT)?;
         if previous.is_some_and(|key| key >= name.as_str()) {
             return Err(DecisionError::Source);
         }
@@ -88,10 +87,8 @@ fn metadata(reading: &PhysicalReading) -> u64 {
 pub(super) fn authenticate(
     source: &DecisionExpression,
     value: &ScalarKernelReading,
-    budget: &mut Budget,
 ) -> Result<(), DecisionError> {
     for (_, reading) in source.input_readings() {
-        budget.work(metadata(reading), storage::AT)?;
         if reading.node() == &value.definition
             && reading.map().coefficients() == std::slice::from_ref(&value.scale)
             && reading.map().offsets() == std::slice::from_ref(&value.offset)

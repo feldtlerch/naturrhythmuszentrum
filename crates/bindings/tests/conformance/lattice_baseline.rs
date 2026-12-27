@@ -21,9 +21,9 @@ fn selected(budget: &mut Budget) -> TestResult<SelectedDecision> {
     let start = budget.usage().work;
     let model = DecisionExpression::declared(Rc::clone(&owner), "model", budget)?;
     assert_eq!(model.exact(), Some(&ExactConstant::one()));
-    assert_eq!(budget.usage().work - start, 34_759);
+    assert_eq!(budget.usage().work - start, 34_757);
     let physical = DecisionExpression::declared(owner, "quotient", budget)?;
-    assert_eq!(budget.usage().work - start, 116_218);
+    assert_eq!(budget.usage().work - start, 116_214);
     let mut source = fixture(false, "3", "10/Pi")?;
     let case = IntegerDecisionCase::declare(
         &source.frame.cas,
@@ -31,16 +31,16 @@ fn selected(budget: &mut Budget) -> TestResult<SelectedDecision> {
         specification(&source, CountDomain::NONNEGATIVE)?,
         budget,
     )?;
-    assert_eq!(budget.usage().work - start, 148_573);
+    assert_eq!(budget.usage().work - start, 145_383);
     let witness = source
         .frame
         .cas
         .check_proof(&source.context, &source.steps, budget)?;
-    assert_eq!(budget.usage().work - start, 148_576);
+    assert_eq!(budget.usage().work - start, 145_386);
     let graph = Arc::new(Mutex::new(source.frame.cas));
     let before = graph.lock().map_err(|_| "graph owner poisoned")?.counts();
     let result = case.admit(Arc::clone(&graph), witness, case.attachment(), budget)?;
-    assert_eq!(budget.usage().work - start, 148_784);
+    assert_eq!(budget.usage().work - start, 145_400);
     assert_eq!(
         graph.lock().map_err(|_| "graph owner poisoned")?.counts(),
         before
@@ -50,19 +50,19 @@ fn selected(budget: &mut Budget) -> TestResult<SelectedDecision> {
 
 /// The lattice implementation remeasures the scalar lifecycle, record closure and original-input association.
 /// ´test:integration:bindings-lattice-scalar-baseline´
-/// ´claim:bindings:lattice-scalar-baseline´ Four shared-signature symbol graphs and supplied-premise sizing account for `184_439` Work through association, with unchanged authentication and witness bytes.
+/// ´claim:bindings:lattice-scalar-baseline´ Four shared-signature symbol graphs and supplied-premise sizing account for `180_432` Work through association, with unchanged authentication and witness bytes.
 #[test]
 fn bindings_lattice_scalar_baseline() -> TestResult {
     let mut budget = ledger()?;
     let selected = selected(&mut budget)?;
     let count = selected.count(3, &mut budget)?;
     assert_eq!(count.value(), 3);
-    assert_eq!(budget.usage().work, 148_843);
+    assert_eq!(budget.usage().work, 145_460);
     assert_eq!(selected.retained_payload_bytes(), 13_842);
     assert_eq!(count.retained_payload_bytes(), 2_068);
     let case = selected.case();
     let associated = case.associate_inputs(&mut budget)?;
-    assert_eq!(budget.usage().work, 184_439);
+    assert_eq!(budget.usage().work, 180_432);
     assert_eq!(associated.retained_payload_bytes(), 17_858);
     let originals = associated
         .operands()
@@ -76,7 +76,7 @@ fn bindings_lattice_scalar_baseline() -> TestResult {
         .map(DecisionOperand::symbols)
         .collect::<Vec<_>>();
     associated.authenticate(case, &symbols, &mut budget)?;
-    assert_eq!(budget.usage().work, 184_453);
+    assert_eq!(budget.usage().work, 180_446);
     let graph = selected.cas()?;
     let before = graph.counts();
     let bytes = graph.export_witness(selected.witness(), &mut ledger()?)?;
@@ -117,7 +117,7 @@ fn bindings_lattice_scalar_association_work() -> TestResult {
     let selected = selected(&mut ledger()?)?;
     let case = selected.case();
     let before = case.source().owner().cas()?.counts();
-    for (work, accepted) in [(35_613, true), (35_612, false)] {
+    for (work, accepted) in [(34_989, true), (34_988, false)] {
         let mut budget = prior(work)?;
         let result = case.associate_inputs(&mut budget);
         if accepted {
@@ -158,10 +158,10 @@ fn bindings_lattice_scalar_association_work() -> TestResult {
 
 /// Complete lifecycle exhaustion and fresh replay publish no partial physical or CAS result.
 /// ´test:integration:bindings-lattice-scalar-cumulative-work´
-/// ´claim:bindings:lattice-scalar-cumulative-work´ The complete supplied-draft owner and shared-signature graphs require `184_470` Work with intact evidence and atomic one-below refusal.
+/// ´claim:bindings:lattice-scalar-cumulative-work´ The complete supplied-draft owner and shared-signature graphs require `180_463` Work with intact evidence and atomic one-below refusal.
 #[test]
 fn bindings_lattice_scalar_cumulative_work() -> TestResult {
-    for (work, accepted) in [(184_470, true), (184_469, false)] {
+    for (work, accepted) in [(180_463, true), (180_462, false)] {
         let mut budget = prior(work)?;
         let selected = selected(&mut budget)?;
         let before = selected.cas()?.counts();

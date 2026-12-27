@@ -61,7 +61,14 @@ impl SelectedDecision {
         capacity: u128,
         budget: &mut Budget,
     ) -> Result<CountDescriptor, DecisionError> {
+        budget.work(1, storage::AT)?;
         let descriptor = &self.case().specification().count;
+        budget.work(
+            1_u64
+                .checked_add(measure(descriptor, "")?)
+                .ok_or(DecisionError::Capacity)?,
+            storage::AT,
+        )?;
         let bytes = prepare(descriptor, budget)?;
         let value = if !self.value().is_negative() && self.value().component_bits().0 <= 64 {
             let capacity = u64::try_from(capacity).unwrap_or(u64::MAX);
@@ -92,14 +99,31 @@ impl CountDescriptor {
         capacity: u128,
         budget: &mut Budget,
     ) -> Result<Self, DecisionError> {
+        budget.work(1, storage::AT)?;
         let length = u64::try_from(name.len()).map_err(|_| DecisionError::Capacity)?;
-        budget.work(length.saturating_add(1), storage::AT)?;
+        let supplied = owner.declarations().get(name);
+        tracing::event!(name: "nrz.layout", target: "nrz::work", tracing::Level::TRACE,
+            family = "bindings.decision", operation = "declared count",
+            tariff_revision = 1_u64, phase = "inspection", action = "declaration-visit",
+            count = 1_u64, unit = "declarations",
+            outcome = if matches!(supplied, Some(Declaration::Constant { .. })) {
+                "completed"
+            } else {
+                "refused"
+            },
+            complete = true, loss = false);
         let Some(Declaration::Constant {
             descriptor, value, ..
-        }) = owner.declarations().get(name)
+        }) = supplied
         else {
             return Err(DecisionError::CountKind);
         };
+        budget.work(
+            1_u64
+                .checked_add(measure(descriptor, name)?)
+                .ok_or(DecisionError::Capacity)?,
+            storage::AT,
+        )?;
         let retained = prepare(descriptor, budget)?;
         descriptor
             .kind()
@@ -137,6 +161,13 @@ impl CountDescriptor {
         capacity: u128,
         budget: &mut Budget,
     ) -> Result<Self, DecisionError> {
+        budget.work(1, storage::AT)?;
+        budget.work(
+            2_u64
+                .checked_add(measure(&descriptor, "")?)
+                .ok_or(DecisionError::Capacity)?,
+            storage::AT,
+        )?;
         let retained = prepare(&descriptor, budget)?;
         let Statement::Equality {
             left,
@@ -205,7 +236,7 @@ impl CountDescriptor {
 }
 
 /// A validated counted kind controls the interpretation before any executable conversion.
-fn prepare(descriptor: &Descriptor, budget: &mut Budget) -> Result<u64, DecisionError> {
+fn prepare(descriptor: &Descriptor, budget: &Budget) -> Result<u64, DecisionError> {
     let crate::Kind::Count(name, _) = descriptor.kind() else {
         return Err(DecisionError::CountKind);
     };
@@ -216,7 +247,6 @@ fn prepare(descriptor: &Descriptor, budget: &mut Budget) -> Result<u64, Decision
     let measure =
         u64::try_from(descriptor.measure().name().len()).map_err(|_| DecisionError::Capacity)?;
     let length = length.checked_add(measure).ok_or(DecisionError::Capacity)?;
-    budget.work(length.saturating_add(2), storage::AT)?;
     // Count descriptors have fixed zero dimensions, unit scale and zero offset.
     // This envelope covers their fixed rational records, limbs, wrapper and shared-owner handles.
     let retained = length.saturating_add(2_048);
@@ -230,30 +260,40 @@ fn structural(
     witness: &VerifiedWitness,
     budget: &mut Budget,
 ) -> Result<(), DecisionError> {
-    for citation in graph.proof_citations(witness.proof(), budget)? {
-        budget.work(1, storage::AT)?;
-        let numerical = citation
-            .auxiliary_schema(graph, budget)?
-            .is_some_and(|schema| {
-                matches!(
-                    schema.name,
-                    "decision.enclosure-membership" | "decision.integer-family-selection"
-                )
-            });
-        if numerical {
-            return Err(DecisionError::Case);
-        }
-        for assumption in citation.hypotheses {
-            budget.work(1, storage::AT)?;
-            if matches!(
-                assumption.kind,
-                nrz_cas::proof::HypothesisKind::CertifiedRegionMembership
-                    | nrz_cas::proof::HypothesisKind::IntegerSelection
-            ) {
+    let mut visits = 0_u64;
+    let checked: Result<(), DecisionError> = (|| {
+        for citation in graph.proof_citations(witness.proof(), budget)? {
+            visits = visits.saturating_add(1);
+            let numerical = citation
+                .auxiliary_schema(graph, budget)?
+                .is_some_and(|schema| {
+                    matches!(
+                        schema.name,
+                        "decision.enclosure-membership" | "decision.integer-family-selection"
+                    )
+                });
+            if numerical {
                 return Err(DecisionError::Case);
             }
+            for assumption in citation.hypotheses {
+                if matches!(
+                    assumption.kind,
+                    nrz_cas::proof::HypothesisKind::CertifiedRegionMembership
+                        | nrz_cas::proof::HypothesisKind::IntegerSelection
+                ) {
+                    return Err(DecisionError::Case);
+                }
+            }
         }
-    }
+        Ok(())
+    })();
+    tracing::event!(name: "nrz.layout", target: "nrz::work", tracing::Level::TRACE,
+        family = "bindings.decision", operation = "structural count",
+        tariff_revision = 1_u64, phase = "inspection", action = "citation-visit",
+        count = visits, unit = "citations",
+        outcome = if checked.is_ok() { "completed" } else { "refused" },
+        complete = true, loss = false);
+    checked?;
     Ok(())
 }
 
@@ -269,19 +309,42 @@ fn materialize(
             storage::AT,
         ))
     };
-    value.check(budget, storage::AT)?;
     budget.work(1, storage::AT)?;
+    value.check(budget, storage::AT)?;
+    let (top, bottom) = value.component_bits();
+    let extent = top
+        .div_ceil(8)
+        .checked_add(bottom.div_ceil(8))
+        .ok_or(DecisionError::Capacity)?;
+    budget.work(extent, storage::AT)?;
     if !value.is_integer() || value.component_bits().0 > 128 {
         return Err(refused());
     }
     let exact = value.exact_string(budget)?;
-    budget.work(
-        u64::try_from(exact.len()).map_err(|_| DecisionError::Capacity)?,
-        storage::AT,
-    )?;
     exact
         .parse::<i128>()
         .ok()
         .filter(|value| value.unsigned_abs() <= capacity)
         .ok_or_else(refused)
+}
+
+/// Count supplied names and count-domain endpoint limbs for a constructor.
+fn measure(descriptor: &Descriptor, source_name: &str) -> Result<u64, DecisionError> {
+    let crate::Kind::Count(kind_name, domain) = descriptor.kind() else {
+        return Err(DecisionError::CountKind);
+    };
+    let mut total = u64::try_from(source_name.len()).map_err(|_| DecisionError::Capacity)?;
+    for name in [kind_name.as_str(), descriptor.measure().name()] {
+        total = total
+            .checked_add(u64::try_from(name.len()).map_err(|_| DecisionError::Capacity)?)
+            .ok_or(DecisionError::Capacity)?;
+    }
+    for value in [domain.minimum, domain.maximum].into_iter().flatten() {
+        let bits = value.unsigned_abs().bit_width();
+        total = total
+            .checked_add(u64::from(bits.div_ceil(8)))
+            .and_then(|value| value.checked_add(1))
+            .ok_or(DecisionError::Capacity)?;
+    }
+    Ok(total)
 }

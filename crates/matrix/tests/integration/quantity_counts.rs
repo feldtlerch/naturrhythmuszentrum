@@ -315,7 +315,7 @@ fn quantity_count_storage_separates_continuous_meanings() -> TestResult {
 #[test]
 fn quantity_count_work_boundaries() -> TestResult {
     for (action, needed) in [
-        (0, 84),
+        (0, 85),
         (1, 1),
         (2, 227),
         (3, 227),
@@ -620,7 +620,7 @@ fn signed_ratio<P: nrz_scalar::Scalar + 'static>() -> TestResult {
 /// ´claim:matrix:quantity-signed-count-work-boundaries´ Signed construction, addition, subtraction, scaling, partition and ratio construction publish only at their measured Work boundaries and preserve prior spending on refusal.
 #[test]
 fn quantity_signed_count_work_boundaries() -> TestResult {
-    for (action, needed) in [(0, 95), (1, 228), (2, 228), (3, 227), (4, 227), (5, 996)] {
+    for (action, needed) in [(0, 94), (1, 228), (2, 228), (3, 227), (4, 227), (5, 996)] {
         for accepted in [true, false] {
             let context = context()?;
             let mut setup = Budget::new(Limits::default())?;

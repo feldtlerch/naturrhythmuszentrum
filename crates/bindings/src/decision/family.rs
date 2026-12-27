@@ -6,9 +6,9 @@ mod reading;
 use super::{DecisionError, DecisionExpression, IntegerDecisionSpec, storage};
 use crate::{CheckedDeclarations, Declaration, Kind, Role};
 use nrz_cas::{
-    Cas, ExactConstant, Handle,
+    Cas, ExactConstant, Handle, Rational,
     decision::{EnclosureOrigin, RationalEnclosure, ScalarKernelFamily, ScalarKernelLaw},
-    limits::Budget,
+    limits::{Budget, BudgetKind},
     syntax::Operator,
 };
 
@@ -23,6 +23,19 @@ pub(super) struct Inputs {
     pub(super) readings: Vec<(String, crate::readings::PhysicalReading)>,
 }
 
+/// The two admitted forms share one supplied family inventory.
+pub(super) enum Supplied {
+    /// Original source families without affine readings.
+    Original(Vec<(String, ScalarKernelFamily)>),
+    /// Original source families with explicit affine readings.
+    Mapped {
+        /// Explicit source boxes.
+        inputs: Vec<(String, ScalarKernelFamily)>,
+        /// Readings over those boxes.
+        readings: Vec<(String, crate::readings::PhysicalReading)>,
+    },
+}
+
 impl Inputs {
     /// Authenticate every varying original and prepay complete retained metadata before publishing.
     pub(super) fn check(
@@ -30,10 +43,26 @@ impl Inputs {
         owner: &CheckedDeclarations,
         name: &str,
         context: &Handle,
-        inputs: Vec<(String, ScalarKernelFamily)>,
-        readings: Vec<(String, crate::readings::PhysicalReading)>,
+        supplied: Supplied,
         budget: &mut Budget,
     ) -> Result<Self, DecisionError> {
+        budget.work(1, storage::AT)?;
+        let (inputs, readings, mapped) = match supplied {
+            Supplied::Original(inputs) => (inputs, Vec::new(), false),
+            Supplied::Mapped { inputs, readings } => (inputs, readings, true),
+        };
+        if mapped && readings.is_empty() {
+            return Err(DecisionError::Source);
+        }
+        let records = u64::try_from(inputs.len())
+            .map_err(|_| DecisionError::Capacity)?
+            .checked_add(u64::try_from(readings.len()).map_err(|_| DecisionError::Capacity)?)
+            .ok_or(DecisionError::Capacity)?;
+        budget.check(BudgetKind::Vertices, records, storage::AT)?;
+        budget.work(
+            family_remainder(name, &inputs, &readings, budget)?,
+            storage::AT,
+        )?;
         let original = owner.checked(name)?;
         let descriptor = original.descriptor();
         if descriptor.kind() != &Kind::Ratio
@@ -44,25 +73,36 @@ impl Inputs {
         }
         original_order(owner, name, budget)?;
         let mut count = 0;
-        for (key, declaration) in original.declarations() {
-            budget.work(1, storage::AT)?;
-            if matches!(declaration, Declaration::Input { .. }) {
-                let Some((actual, family)) = inputs.get(count) else {
-                    return Err(DecisionError::Source);
-                };
-                if key != actual {
-                    return Err(DecisionError::Source);
+        let mut visits = 0_u64;
+        let checked: Result<(), DecisionError> = (|| {
+            for (key, declaration) in original.declarations() {
+                visits = visits.saturating_add(1);
+                if matches!(declaration, Declaration::Input { .. }) {
+                    let Some((actual, family)) = inputs.get(count) else {
+                        return Err(DecisionError::Source);
+                    };
+                    if key != actual {
+                        return Err(DecisionError::Source);
+                    }
+                    let descriptor = declaration.descriptor().ok_or(DecisionError::Source)?;
+                    if descriptor.role() != Role::Difference
+                        || descriptor.kind().count_domain().is_some()
+                    {
+                        return Err(DecisionError::Source);
+                    }
+                    cas.check_scalar_kernel_family(context, family, budget)?;
+                    count += 1;
                 }
-                let descriptor = declaration.descriptor().ok_or(DecisionError::Source)?;
-                if descriptor.role() != Role::Difference
-                    || descriptor.kind().count_domain().is_some()
-                {
-                    return Err(DecisionError::Source);
-                }
-                cas.check_scalar_kernel_family(context, family, budget)?;
-                count += 1;
             }
-        }
+            Ok(())
+        })();
+        tracing::event!(name: "nrz.layout", target: "nrz::work", tracing::Level::TRACE,
+            family = "bindings.decision", operation = "family admission",
+            tariff_revision = 1_u64, phase = "inspection", action = "declaration-visit",
+            count = visits, unit = "declarations",
+            outcome = if checked.is_ok() { "completed" } else { "refused" },
+            complete = true, loss = false);
+        checked?;
         if count != inputs.len() {
             return Err(DecisionError::Source);
         }
@@ -79,7 +119,6 @@ impl Inputs {
             cas, owner, context, &inputs, &readings, budget,
         )?);
         storage::retained(bytes, budget)?;
-        budget.work(bytes, storage::AT)?;
         Ok(Self {
             context: context.clone(),
             families: inputs,
@@ -98,7 +137,6 @@ fn original_order<'a>(
         return Err(DecisionError::Source);
     };
     let graph = owner.cas()?;
-    budget.work(4, storage::AT)?;
     if graph.expression(&observable.expression.syntax, budget)?.0 != &Operator::Div {
         return Err(DecisionError::Source);
     }
@@ -145,7 +183,6 @@ pub(super) fn correspondence(
         return Err(DecisionError::Target);
     }
     for (name, target) in names.iter().zip(&operands) {
-        budget.work(1, storage::AT)?;
         if let Some((_, family)) = source.input_families().iter().find(|(key, _)| key == *name) {
             let mapped = source.input_readings().iter().find(|(key, _)| key == *name);
             let expected = mapped.map_or(&family.source, |(_, reading)| reading.node());
@@ -184,10 +221,6 @@ fn closed_operand(
         .scale()
         .mul(&value.clone().into(), budget)?;
     let actual = ExactConstant::from_expression(cas, target, budget)?;
-    budget.work(
-        storage::constant_bytes(&actual).max(storage::constant_bytes(&expected)),
-        storage::AT,
-    )?;
     if actual != expected {
         return Err(DecisionError::Target);
     }
@@ -198,7 +231,6 @@ fn closed_operand(
 pub(super) fn authenticate(
     source: &DecisionExpression,
     enclosure: &RationalEnclosure,
-    budget: &mut Budget,
 ) -> Result<(), DecisionError> {
     if source.input_families().is_empty() {
         return Ok(());
@@ -208,30 +240,94 @@ pub(super) fn authenticate(
     };
     let mut count = 0;
     let mut mapped = 0;
-    for record in &certificate.records {
-        budget.work(1, storage::AT)?;
-        if let ScalarKernelLaw::Reading(value) = &record.law {
-            reading::authenticate(source, value, budget)?;
-            mapped += 1;
-        }
-        if let ScalarKernelLaw::Family(input) = &record.law {
-            budget.work(
-                u64::try_from(source.input_families().len())
-                    .map_err(|_| DecisionError::Capacity)?,
-                storage::AT,
-            )?;
-            if !source
-                .input_families()
-                .iter()
-                .any(|(_, expected)| expected == &input.family)
-            {
-                return Err(DecisionError::Source);
+    let mut visits = 0_u64;
+    let checked: Result<(), DecisionError> = (|| {
+        for record in &certificate.records {
+            visits = visits.saturating_add(1);
+            if let ScalarKernelLaw::Reading(value) = &record.law {
+                reading::authenticate(source, value)?;
+                mapped += 1;
             }
-            count += 1;
+            if let ScalarKernelLaw::Family(input) = &record.law {
+                if !source
+                    .input_families()
+                    .iter()
+                    .any(|(_, expected)| expected == &input.family)
+                {
+                    return Err(DecisionError::Source);
+                }
+                count += 1;
+            }
+        }
+        if count != source.input_families().len() || mapped != source.input_readings().len() {
+            return Err(DecisionError::Source);
+        }
+        Ok(())
+    })();
+    tracing::event!(name: "nrz.layout", target: "nrz::work", tracing::Level::TRACE,
+        family = "bindings.decision", operation = "snapshot authentication",
+        tariff_revision = 1_u64, phase = "inspection", action = "record-visit",
+        count = visits, unit = "records",
+        outcome = if checked.is_ok() { "completed" } else { "refused" },
+        complete = true, loss = false);
+    checked?;
+    Ok(())
+}
+
+/// Count pure rational limb bytes without ABI metadata.
+pub(super) fn rational_extent(value: &Rational) -> Result<u64, DecisionError> {
+    let (top, bottom) = value.component_bits();
+    top.div_ceil(8)
+        .checked_add(bottom.div_ceil(8))
+        .ok_or(DecisionError::Capacity)
+}
+
+/// Count supplied family and reading records, slots and rational limb bytes.
+fn family_remainder(
+    name: &str,
+    inputs: &[(String, ScalarKernelFamily)],
+    readings: &[(String, crate::readings::PhysicalReading)],
+    budget: &Budget,
+) -> Result<u64, DecisionError> {
+    let mut i = 0_u64;
+    let mut b = u64::try_from(name.len()).map_err(|_| DecisionError::Capacity)?;
+    for (key, family) in inputs {
+        i = i.checked_add(4).ok_or(DecisionError::Capacity)?;
+        b = b
+            .checked_add(u64::try_from(key.len()).map_err(|_| DecisionError::Capacity)?)
+            .and_then(|value| value.checked_add(rational_extent(&family.lower).ok()?))
+            .and_then(|value| value.checked_add(rational_extent(&family.upper).ok()?))
+            .ok_or(DecisionError::Capacity)?;
+    }
+    for (key, reading) in readings {
+        let entries = u64::try_from(reading.map().coefficients().len())
+            .map_err(|_| DecisionError::Capacity)?
+            .checked_add(
+                u64::try_from(reading.map().offsets().len())
+                    .map_err(|_| DecisionError::Capacity)?,
+            )
+            .ok_or(DecisionError::Capacity)?;
+        budget.check(BudgetKind::MatrixEntries, entries, storage::AT)?;
+        let slots = entries.checked_add(7).ok_or(DecisionError::Capacity)?;
+        i = i.checked_add(slots).ok_or(DecisionError::Capacity)?;
+        b = b
+            .checked_add(u64::try_from(key.len()).map_err(|_| DecisionError::Capacity)?)
+            .ok_or(DecisionError::Capacity)?;
+        for value in reading
+            .map()
+            .coefficients()
+            .iter()
+            .chain(reading.map().offsets())
+        {
+            b = b
+                .checked_add(rational_extent(value)?)
+                .ok_or(DecisionError::Capacity)?;
         }
     }
-    if count != source.input_families().len() || mapped != source.input_readings().len() {
-        return Err(DecisionError::Source);
-    }
-    Ok(())
+    budget.check(BudgetKind::StagedPayloadBytes, b, storage::AT)?;
+    let remainder = 2_u64
+        .checked_add(i)
+        .and_then(|value| value.checked_add(b))
+        .ok_or(DecisionError::Capacity)?;
+    Ok(remainder)
 }

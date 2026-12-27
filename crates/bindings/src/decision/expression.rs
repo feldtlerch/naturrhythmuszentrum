@@ -43,16 +43,33 @@ impl DecisionExpression {
         Self::closed(owner, name, true, budget)
     }
 
-    /// Share closed-source checking while leaving the scalar route's charges unchanged.
+    /// Share closed-source checking while leaving the coordinate route's charges unchanged.
     fn closed(
         owner: Rc<CheckedDeclarations>,
         name: &str,
         ratio: bool,
         budget: &mut Budget,
     ) -> Result<Self, DecisionError> {
+        if ratio {
+            budget.work(1, storage::AT)?;
+        }
         let length = u64::try_from(name.len()).map_err(|_| DecisionError::Capacity)?;
-        budget.work(length.saturating_add(4), storage::AT)?;
-        let checked = owner.checked(name)?;
+        if ratio {
+            let remainder = length.checked_add(1).ok_or(DecisionError::Capacity)?;
+            budget.work(remainder, storage::AT)?;
+        } else {
+            budget.work(length.saturating_add(4), storage::AT)?;
+        }
+        let lookup = owner.checked(name);
+        if ratio {
+            tracing::event!(name: "nrz.layout", target: "nrz::work", tracing::Level::TRACE,
+                family = "bindings.decision", operation = "scalar expression",
+                tariff_revision = 1_u64, phase = "inspection", action = "declaration-visit",
+                count = 1_u64, unit = "declarations",
+                outcome = if lookup.is_ok() { "completed" } else { "refused" },
+                complete = true, loss = false);
+        }
+        let checked = lookup?;
         let descriptor = checked.descriptor();
         if ratio {
             if descriptor.kind() != &Kind::Ratio || descriptor.role() != Role::Difference {
@@ -98,7 +115,14 @@ impl DecisionExpression {
         inputs: Vec<(String, nrz_cas::decision::ScalarKernelFamily)>,
         budget: &mut Budget,
     ) -> Result<Self, DecisionError> {
-        Self::open(cas, owner, name, context, inputs, Vec::new(), budget)
+        Self::open(
+            cas,
+            owner,
+            name,
+            context,
+            family::Supplied::Original(inputs),
+            budget,
+        )
     }
 
     /// Declare exact scalar affine readings over explicit physical source families.
@@ -115,10 +139,14 @@ impl DecisionExpression {
         readings: Vec<(String, crate::readings::PhysicalReading)>,
         budget: &mut Budget,
     ) -> Result<Self, DecisionError> {
-        if readings.is_empty() {
-            return Err(DecisionError::Source);
-        }
-        Self::open(cas, owner, name, context, inputs, readings, budget)
+        Self::open(
+            cas,
+            owner,
+            name,
+            context,
+            family::Supplied::Mapped { inputs, readings },
+            budget,
+        )
     }
 
     /// Both explicit input forms share the original source and complete correspondence owner.
@@ -127,11 +155,10 @@ impl DecisionExpression {
         owner: Rc<CheckedDeclarations>,
         name: &str,
         context: &Handle,
-        inputs: Vec<(String, nrz_cas::decision::ScalarKernelFamily)>,
-        readings: Vec<(String, crate::readings::PhysicalReading)>,
+        supplied: family::Supplied,
         budget: &mut Budget,
     ) -> Result<Self, DecisionError> {
-        let family = family::Inputs::check(cas, &owner, name, context, inputs, readings, budget)?;
+        let family = family::Inputs::check(cas, &owner, name, context, supplied, budget)?;
         let original = owner.checked(name)?.original().syntax.clone();
         Ok(Self(Rc::new(Data {
             owner,

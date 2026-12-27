@@ -38,7 +38,7 @@ fn case(source: &str, doubled_unit: bool, variant: u8) -> TestResult<IntegerDeci
 
 /// Measure new association construction and complete identity checking independently.
 /// ´test:integration:decision-association-costs´
-/// ´claim:bindings:decision-association-costs´ Two fresh symbol graphs require 17865 association Work and 8 authentication Work with unchanged retained bytes.
+/// ´claim:bindings:decision-association-costs´ Two fresh symbol graphs require 17491 association Work and 8 authentication Work with unchanged retained bytes.
 #[test]
 fn decision_association_costs() -> TestResult {
     let case = case("original LC source", false, 0)?;
@@ -63,7 +63,7 @@ fn decision_association_costs() -> TestResult {
         associated.operands()[1].original()?.descriptor(),
         symbols[1].value().descriptor()
     );
-    assert_eq!(construction, 17_865);
+    assert_eq!(construction, 17_491);
     assert_eq!(budget.usage().work - construction, 8);
     assert_eq!(associated.retained_payload_bytes(), 8996);
     Ok(())
@@ -115,12 +115,12 @@ fn decision_association_refusals() -> TestResult {
 
 /// New association Work is cumulative, including usage spent before either operation.
 /// ´test:integration:decision-association-work-boundaries´
-/// ´claim:bindings:decision-association-work-boundaries´ Frozen source environments reduce cumulative association Work from 24428 to 17882 while one-below refusal preserves its source.
+/// ´claim:bindings:decision-association-work-boundaries´ Frozen source environments reduce cumulative association Work from 24428 to 17508 while one-below refusal preserves its source.
 #[test]
 fn decision_association_work_boundaries() -> TestResult {
     let original = case("original LC source", false, 0)?;
     let before = original.source().owner().cas()?.counts();
-    for (work, accepted) in [(17_882, true), (17_881, false)] {
+    for (work, accepted) in [(17_508, true), (17_507, false)] {
         let mut budget = nrz_bindings::Budget::new(nrz_bindings::Limits {
             work,
             ..nrz_bindings::Limits::default()
@@ -129,7 +129,7 @@ fn decision_association_work_boundaries() -> TestResult {
         let result = original.associate_inputs(&mut budget);
         if accepted {
             assert_eq!(result?.operands().len(), 2);
-            assert_eq!(budget.usage().work, 17_882);
+            assert_eq!(budget.usage().work, 17_508);
         } else {
             let Err(DecisionError::Symbols(nrz_bindings::AdmissionError::Algebra(fault))) = result
             else {
@@ -223,5 +223,41 @@ fn decision_association_original_closure() -> TestResult {
             .collect::<Vec<_>>(),
         ["a", "b", "c"]
     );
+    Ok(())
+}
+
+/// Construction and scalar authentication keep their reached Work prefixes.
+/// ´test:integration:decision-association-entry-remainder-prefixes´
+#[test]
+fn decision_association_entry_remainder_prefixes() -> TestResult {
+    let case = case("original LC source", false, 0)?;
+    let associated = case.associate_inputs(&mut ledger()?)?;
+    let symbols = associated
+        .operands()
+        .iter()
+        .map(DecisionOperand::symbols)
+        .collect::<Vec<_>>();
+    for (route, limit, spent) in [(0, 17, 17), (0, 18, 18), (1, 17, 17), (1, 19, 19)] {
+        let mut budget = nrz_bindings::Budget::new(nrz_bindings::Limits {
+            work: limit,
+            ..nrz_bindings::Limits::default()
+        })?;
+        budget.work(17, nrz_cas::Location::new("prior association prefix"))?;
+        let result = if route == 0 {
+            case.associate_inputs(&mut budget).map(|_| ())
+        } else {
+            associated.authenticate(&case, &symbols, &mut budget)
+        };
+        assert!(matches!(
+            result,
+            Err(DecisionError::Algebra(fault)) if matches!(
+                fault.kind,
+                nrz_cas::FaultKind::Exhausted {
+                    budget: nrz_cas::limits::BudgetKind::Work, ..
+                }
+            )
+        ));
+        assert_eq!(budget.usage().work, spent);
+    }
     Ok(())
 }

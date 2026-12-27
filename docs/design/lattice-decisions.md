@@ -255,7 +255,7 @@ The orthogonal grid nearest statement costs 364,997/3,745 Work for proof/fresh r
 
 **Example (Measured bindings scalar prerequisite)** · `ex:nrz:lattice-bindings-scalar-baseline`
 
-The bindings implementation remeasures the complete nominal LC lifecycle at 148,843 Work, including physical model/quotient correspondence, original CAS selection, immutable attachment and capacity-checked physical count. Its selection witness contains 35 records and fresh replay costs 1,562 Work (`[BINDINGS-ex:bindings:lattice-scalar-baseline]`). Original full-period input association and authentication add 35,596 and 14 Work, giving 184,453 cumulatively with literal refusal boundaries and intact selected evidence (`[BINDINGS-ex:bindings:lattice-scalar-association]`). These are scalar prerequisites for (`req:nrz:lattice-owner-bindings`), not multidimensional implementation evidence under (`req:nrz:lattice-verification`).
+The bindings implementation remeasures the complete nominal LC lifecycle at 145,460 Work, including physical model/quotient correspondence, original CAS selection, immutable attachment and capacity-checked physical count. Its selection witness contains 35 records and fresh replay costs 1,562 Work (`[BINDINGS-ex:bindings:lattice-scalar-baseline]`). Original full-period input association and authentication add 34,972 and 14 Work, giving 180,446 cumulatively with literal refusal boundaries and intact selected evidence (`[BINDINGS-ex:bindings:lattice-scalar-association]`). These are scalar prerequisites for (`req:nrz:lattice-owner-bindings`), not multidimensional implementation evidence under (`req:nrz:lattice-verification`).
 
 **Requirement (Physical lattice work after the scalar baseline)** · `req:nrz:lattice-bindings-after-baseline`
 

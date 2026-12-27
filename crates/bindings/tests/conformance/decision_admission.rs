@@ -4,9 +4,9 @@
 use super::decision_fixture::{SelectionFixture, fixture, ledger};
 use crate::testing::declarations::TestResult;
 use nrz_bindings::{
-    BaseDimension, CheckedDeclarations, Context, CountDomain, DecisionExpression, Declaration,
-    Descriptor, Dimension, Evidence, ExponentPolicy, IntegerDecisionCase, IntegerDecisionSpec,
-    Kind, Measure, Observable, Registry, Role, Scale,
+    BaseDimension, CheckedDeclarations, Context, CountDomain, DecisionError, DecisionExpression,
+    Declaration, Descriptor, Dimension, Evidence, ExponentPolicy, IntegerDecisionCase,
+    IntegerDecisionSpec, Kind, Measure, Observable, Registry, Role, Scale,
 };
 use nrz_cas::{
     ExactConstant, Rational,
@@ -20,6 +20,15 @@ use std::sync::{Arc, Mutex};
 pub(super) fn physical_source(
     source: &str,
     doubled_unit: bool,
+) -> TestResult<Rc<CheckedDeclarations>> {
+    physical_source_with_extra(source, doubled_unit, false)
+}
+
+/// Add an independent declaration while retaining the same requested quotient.
+fn physical_source_with_extra(
+    source: &str,
+    doubled_unit: bool,
+    extra: bool,
 ) -> TestResult<Rc<CheckedDeclarations>> {
     let mut budget = ledger()?;
     let duration = Kind::Named(
@@ -38,10 +47,15 @@ pub(super) fn physical_source(
         )?,
         Role::Difference,
     )?;
+    let names: &[&str] = if extra {
+        &["duration", "period", "quotient", "unrelated"]
+    } else {
+        &["duration", "period", "quotient"]
+    };
     let mut owner = Context::with_real_symbols(
         Registry::new(ExponentPolicy::Rational),
         nrz_bindings::Limits::default(),
-        &["duration", "period", "quotient"],
+        names,
     )?;
     for (name, descriptor, value) in [
         (
@@ -67,6 +81,16 @@ pub(super) fn physical_source(
             },
         )?;
     }
+    if extra {
+        owner.declare(
+            "unrelated".into(),
+            Declaration::Constant {
+                descriptor: Descriptor::ratio(),
+                value: Rational::one(),
+                evidence: Evidence::default(),
+            },
+        )?;
+    }
     let expression = owner.parse("nominal complete-period ratio", "duration/period")?;
     owner.declare(
         "quotient".into(),
@@ -80,6 +104,24 @@ pub(super) fn physical_source(
         }),
     )?;
     Ok(Rc::new(owner.freeze()?))
+}
+
+/// Add an unrelated declaration to a separate graph header.
+pub(super) fn grow_unrelated_graph(cas: &mut nrz_cas::Cas) -> TestResult {
+    use nrz_cas::domain::HeaderDraft;
+    use nrz_cas::syntax::{AtomicSort, Declaration as Symbol, Draft, Environment, Field, Sort};
+    cas.admit(
+        &[Draft::Header(HeaderDraft::Core(Environment {
+            declarations: vec![Symbol {
+                key: "unrelated-decision-control".into(),
+                display_name: "unrelated decision control".into(),
+                sort: Sort::Value(AtomicSort::Scalar(Field::Real)),
+            }],
+            ..Environment::default()
+        }))],
+        &mut ledger()?,
+    )?;
+    Ok(())
 }
 
 /// Extract the predeclared mathematical question without treating the proposed certificate as proof.
@@ -141,15 +183,15 @@ fn bindings_decision_admission() -> TestResult {
     assert_eq!(selected.witness().hypotheses().len(), 1);
     assert_eq!(
         (physical_work, case_work, admission_work),
-        (52_668, 32_355, 208)
+        (52_666, 29_169, 14)
     );
     assert_eq!(proof_end - physical_work - case_work, 3);
-    assert_eq!(budget.usage().work, 85_234);
+    assert_eq!(budget.usage().work, 81_852);
     assert_eq!(selected.retained_payload_bytes(), 13_842);
-    assert_eq!(selected.usage()[1].work - selected.usage()[0].work, 208);
+    assert_eq!(selected.usage()[1].work - selected.usage()[0].work, 14);
     let mut reused = ledger()?;
     case.admit(Arc::clone(&graph), repeated, case.attachment(), &mut reused)?;
-    assert_eq!(reused.usage().work, 208);
+    assert_eq!(reused.usage().work, 14);
     assert_eq!(
         graph.lock().map_err(|_| "graph owner poisoned")?.counts(),
         before
@@ -314,7 +356,7 @@ fn bindings_decision_domain_refusals() -> TestResult {
 fn bindings_decision_preparation_boundaries() -> TestResult {
     let owner = physical_source("LC nominal reference", false)?;
     let before = owner.cas()?.counts();
-    for (work, accepted) in [(52_668, true), (52_667, false)] {
+    for (work, accepted) in [(52_666, true), (52_665, false)] {
         let mut budget = nrz_bindings::Budget::new(nrz_bindings::Limits {
             work,
             ..nrz_bindings::Limits::default()
@@ -326,7 +368,7 @@ fn bindings_decision_preparation_boundaries() -> TestResult {
     let physical = DecisionExpression::declared(owner, "quotient", &mut ledger()?)?;
     let source = fixture(false, "3", "10/Pi")?;
     let before = source.frame.cas.counts();
-    for (work, accepted) in [(32_355, true), (32_354, false)] {
+    for (work, accepted) in [(29_169, true), (29_168, false)] {
         let mut budget = nrz_bindings::Budget::new(nrz_bindings::Limits {
             work,
             ..nrz_bindings::Limits::default()
@@ -365,11 +407,9 @@ fn bindings_decision_snapshot_boundaries() -> TestResult {
         .check_proof(&source.context, &source.steps, &mut ledger()?)?;
     let graph = Arc::new(Mutex::new(source.frame.cas));
     let before = graph.lock().map_err(|_| "graph owner poisoned")?.counts();
-    for (work, output_bytes, accepted) in [
-        (225, 13_842, true),
-        (224, 13_842, false),
-        (225, 13_841, false),
-    ] {
+    for (work, output_bytes, accepted) in
+        [(31, 13_842, true), (30, 13_842, false), (31, 13_841, false)]
+    {
         let mut budget = nrz_bindings::Budget::new(nrz_bindings::Limits {
             work,
             output_bytes,
@@ -384,7 +424,7 @@ fn bindings_decision_snapshot_boundaries() -> TestResult {
         );
         assert_eq!(result.is_ok(), accepted);
         if accepted {
-            assert_eq!(budget.usage().work, 225);
+            assert_eq!(budget.usage().work, 31);
         }
         assert!(budget.usage().work >= 17);
         assert_eq!(
@@ -400,7 +440,7 @@ fn bindings_decision_snapshot_boundaries() -> TestResult {
 #[test]
 fn bindings_decision_cumulative_boundary() -> TestResult {
     let owner = physical_source("LC nominal reference", false)?;
-    for (work, accepted) in [(85_251, true), (85_250, false)] {
+    for (work, accepted) in [(81_869, true), (81_868, false)] {
         let mut source = fixture(false, "3", "10/Pi")?;
         let mut budget = nrz_bindings::Budget::new(nrz_bindings::Limits {
             work,
@@ -423,12 +463,213 @@ fn bindings_decision_cumulative_boundary() -> TestResult {
         let result = case.admit(Arc::clone(&graph), witness, case.attachment(), &mut budget);
         assert_eq!(result.is_ok(), accepted);
         if accepted {
-            assert_eq!(budget.usage().work, 85_251);
+            assert_eq!(budget.usage().work, 81_869);
         }
         assert_eq!(
             graph.lock().map_err(|_| "graph owner poisoned")?.counts(),
             before
         );
     }
+    Ok(())
+}
+
+/// Scalar, case and snapshot entries retain prior Work before their next reached debit.
+/// ´test:integration:bindings-decision-owner-prefixes´
+#[test]
+fn bindings_decision_owner_prefixes() -> TestResult {
+    let owner = physical_source("LC nominal reference", false)?;
+    let mut source = fixture(false, "3", "10/Pi")?;
+    let physical = DecisionExpression::declared(Rc::clone(&owner), "quotient", &mut ledger()?)?;
+    let spec = specification(&source, CountDomain::NONNEGATIVE)?;
+    let case = IntegerDecisionCase::declare(
+        &source.frame.cas,
+        physical.clone(),
+        spec.clone(),
+        &mut ledger()?,
+    )?;
+    let witness = source
+        .frame
+        .cas
+        .check_proof(&source.context, &source.steps, &mut ledger()?)?;
+    let graph = Arc::new(Mutex::new(source.frame.cas));
+    for (route, limit, spent) in [
+        (0, 17, 17),
+        (0, 18, 18),
+        (1, 17, 17),
+        (1, 18, 18),
+        (2, 17, 17),
+        (2, 19, 19),
+        (2, 23, 23),
+    ] {
+        let mut budget = nrz_bindings::Budget::new(nrz_bindings::Limits {
+            work: limit,
+            ..nrz_bindings::Limits::default()
+        })?;
+        budget.work(17, nrz_cas::Location::new("prior decision prefix"))?;
+        let result = match route {
+            0 => {
+                DecisionExpression::declared(Rc::clone(&owner), "quotient", &mut budget).map(|_| ())
+            }
+            1 => IntegerDecisionCase::declare(
+                &*graph.lock().map_err(|_| "graph owner poisoned")?,
+                physical.clone(),
+                spec.clone(),
+                &mut budget,
+            )
+            .map(|_| ()),
+            _ => case
+                .admit(
+                    Arc::clone(&graph),
+                    witness.clone(),
+                    case.attachment(),
+                    &mut budget,
+                )
+                .map(|_| ()),
+        };
+        assert!(matches!(
+            result,
+            Err(DecisionError::Algebra(fault)) if matches!(
+                fault.kind,
+                nrz_cas::FaultKind::Exhausted {
+                    budget: nrz_cas::limits::BudgetKind::Work, ..
+                }
+            )
+        ));
+        assert_eq!(budget.usage().work, spent);
+    }
+    Ok(())
+}
+
+/// Decision admissions keep the same receipts with observation enabled or disabled.
+/// ´test:integration:bindings-decision-observation-equivalence´
+#[test]
+fn bindings_decision_observation_equivalence() -> TestResult {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    struct Enabled(Arc<AtomicUsize>);
+    impl tracing::Subscriber for Enabled {
+        fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+            true
+        }
+        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+        fn event(&self, event: &tracing::Event<'_>) {
+            if event.metadata().name() == "nrz.layout" {
+                self.0.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        fn enter(&self, _: &tracing::span::Id) {}
+        fn exit(&self, _: &tracing::span::Id) {}
+    }
+    let owner = physical_source("LC nominal reference", false)?;
+    let mut source = fixture(false, "3", "10/Pi")?;
+    let physical = DecisionExpression::declared(Rc::clone(&owner), "quotient", &mut ledger()?)?;
+    let spec = specification(&source, CountDomain::NONNEGATIVE)?;
+    let case = IntegerDecisionCase::declare(
+        &source.frame.cas,
+        physical.clone(),
+        spec.clone(),
+        &mut ledger()?,
+    )?;
+    let witness = source
+        .frame
+        .cas
+        .check_proof(&source.context, &source.steps, &mut ledger()?)?;
+    let graph = Arc::new(Mutex::new(source.frame.cas));
+    let associated = case.associate_inputs(&mut ledger()?)?;
+    let symbols = associated
+        .operands()
+        .iter()
+        .map(nrz_bindings::DecisionOperand::symbols)
+        .collect::<Vec<_>>();
+    let run = || -> TestResult<Vec<(bool, u64)>> {
+        let mut receipts = Vec::new();
+        for (route, short) in [(0, 18), (1, 18), (2, 19), (3, 18), (4, 19)] {
+            for limit in [None, Some(short)] {
+                let mut budget = nrz_bindings::Budget::new(nrz_bindings::Limits {
+                    work: limit.unwrap_or_else(|| nrz_bindings::Limits::default().work),
+                    ..nrz_bindings::Limits::default()
+                })?;
+                budget.work(17, nrz_cas::Location::new("prior observed decision"))?;
+                let result = match route {
+                    0 => DecisionExpression::declared(Rc::clone(&owner), "quotient", &mut budget)
+                        .map(|_| ()),
+                    1 => IntegerDecisionCase::declare(
+                        &*graph.lock().map_err(|_| "graph owner poisoned")?,
+                        physical.clone(),
+                        spec.clone(),
+                        &mut budget,
+                    )
+                    .map(|_| ()),
+                    2 => case
+                        .admit(
+                            Arc::clone(&graph),
+                            witness.clone(),
+                            case.attachment(),
+                            &mut budget,
+                        )
+                        .map(|_| ()),
+                    3 => case.associate_inputs(&mut budget).map(|_| ()),
+                    _ => associated.authenticate(&case, &symbols, &mut budget),
+                };
+                assert_eq!(result.is_ok(), limit.is_none());
+                receipts.push((result.is_ok(), budget.usage().work));
+            }
+        }
+        Ok(receipts)
+    };
+    let events = Arc::new(AtomicUsize::new(0));
+    let enabled = tracing::subscriber::with_default(Enabled(Arc::clone(&events)), || {
+        tracing::callsite::rebuild_interest_cache();
+        run()
+    })?;
+    assert!(events.load(Ordering::Relaxed) > 0);
+    let disabled =
+        tracing::subscriber::with_default(tracing::subscriber::NoSubscriber::new(), run)?;
+    assert_eq!(enabled, disabled);
+    Ok(())
+}
+
+/// Equal requests keep their receipts after unrelated declaration and graph growth.
+/// ´test:integration:bindings-decision-unrelated-growth´
+#[test]
+fn bindings_decision_unrelated_growth() -> TestResult {
+    let receipts = |grow: bool| -> TestResult<[u64; 5]> {
+        let owner = physical_source_with_extra("LC nominal reference", false, grow)?;
+        let mut source = fixture(false, "3", "10/Pi")?;
+        if grow {
+            grow_unrelated_graph(&mut source.frame.cas)?;
+        }
+        let spec = specification(&source, CountDomain::NONNEGATIVE)?;
+        let witness =
+            source
+                .frame
+                .cas
+                .check_proof(&source.context, &source.steps, &mut ledger()?)?;
+        let [
+            mut expression,
+            mut declaration,
+            mut snapshot,
+            mut association,
+            mut identity,
+        ] = [ledger()?, ledger()?, ledger()?, ledger()?, ledger()?];
+        let physical = DecisionExpression::declared(owner, "quotient", &mut expression)?;
+        let case =
+            IntegerDecisionCase::declare(&source.frame.cas, physical, spec, &mut declaration)?;
+        let graph = Arc::new(Mutex::new(source.frame.cas));
+        case.admit(graph, witness, case.attachment(), &mut snapshot)?;
+        let associated = case.associate_inputs(&mut association)?;
+        let symbols = associated
+            .operands()
+            .iter()
+            .map(nrz_bindings::DecisionOperand::symbols)
+            .collect::<Vec<_>>();
+        associated.authenticate(&case, &symbols, &mut identity)?;
+        Ok([expression, declaration, snapshot, association, identity]
+            .map(|budget| budget.usage().work))
+    };
+    assert_eq!(receipts(false)?, receipts(true)?);
     Ok(())
 }
