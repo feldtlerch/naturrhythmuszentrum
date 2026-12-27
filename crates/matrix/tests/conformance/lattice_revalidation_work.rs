@@ -112,7 +112,7 @@ fn lattice_live_attempt_work_boundaries() -> TestResult {
     for (owner, limits) in [
         (Boundary::Containment, [21_469, 21_468]),
         (Boundary::Preparation, [150_815, 150_814]),
-        (Boundary::Decision, [320_651, 320_650]),
+        (Boundary::Decision, [320_180, 320_179]),
     ] {
         for (position, work) in limits.into_iter().enumerate() {
             boundary(owner, work, position == 0)?;

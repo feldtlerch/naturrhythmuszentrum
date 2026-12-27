@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Sealed original-source associations precede numerical allocation and live admission.
 
-use super::{DecisionError, DecisionExpression, IntegerDecisionCase, storage};
+use super::{
+    DecisionError, DecisionExpression, IntegerDecisionCase, lattice::work_overflow, storage,
+};
 use crate::{BindingSymbols, CheckedExpression, Declaration, Descriptor, Role};
 use nrz_cas::limits::Budget;
 use std::rc::Rc;
@@ -213,44 +215,43 @@ pub(super) fn authenticate(
     symbols: &[&BindingSymbols],
     budget: &mut Budget,
 ) -> Result<(), DecisionError> {
-    authenticate_with_mode(operands, symbols, false, budget)
+    let mut visits = 0_u64;
+    let result = (|| {
+        budget.work(1, storage::AT)?;
+        if symbols.len() != operands.len() {
+            return Err(DecisionError::Association);
+        }
+        let count = u64::try_from(symbols.len()).map_err(|_| work_overflow())?;
+        let remainder = count.checked_mul(3).ok_or_else(work_overflow)?;
+        budget.work(remainder, storage::AT)?;
+        symbols
+            .iter()
+            .zip(operands)
+            .try_for_each(|(actual, expected)| {
+                visits = visits.saturating_add(1);
+                if actual.value() != expected.symbols.value()
+                    || actual.bound() != expected.symbols.bound()
+                    || actual.error() != expected.symbols.error()
+                {
+                    return Err(DecisionError::Association);
+                }
+                Ok(())
+            })
+    })();
+    tracing::event!(name: "nrz.layout", target: "nrz::work", tracing::Level::TRACE,
+        family = "bindings.decision", operation = "input authentication",
+        tariff_revision = 1_u64, phase = "comparison", action = "symbol-visit",
+        count = visits, unit = "symbols",
+        outcome = if result.is_ok() { "completed" } else { "refused" },
+        complete = true, loss = false);
+    result
 }
 
-/// A scalar input set prepays the complete supplied symbol inventory.
+/// A scalar input set shares the complete supplied symbol inventory tariff.
 fn authenticate_scalar(
     operands: &[DecisionOperand],
     symbols: &[&BindingSymbols],
     budget: &mut Budget,
 ) -> Result<(), DecisionError> {
-    authenticate_with_mode(operands, symbols, true, budget)
-}
-
-/// Preserve the lattice path's realized comparison schedule.
-fn authenticate_with_mode(
-    operands: &[DecisionOperand],
-    symbols: &[&BindingSymbols],
-    scalar: bool,
-    budget: &mut Budget,
-) -> Result<(), DecisionError> {
-    budget.work(1, storage::AT)?;
-    if symbols.len() != operands.len() {
-        return Err(DecisionError::Association);
-    }
-    if scalar {
-        let count = u64::try_from(symbols.len()).map_err(|_| DecisionError::Capacity)?;
-        let remainder = count.checked_mul(3).ok_or(DecisionError::Capacity)?;
-        budget.work(remainder, storage::AT)?;
-    }
-    for (actual, expected) in symbols.iter().zip(operands) {
-        if !scalar {
-            budget.work(3, storage::AT)?;
-        }
-        if actual.value() != expected.symbols.value()
-            || actual.bound() != expected.symbols.bound()
-            || actual.error() != expected.symbols.error()
-        {
-            return Err(DecisionError::Association);
-        }
-    }
-    Ok(())
+    authenticate(operands, symbols, budget)
 }

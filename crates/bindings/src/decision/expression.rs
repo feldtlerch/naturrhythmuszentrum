@@ -3,7 +3,10 @@
 
 use super::{DecisionError, family, storage};
 use crate::{CheckedDeclarations, Kind, Role};
-use nrz_cas::{ExactConstant, Handle, limits::Budget};
+use nrz_cas::{
+    ExactConstant, Fault, Handle,
+    limits::{Budget, BudgetKind},
+};
 use std::{collections::BTreeMap, rc::Rc};
 
 /// A checked ratio expression with its original physical declaration owner.
@@ -43,23 +46,41 @@ impl DecisionExpression {
         Self::closed(owner, name, true, budget)
     }
 
-    /// Share closed-source checking while leaving the coordinate route's charges unchanged.
+    /// Share closed-source checking and its tariff between scalar and coordinate routes.
     fn closed(
         owner: Rc<CheckedDeclarations>,
         name: &str,
         ratio: bool,
         budget: &mut Budget,
     ) -> Result<Self, DecisionError> {
-        if ratio {
+        let mut visits = 0_u64;
+        let result = (|| {
             budget.work(1, storage::AT)?;
-        }
-        let length = u64::try_from(name.len()).map_err(|_| DecisionError::Capacity)?;
-        if ratio {
-            let remainder = length.checked_add(1).ok_or(DecisionError::Capacity)?;
+            let length = u64::try_from(name.len()).map_err(|_| work_overflow())?;
+            let remainder = length.checked_add(1).ok_or_else(work_overflow)?;
             budget.work(remainder, storage::AT)?;
-        } else {
-            budget.work(length.saturating_add(4), storage::AT)?;
+            visits = 1;
+            Self::closed_body(owner, name, ratio, budget)
+        })();
+        if !ratio {
+            tracing::event!(name: "nrz.layout", target: "nrz::work", tracing::Level::TRACE,
+                family = "bindings.lattice", operation = "lattice coordinate",
+                tariff_revision = 1_u64, phase = "realization", action = "declaration-visit",
+                count = visits, unit = "declarations",
+                outcome = if result.is_ok() { "completed" } else { "refused" },
+                complete = true, loss = false);
         }
+        result
+    }
+
+    /// Check one source after the caller has paid the coordinate tariff.
+    fn closed_body(
+        owner: Rc<CheckedDeclarations>,
+        name: &str,
+        ratio: bool,
+        budget: &mut Budget,
+    ) -> Result<Self, DecisionError> {
+        let length = u64::try_from(name.len()).map_err(|_| DecisionError::Capacity)?;
         let lookup = owner.checked(name);
         if ratio {
             tracing::event!(name: "nrz.layout", target: "nrz::work", tracing::Level::TRACE,
@@ -99,6 +120,15 @@ impl DecisionExpression {
             exact: Some(Rc::new(exact)),
             family: None,
         })))
+    }
+
+    /// Reuse a batch's prepaid coordinate entry while keeping exact children charged.
+    fn closed_borrowed(
+        owner: Rc<CheckedDeclarations>,
+        name: &str,
+        budget: &mut Budget,
+    ) -> Result<Self, DecisionError> {
+        Self::closed_body(owner, name, false, budget)
     }
 
     /// Declare a two-input physical quotient with explicit coherent source boxes and assumptions.
@@ -258,42 +288,69 @@ impl DecisionCoordinate {
         sources: &[(Rc<CheckedDeclarations>, &str)],
         budget: &mut Budget,
     ) -> Result<Vec<Self>, DecisionError> {
-        let bytes = u64::try_from(sources.len())
-            .map_err(|_| DecisionError::Capacity)?
-            .saturating_mul(256);
-        storage::retained(bytes, budget)?;
-        let mut cache = BTreeMap::new();
-        let mut retained = 0_u64;
-        let mut result = Vec::new();
-        result
-            .try_reserve_exact(sources.len())
-            .map_err(|_| DecisionError::Capacity)?;
-        budget.with_retained_payload(bytes, storage::AT, |budget| {
-            for (owner, name) in sources {
-                let original = &owner.checked(name)?.original().syntax;
-                let key = (Rc::as_ptr(owner).addr(), original.logical_id(), *name);
-                let value = if let Some(value) = cache.get(&key) {
-                    budget.work(1, storage::AT)?;
-                    Self::clone(value)
-                } else {
-                    let value = budget.with_retained_payload(retained, storage::AT, |budget| {
-                        Self::declared(Rc::clone(owner), name, budget)
-                    })?;
-                    retained = retained
-                        .saturating_add(storage::constant_bytes(value.exact()))
-                        .saturating_add(
-                            u64::try_from(name.len()).map_err(|_| DecisionError::Capacity)?,
-                        )
-                        .saturating_add(256);
-                    storage::retained(retained, budget)?;
-                    cache.insert(key, value.clone());
-                    value
-                };
-                result.push(value);
-            }
-            Ok::<_, DecisionError>(())
-        })?;
-        Ok(result)
+        let mut visits = 0_u64;
+        let outcome = (|| {
+            budget.work(1, storage::AT)?;
+            let count = u64::try_from(sources.len()).map_err(|_| work_overflow())?;
+            budget.check(nrz_cas::limits::BudgetKind::Vertices, count, storage::AT)?;
+            let names = sources.iter().try_fold(0_u64, |sum, (_, name)| {
+                sum.checked_add(u64::try_from(name.len()).map_err(|_| work_overflow())?)
+                    .ok_or_else(work_overflow)
+            })?;
+            let remainder = count.checked_add(names).ok_or_else(work_overflow)?;
+            budget.work(remainder, storage::AT)?;
+            let bytes = count.saturating_mul(256);
+            storage::retained(bytes, budget)?;
+            let mut cache = BTreeMap::new();
+            let mut retained = 0_u64;
+            let mut result = Vec::new();
+            result
+                .try_reserve_exact(sources.len())
+                .map_err(|_| DecisionError::Capacity)?;
+            budget.with_retained_payload(bytes, storage::AT, |budget| {
+                for (owner, name) in sources {
+                    visits = visits.saturating_add(1);
+                    let original = &owner.checked(name)?.original().syntax;
+                    let key = (Rc::as_ptr(owner).addr(), original.logical_id(), *name);
+                    let value = if let Some(value) = cache.get(&key) {
+                        Self::clone(value)
+                    } else {
+                        let value =
+                            budget.with_retained_payload(retained, storage::AT, |budget| {
+                                let source = DecisionExpression::closed_borrowed(
+                                    Rc::clone(owner),
+                                    name,
+                                    budget,
+                                )?;
+                                let exact = source.0.exact.as_ref().ok_or(DecisionError::Source)?;
+                                Ok::<_, DecisionError>(Self {
+                                    exact: Rc::clone(exact),
+                                    source,
+                                })
+                            })?;
+                        retained = retained
+                            .saturating_add(storage::constant_bytes(value.exact()))
+                            .saturating_add(
+                                u64::try_from(name.len()).map_err(|_| DecisionError::Capacity)?,
+                            )
+                            .saturating_add(256);
+                        storage::retained(retained, budget)?;
+                        cache.insert(key, value.clone());
+                        value
+                    };
+                    result.push(value);
+                }
+                Ok::<_, DecisionError>(())
+            })?;
+            Ok(result)
+        })();
+        tracing::event!(name: "nrz.layout", target: "nrz::work", tracing::Level::TRACE,
+            family = "bindings.lattice", operation = "lattice coordinate batch",
+            tariff_revision = 1_u64, phase = "realization", action = "request-visit",
+            count = visits, unit = "requests",
+            outcome = if outcome.is_ok() { "completed" } else { "refused" },
+            complete = true, loss = false);
+        outcome
     }
 
     /// Original checked kind, unit map, affine role and dependency inventory.
@@ -325,4 +382,9 @@ impl DecisionCoordinate {
     pub(super) const fn source(&self) -> &DecisionExpression {
         &self.source
     }
+}
+
+/// Report unrepresentable coordinate prices on the Work ledger.
+const fn work_overflow() -> DecisionError {
+    DecisionError::Algebra(Fault::capacity(BudgetKind::Work, storage::AT))
 }

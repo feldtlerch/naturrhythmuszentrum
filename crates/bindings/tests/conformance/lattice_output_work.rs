@@ -29,22 +29,22 @@ struct Cost {
 const COSTS: [Cost; 3] = [
     Cost {
         kind: 0,
-        admission: 87_791,
-        site: 385,
+        admission: 55_465,
+        site: 3,
         bytes: 35_044,
         site_bytes: 384,
     },
     Cost {
         kind: 1,
-        admission: 199_308,
-        site: 514,
+        admission: 151_797,
+        site: 4,
         bytes: 58_054,
         site_bytes: 512,
     },
     Cost {
         kind: 2,
-        admission: 47_439,
-        site: 514,
+        admission: 2_232,
+        site: 4,
         bytes: 45_918,
         site_bytes: 512,
     },
@@ -63,6 +63,15 @@ fn bindings_lattice_output_work() -> TestResult {
             .frame
             .cas
             .lattice_selection_outputs(&witness, &mut ledger()?)?;
+        if cost.kind == 1 {
+            assert_eq!(
+                [
+                    outputs.selection().exported_byte_len(),
+                    outputs.identity().exported_byte_len()
+                ],
+                [4_072, 1_474]
+            );
+        }
         let graph = Arc::new(Mutex::new(value.fixture.frame.cas));
         let before = graph.lock().map_err(|_| "graph owner poisoned")?.counts();
         for (work, accepted) in [(cost.admission + 17, true), (cost.admission + 16, false)] {
@@ -180,4 +189,33 @@ fn prior(work: u64) -> TestResult<Budget> {
     })?;
     budget.work(17, Location::new("prior physical lattice outputs"))?;
     Ok(budget)
+}
+
+/// A poisoned graph refuses output admission after attachment but before local entry.
+/// ´test:integration:bindings-lattice-output-poison-prefix´
+#[test]
+fn bindings_lattice_output_poison_prefix() -> TestResult {
+    let mut value = prepared(2, LatticeConvention::Floor)?;
+    let witness = select(&mut value)?;
+    let outputs = value
+        .fixture
+        .frame
+        .cas
+        .lattice_selection_outputs(&witness, &mut ledger()?)?;
+    let graph = Arc::new(Mutex::new(value.fixture.frame.cas));
+    let poison = Arc::clone(&graph);
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _guard = poison
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        panic!("poison test graph");
+    }));
+    assert!(caught.is_err());
+    let mut budget = prior(1_000)?;
+    let result = value
+        .case
+        .admit(graph, &outputs, value.case.attachment(), &mut budget);
+    assert!(matches!(result, Err(DecisionError::GraphPoisoned)));
+    assert_eq!(budget.usage().work, 18);
+    Ok(())
 }

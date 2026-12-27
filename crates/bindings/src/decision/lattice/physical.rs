@@ -42,7 +42,6 @@ impl PhysicalPreparations {
         let mut displacement: Option<Rc<ExactConstant>> = None;
         for ((source, index), identity) in axis.basis.iter().zip(indices).zip(identities) {
             let value = self.product(source, index, identity, budget)?;
-            budget.work(1, storage::AT)?;
             if value.is_zero() {
                 continue;
             }
@@ -61,7 +60,6 @@ impl PhysicalPreparations {
         } else {
             self.retain(ExactConstant::zero(), false, budget)?
         };
-        budget.work(1, storage::AT)?;
         let representative = if displacement.is_zero() {
             self.retain(axis.target.exact().clone(), false, budget)?
         } else {
@@ -90,11 +88,9 @@ impl PhysicalPreparations {
             identity.logical_id(),
         );
         if let Some(value) = self.products.get(&key) {
-            budget.work(1, storage::AT)?;
             self.usage.hits = self.usage.hits.saturating_add(1);
             return Ok(Rc::clone(value));
         }
-        budget.work(2, storage::AT)?;
         let value = if index.is_zero() {
             self.retain(ExactConstant::zero(), false, budget)?
         } else if source.exact().is_zero() || index == &Rational::one() {

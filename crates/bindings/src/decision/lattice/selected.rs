@@ -204,56 +204,70 @@ impl SelectedLattice {
     /// # Errors
     /// Refuses exhausted exact arithmetic or retained-output resources without changing this tuple.
     pub fn site(&self, budget: &mut Budget) -> Result<LatticeSite, DecisionError> {
-        let mut values = Vec::new();
-        let mut cache = std::collections::BTreeMap::new();
-        let count = self.indices().len();
-        let mut bytes = u64::try_from(count)
-            .map_err(|_| DecisionError::Capacity)?
-            .saturating_mul(128)
-            .saturating_add(256);
-        storage::retained(bytes, budget)?;
-        budget.work(bytes, storage::AT)?;
-        values
-            .try_reserve_exact(count)
-            .map_err(|_| DecisionError::Capacity)?;
-        for (axis, displacement) in self
-            .case()
-            .specification()
-            .axes
-            .iter()
-            .zip(&self.0.displacements)
-        {
+        let mut visits = 0_u64;
+        let result = (|| {
             budget.work(1, storage::AT)?;
-            let key = (
-                Rc::as_ptr(displacement).addr(),
-                std::ptr::from_ref(axis.offset.exact()).addr(),
-            );
-            let value = if let Some(value) = cache.get(&key) {
-                Rc::clone(value)
-            } else {
-                let value = if axis.offset.exact().is_zero() {
-                    Rc::clone(displacement)
+            let count = u64::try_from(self.indices().len()).map_err(|_| DecisionError::Capacity)?;
+            let remainder = count.checked_add(1).ok_or_else(|| {
+                DecisionError::Algebra(nrz_cas::Fault::capacity(
+                    nrz_cas::limits::BudgetKind::Work,
+                    storage::AT,
+                ))
+            })?;
+            budget.work(remainder, storage::AT)?;
+            let mut values = Vec::new();
+            let mut cache = std::collections::BTreeMap::new();
+            let count = self.indices().len();
+            let mut bytes = u64::try_from(count)
+                .map_err(|_| DecisionError::Capacity)?
+                .saturating_mul(128)
+                .saturating_add(256);
+            storage::retained(bytes, budget)?;
+            values
+                .try_reserve_exact(count)
+                .map_err(|_| DecisionError::Capacity)?;
+            for (axis, displacement) in self
+                .case()
+                .specification()
+                .axes
+                .iter()
+                .zip(&self.0.displacements)
+            {
+                visits = visits.saturating_add(1);
+                let key = (
+                    Rc::as_ptr(displacement).addr(),
+                    std::ptr::from_ref(axis.offset.exact()).addr(),
+                );
+                let value = if let Some(value) = cache.get(&key) {
+                    Rc::clone(value)
                 } else {
-                    let value =
-                        Rc::new(budget.with_retained_payload(bytes, storage::AT, |budget| {
-                            displacement.add(axis.offset.exact(), budget)
-                        })?);
-                    bytes = bytes
-                        .checked_add(storage::constant_bytes(&value))
-                        .ok_or(DecisionError::Capacity)?;
-                    storage::retained(bytes, budget)?;
+                    let value = if axis.offset.exact().is_zero() {
+                        Rc::clone(displacement)
+                    } else {
+                        let value = Rc::new(budget.with_retained_payload(
+                            bytes,
+                            storage::AT,
+                            |budget| displacement.add(axis.offset.exact(), budget),
+                        )?);
+                        bytes = bytes
+                            .checked_add(storage::constant_bytes(&value))
+                            .ok_or(DecisionError::Capacity)?;
+                        storage::retained(bytes, budget)?;
+                        value
+                    };
+                    cache.insert(key, Rc::clone(&value));
                     value
                 };
-                cache.insert(key, Rc::clone(&value));
-                value
-            };
-            values.push(value);
-        }
-        Ok(LatticeSite(Rc::new(SiteData {
-            selected: self.clone(),
-            values,
-            bytes,
-        })))
+                values.push(value);
+            }
+            Ok(LatticeSite(Rc::new(SiteData {
+                selected: self.clone(),
+                values,
+                bytes,
+            })))
+        })();
+        super::layout("lattice.site", "coordinate-visit", visits, &result);
+        result
     }
 }
 

@@ -105,7 +105,6 @@ fn entries(
         .try_reserve_exact(count)
         .map_err(|_| DecisionError::Capacity)?;
     for (position, dependency) in syntax.dependencies.into_iter().enumerate() {
-        budget.work(1, storage::AT)?;
         if dependency.role
             != SyntaxRole::Operand(u32::try_from(position).map_err(|_| DecisionError::Capacity)?)
         {
@@ -137,10 +136,6 @@ fn coordinate(
         return Err(DecisionError::LatticeMeaning);
     }
     let restored = prepared.restore(cas, node, meaning, difference, budget)?;
-    budget.work(
-        storage::constant_bytes(&restored).max(storage::constant_bytes(physical.exact())),
-        storage::AT,
-    )?;
     if restored.as_ref() != physical.exact() {
         return Err(DecisionError::LatticeMeaning);
     }

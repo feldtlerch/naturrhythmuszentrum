@@ -16,12 +16,12 @@ pub use selected::{LatticeCoordinate, LatticeSite, SelectedLattice};
 use super::{DecisionCoordinate, DecisionError};
 use crate::{Descriptor, Kind, readings::CoordinateNormalization};
 use nrz_cas::{
-    Cas, Handle,
+    Cas, Fault, Handle,
     lattice::{
         CheckedLatticeAttempt, CheckedLatticeBasis, CheckedLatticeIndexDomain, LatticeConvention,
         LatticeIndexQuestion,
     },
-    limits::Budget,
+    limits::{Budget, BudgetKind},
 };
 use std::rc::Rc;
 
@@ -111,17 +111,23 @@ impl LatticeDecisionCase {
         specification: LatticeDecisionSpec,
         budget: &mut Budget,
     ) -> Result<Self, DecisionError> {
-        let bytes = storage::specification(&specification, budget)?;
-        let preparations = budget.with_retained_payload(bytes, super::storage::AT, |budget| {
-            correspondence::check(cas, &specification, budget)
-        })?;
-        let bytes = bytes.saturating_add(preparations.usage().bytes);
-        super::storage::retained(bytes, budget)?;
-        Ok(Self(Rc::new(Data {
-            specification,
-            preparations,
-            bytes,
-        })))
+        let mut visits = 0_u64;
+        let result = (|| {
+            let bytes = storage::specification(&specification, budget, &mut visits)?;
+            let preparations =
+                budget.with_retained_payload(bytes, super::storage::AT, |budget| {
+                    correspondence::check(cas, &specification, budget)
+                })?;
+            let bytes = bytes.saturating_add(preparations.usage().bytes);
+            super::storage::retained(bytes, budget)?;
+            Ok(Self(Rc::new(Data {
+                specification,
+                preparations,
+                bytes,
+            })))
+        })();
+        layout("lattice.declaration", "metadata-visit", visits, &result);
+        result
     }
 
     /// Complete retained physical declaration, including ordered source occurrences.
@@ -148,24 +154,37 @@ impl LatticeDecisionCase {
         attempt: &CheckedLatticeAttempt,
         budget: &mut Budget,
     ) -> Result<(), DecisionError> {
-        let expected = self.specification();
-        let candidate = attempt.candidate();
-        budget.work(
-            u64::from(expected.basis.dimension())
-                .saturating_mul(256)
-                .saturating_add(8),
-            super::storage::AT,
-        )?;
-        if candidate.cover.index != *self.question()
-            || candidate.cover.forward != *expected.basis.forward().expression()
-            || candidate.cover.inverse != *expected.basis.inverse().map().expression()
-            || candidate.cover.determinant != *expected.basis.inverse().determinant()
-            || candidate.target != expected.target
-            || attempt.convention() != expected.convention
-        {
-            return Err(DecisionError::Case);
-        }
-        Ok(())
+        let mut visits = 0_u64;
+        let result = (|| {
+            budget.work(1, super::storage::AT)?;
+            let expected = self.specification();
+            let candidate = attempt.candidate();
+            for question in [self.question(), &candidate.cover.index] {
+                let families =
+                    u64::try_from(question.families.len()).map_err(|_| work_overflow())?;
+                budget.check(BudgetKind::MatrixEntries, families, super::storage::AT)?;
+            }
+            let expected_slots = question_slots(self.question())?;
+            let candidate_slots = question_slots(&candidate.cover.index)?;
+            let remainder = 10_u64
+                .checked_add(expected_slots)
+                .and_then(|total| total.checked_add(candidate_slots))
+                .ok_or_else(work_overflow)?;
+            budget.work(remainder, super::storage::AT)?;
+            visits = 1;
+            if candidate.cover.index != *self.question()
+                || candidate.cover.forward != *expected.basis.forward().expression()
+                || candidate.cover.inverse != *expected.basis.inverse().map().expression()
+                || candidate.cover.determinant != *expected.basis.inverse().determinant()
+                || candidate.target != expected.target
+                || attempt.convention() != expected.convention
+            {
+                return Err(DecisionError::Case);
+            }
+            Ok(())
+        })();
+        layout("lattice.attempt", "question-compare", visits, &result);
+        result
     }
 
     /// Capture the immutable declaration identity without copying sources or proof bytes.
@@ -217,4 +236,49 @@ impl LatticeIndexKind {
             },
         }
     }
+}
+
+/// Count a compared question's supplied handles, slots and rational endpoints.
+fn question_slots(question: &LatticeIndexQuestion) -> Result<u64, DecisionError> {
+    let mut total = 5_u64;
+    for family in &question.families {
+        total = total.checked_add(5).ok_or_else(work_overflow)?;
+        total = total
+            .checked_add(u64::from(family.lower.is_some()))
+            .and_then(|value| value.checked_add(u64::from(family.upper.is_some())))
+            .ok_or_else(work_overflow)?;
+        if let Some(count) = &family.count {
+            total = total.checked_add(2).ok_or_else(work_overflow)?;
+            for value in [count.lower.as_ref(), count.upper.as_ref()]
+                .into_iter()
+                .flatten()
+            {
+                let (top, bottom) = value.component_bits();
+                total = total
+                    .checked_add(top.div_ceil(8))
+                    .and_then(|amount| amount.checked_add(bottom.div_ceil(8)))
+                    .ok_or_else(work_overflow)?;
+            }
+        }
+    }
+    Ok(total)
+}
+
+/// Report an unrepresentable question price on the Work ledger.
+pub(super) const fn work_overflow() -> DecisionError {
+    DecisionError::Algebra(Fault::capacity(BudgetKind::Work, super::storage::AT))
+}
+
+/// Mirror a bounded lattice phase without changing its ledger.
+fn layout<T>(
+    operation: &'static str,
+    action: &'static str,
+    count: u64,
+    result: &Result<T, DecisionError>,
+) {
+    tracing::event!(name: "nrz.layout", target: "nrz::work", tracing::Level::TRACE,
+        family = "bindings.lattice", operation, tariff_revision = 1_u64,
+        phase = "realization", action, count, unit = "records",
+        outcome = if result.is_ok() { "completed" } else { "refused" },
+        complete = true, loss = false);
 }

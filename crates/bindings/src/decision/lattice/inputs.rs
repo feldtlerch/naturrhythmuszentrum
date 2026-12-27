@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Lattice originals share the scalar symbol constructor and complete identity authenticator.
 
-use super::{DecisionError, LatticeDecisionCase, storage::length};
+use super::{DecisionError, LatticeDecisionCase, layout, storage::length, work_overflow};
 use crate::{
     BindingSymbols, DecisionExpression, DecisionOperand, Declaration, Descriptor, Kind,
     decision::{association, storage},
 };
-use nrz_cas::limits::Budget;
+use nrz_cas::limits::{Budget, BudgetKind};
 use std::{collections::BTreeSet, rc::Rc};
 
 /// Complete original constant inventory, ordered by first physical occurrence and declaration key.
@@ -43,46 +43,75 @@ impl LatticeDecisionCase {
     /// Refuses open or unsupported inputs and exhausted cumulative caller resources.
     /// No input association is returned until the whole symbol inventory is complete.
     pub fn associate_inputs(&self, budget: &mut Budget) -> Result<LatticeInputs, DecisionError> {
-        let mut originals = Vec::new();
-        let mut seen = BTreeSet::new();
-        let mut bytes = 128_u64;
-        for axis in &self.specification().axes {
-            for source in [&axis.target, &axis.offset].into_iter().chain(&axis.basis) {
-                inventory(
-                    source.source(),
-                    &mut originals,
-                    &mut seen,
-                    &mut bytes,
-                    budget,
-                )?;
+        let mut visits = 0_u64;
+        let result = (|| {
+            budget.work(1, storage::AT)?;
+            let dimension = u64::from(self.specification().basis.dimension());
+            let entries = dimension.checked_mul(dimension).ok_or_else(work_overflow)?;
+            budget.check(BudgetKind::MatrixEntries, entries, storage::AT)?;
+            let occurrences = dimension
+                .checked_mul(2)
+                .and_then(|twice| entries.checked_add(twice))
+                .ok_or_else(work_overflow)?;
+            let mut remainder = occurrences.checked_add(1).ok_or_else(work_overflow)?;
+            for axis in &self.specification().axes {
+                for coordinate in [&axis.target, &axis.offset].into_iter().chain(&axis.basis) {
+                    for (name, declaration) in coordinate.source().checked()?.declarations() {
+                        remainder = remainder.checked_add(1).ok_or_else(work_overflow)?;
+                        if matches!(declaration, Declaration::Constant { descriptor, .. }
+                        if matches!(descriptor.kind(), Kind::Ratio | Kind::Angle | Kind::Named(..)))
+                        {
+                            remainder = remainder
+                                .checked_add(length(name).map_err(|_| work_overflow())?)
+                                .ok_or_else(work_overflow)?;
+                        }
+                    }
+                }
             }
-        }
-        storage::retained(bytes, budget)?;
-        budget.work(bytes, storage::AT)?;
-        let mut operands = Vec::new();
-        operands
-            .try_reserve_exact(originals.len())
-            .map_err(|_| DecisionError::Capacity)?;
-        let scratch = u64::try_from(originals.len())
-            .map_err(|_| DecisionError::Capacity)?
-            .saturating_mul(128);
-        budget.with_retained_payload(scratch, storage::AT, |budget| {
-            for original in originals {
-                operands.push(association::operand(
-                    original.source,
-                    original.name,
-                    original.descriptor,
-                    &mut bytes,
-                    budget,
-                )?);
+            budget.work(remainder, storage::AT)?;
+            let mut originals = Vec::new();
+            let mut seen = BTreeSet::new();
+            let mut bytes = 128_u64;
+            for axis in &self.specification().axes {
+                for source in [&axis.target, &axis.offset].into_iter().chain(&axis.basis) {
+                    visits = visits.saturating_add(1);
+                    inventory(
+                        source.source(),
+                        &mut originals,
+                        &mut seen,
+                        &mut bytes,
+                        budget,
+                    )?;
+                }
             }
-            Ok::<_, DecisionError>(())
-        })?;
-        Ok(LatticeInputs(Rc::new(Data {
-            case: self.clone(),
-            operands,
-            bytes,
-        })))
+            storage::retained(bytes, budget)?;
+            let mut operands = Vec::new();
+            operands
+                .try_reserve_exact(originals.len())
+                .map_err(|_| DecisionError::Capacity)?;
+            let scratch = u64::try_from(originals.len())
+                .map_err(|_| DecisionError::Capacity)?
+                .saturating_mul(128);
+            budget.with_retained_payload(scratch, storage::AT, |budget| {
+                for original in originals {
+                    operands.push(association::operand(
+                        original.source,
+                        original.name,
+                        original.descriptor,
+                        &mut bytes,
+                        budget,
+                    )?);
+                }
+                Ok::<_, DecisionError>(())
+            })?;
+            Ok(LatticeInputs(Rc::new(Data {
+                case: self.clone(),
+                operands,
+                bytes,
+            })))
+        })();
+        layout("lattice.inputs", "source-visit", visits, &result);
+        result
     }
 }
 
@@ -92,10 +121,9 @@ fn inventory<'a>(
     originals: &mut Vec<Original<'a>>,
     seen: &mut BTreeSet<(usize, &'a str)>,
     bytes: &mut u64,
-    budget: &mut Budget,
+    budget: &Budget,
 ) -> Result<(), DecisionError> {
     for (name, declaration) in source.checked()?.declarations() {
-        budget.work(1, storage::AT)?;
         let descriptor = match declaration {
             Declaration::Constant { descriptor, .. }
                 if matches!(
@@ -108,7 +136,6 @@ fn inventory<'a>(
             Declaration::Derived(_) => continue,
             _ => return Err(DecisionError::Source),
         };
-        budget.work(length(name)?.saturating_add(1), storage::AT)?;
         let key = (std::ptr::from_ref(source.owner()).addr(), name.as_str());
         if !seen.insert(key) {
             continue;

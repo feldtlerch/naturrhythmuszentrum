@@ -34,8 +34,8 @@ struct Costs {
 const COSTS: [Costs; 3] = [
     Costs {
         kind: 0,
-        question: 67_967,
-        association: 26_748,
+        question: 61_705,
+        association: 26_221,
         authentication: 11,
         question_bytes: 7_025,
         input_bytes: 13_426,
@@ -43,8 +43,8 @@ const COSTS: [Costs; 3] = [
     },
     Costs {
         kind: 1,
-        question: 53_906,
-        association: 44_516,
+        question: 46_838,
+        association: 43_720,
         authentication: 17,
         question_bytes: 5_711,
         input_bytes: 22_293,
@@ -52,8 +52,8 @@ const COSTS: [Costs; 3] = [
     },
     Costs {
         kind: 2,
-        question: 34_505,
-        association: 44_516,
+        question: 32_654,
+        association: 43_720,
         authentication: 17,
         question_bytes: 3_297,
         input_bytes: 22_293,
@@ -62,7 +62,7 @@ const COSTS: [Costs; 3] = [
 ];
 
 /// Original physical questions and their associations retain exact figures and add zero CAS records.
-/// ´claim:bindings:lattice-question-costs´ Frozen input environments retain association Work of 26739 or 44501, with unchanged retained bytes.
+/// ´claim:bindings:lattice-question-costs´ Frozen input environments retain association Work of 26,221 or 43,720, with unchanged retained bytes.
 /// ´test:integration:bindings-lattice-question-costs´
 #[test]
 fn bindings_lattice_question_costs() -> TestResult {
@@ -268,4 +268,296 @@ fn assert_work(fault: &Fault) {
             ..
         }
     ));
+}
+
+/// Equal lattice requests retain their local receipts after unrelated graph admission.
+/// ´test:integration:bindings-lattice-unrelated-growth´
+#[test]
+fn bindings_lattice_unrelated_growth() -> TestResult {
+    use nrz_cas::{
+        domain::HeaderDraft,
+        syntax::{AtomicSort, Declaration, Draft, Environment, Field, Sort},
+    };
+    let run = |grow: bool| -> TestResult<[u64; 3]> {
+        let mut fixture = lattice(2)?;
+        let owner = source(2, "1", "original physical source")?;
+        let spec = specification(&mut fixture, 2, &owner)?;
+        if grow {
+            fixture.frame.cas.admit(
+                &[Draft::Header(HeaderDraft::Core(Environment {
+                    declarations: vec![Declaration {
+                        key: "unrelated-lattice-control".into(),
+                        display_name: "unrelated lattice control".into(),
+                        sort: Sort::Value(AtomicSort::Scalar(Field::Real)),
+                    }],
+                    ..Environment::default()
+                }))],
+                &mut ledger()?,
+            )?;
+        }
+        let mut question = ledger()?;
+        let case = LatticeDecisionCase::declare(&fixture.frame.cas, spec, &mut question)?;
+        let mut association = ledger()?;
+        let inputs = case.associate_inputs(&mut association)?;
+        let symbols = inputs
+            .operands()
+            .iter()
+            .map(DecisionOperand::symbols)
+            .collect::<Vec<_>>();
+        let mut authentication = ledger()?;
+        inputs.authenticate(&case, &symbols, &mut authentication)?;
+        Ok([question, association, authentication].map(|budget| budget.usage().work))
+    };
+    assert_eq!(run(false)?, run(true)?);
+    Ok(())
+}
+
+/// A separate admitted declaration changes the ambient store without changing a question.
+fn add_unrelated(cas: &mut nrz_cas::Cas) -> TestResult {
+    use nrz_cas::{
+        domain::HeaderDraft,
+        syntax::{AtomicSort, Declaration, Draft, Environment, Field, Sort},
+    };
+    cas.admit(
+        &[Draft::Header(HeaderDraft::Core(Environment {
+            declarations: vec![Declaration {
+                key: "unrelated-owner-prefix".into(),
+                display_name: "unrelated owner prefix".into(),
+                sort: Sort::Value(AtomicSort::Scalar(Field::Real)),
+            }],
+            ..Environment::default()
+        }))],
+        &mut ledger()?,
+    )?;
+    Ok(())
+}
+
+/// Give each independent owner a fresh ledger, optionally exhausted by prior spending.
+fn owner_meter(mode: u8, index: usize) -> TestResult<Budget> {
+    match mode {
+        0 => ledger(),
+        1 => prior(17),
+        2 => prior([18, 18, 18, 18, 19, 23, 18][index]),
+        _ => Err("unknown owner limit mode".into()),
+    }
+}
+
+/// Collect all seven owner receipts from the same semantic fixture.
+fn owner_receipts(grow: bool, mode: u8) -> TestResult<[u64; 7]> {
+    use super::lattice_physical::source_with_extra;
+    use super::lattice_selection::{prepared, select};
+    use nrz_bindings::DecisionCoordinate;
+    use nrz_cas::lattice::LatticeConvention;
+    use std::{
+        rc::Rc,
+        sync::{Arc, Mutex},
+    };
+    let owner = source_with_extra(2, "1", "original owner prefix", grow)?;
+    let mut declared = owner_meter(mode, 0)?;
+    let result = DecisionCoordinate::declared(Rc::clone(&owner), "axis_a", &mut declared);
+    assert_eq!(result.is_err(), mode != 0);
+    let mut batch = owner_meter(mode, 1)?;
+    let requests = [(Rc::clone(&owner), "axis_a"), (owner, "axis_a")];
+    let result = DecisionCoordinate::declared_many(&requests, &mut batch);
+    assert_eq!(result.is_err(), mode != 0);
+
+    let mut fixture = lattice(2)?;
+    let physical = source_with_extra(2, "1", "original physical source", grow)?;
+    let spec = specification(&mut fixture, 2, &physical)?;
+    if grow {
+        add_unrelated(&mut fixture.frame.cas)?;
+    }
+    let mut declaration = owner_meter(mode, 2)?;
+    let result = LatticeDecisionCase::declare(&fixture.frame.cas, spec.clone(), &mut declaration);
+    assert_eq!(result.is_err(), mode != 0);
+    let case = LatticeDecisionCase::declare(&fixture.frame.cas, spec, &mut ledger()?)?;
+    let mut association = owner_meter(mode, 3)?;
+    let result = case.associate_inputs(&mut association);
+    assert_eq!(result.is_err(), mode != 0);
+    let inputs = case.associate_inputs(&mut ledger()?)?;
+    let symbols = inputs
+        .operands()
+        .iter()
+        .map(DecisionOperand::symbols)
+        .collect::<Vec<_>>();
+    let mut authentication = owner_meter(mode, 4)?;
+    let result = inputs.authenticate(&case, &symbols, &mut authentication);
+    assert_eq!(result.is_err(), mode != 0);
+
+    let mut selection = prepared(2, LatticeConvention::Floor)?;
+    if grow {
+        add_unrelated(&mut selection.fixture.frame.cas)?;
+    }
+    let witness = select(&mut selection)?;
+    let outputs = selection
+        .fixture
+        .frame
+        .cas
+        .lattice_selection_outputs(&witness, &mut ledger()?)?;
+    let graph = Arc::new(Mutex::new(selection.fixture.frame.cas));
+    let mut admission = owner_meter(mode, 5)?;
+    let result = selection.case.admit(
+        Arc::clone(&graph),
+        &outputs,
+        selection.case.attachment(),
+        &mut admission,
+    );
+    assert_eq!(result.is_err(), mode != 0);
+    let selected =
+        selection
+            .case
+            .admit(graph, &outputs, selection.case.attachment(), &mut ledger()?)?;
+    let mut site = owner_meter(mode, 6)?;
+    let result = selected.site(&mut site);
+    assert_eq!(result.is_err(), mode != 0);
+    Ok([
+        declared,
+        batch,
+        declaration,
+        association,
+        authentication,
+        admission,
+        site,
+    ]
+    .map(|budget| budget.usage().work))
+}
+
+/// Each owner preserves the exact entry refusal after seventeen prior Work.
+/// ´test:integration:bindings-lattice-owner-prefixes´
+#[test]
+fn bindings_lattice_owner_prefixes() -> TestResult {
+    assert_eq!(owner_receipts(false, 1)?, [17; 7]);
+    assert_eq!(owner_receipts(false, 2)?, [18, 18, 18, 18, 19, 23, 18]);
+    let accepted = owner_receipts(false, 0)?;
+    assert_eq!(accepted[0], 6_771);
+    assert_eq!(accepted[1], 6_778);
+    assert_eq!(accepted[2], 32_654);
+    assert_eq!(accepted[3], 43_720);
+    assert_eq!(accepted[4], 17);
+    assert_eq!(accepted[5], 2_232);
+    assert_eq!(accepted[6], 4);
+    Ok(())
+}
+
+/// Unrelated graph growth and trace observation preserve accepted and refused receipts.
+/// ´test:integration:bindings-lattice-all-owners-observation´
+#[test]
+fn bindings_lattice_all_owners_observation() -> TestResult {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    struct Enabled(Arc<AtomicUsize>);
+    impl tracing::Subscriber for Enabled {
+        fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+            true
+        }
+        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+        fn event(&self, event: &tracing::Event<'_>) {
+            if event.metadata().name() == "nrz.layout" {
+                self.0.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        fn enter(&self, _: &tracing::span::Id) {}
+        fn exit(&self, _: &tracing::span::Id) {}
+    }
+    let events = Arc::new(AtomicUsize::new(0));
+    let enabled = tracing::subscriber::with_default(Enabled(Arc::clone(&events)), || {
+        tracing::callsite::rebuild_interest_cache();
+        Ok::<_, Box<dyn std::error::Error>>([owner_receipts(true, 0)?, owner_receipts(true, 2)?])
+    })?;
+    assert!(events.load(Ordering::Relaxed) > 0);
+    let disabled =
+        tracing::subscriber::with_default(tracing::subscriber::NoSubscriber::new(), || {
+            Ok::<_, Box<dyn std::error::Error>>([
+                owner_receipts(false, 0)?,
+                owner_receipts(false, 2)?,
+            ])
+        })?;
+    assert_eq!(enabled, disabled);
+    Ok(())
+}
+
+/// Outer batch and matrix ceilings refuse after only reached owner and child debits.
+/// ´test:integration:bindings-lattice-ceiling-order´
+#[test]
+fn bindings_lattice_ceiling_order() -> TestResult {
+    use super::lattice_selection::{prepared, select};
+    use nrz_bindings::DecisionCoordinate;
+    use nrz_cas::lattice::LatticeConvention;
+    use std::{
+        rc::Rc,
+        sync::{Arc, Mutex},
+    };
+    let owner = source(2, "1", "original ceiling source")?;
+    let mut batch = Budget::new(Limits {
+        vertices: 1,
+        ..Limits::default()
+    })?;
+    batch.work(17, Location::new("prior batch ceiling"))?;
+    let requests = [(Rc::clone(&owner), "axis_a"), (owner, "axis_a")];
+    assert!(matches!(
+        DecisionCoordinate::declared_many(&requests, &mut batch),
+        Err(DecisionError::Algebra(Fault {
+            kind: FaultKind::Exhausted {
+                budget: BudgetKind::Vertices,
+                ..
+            },
+            ..
+        }))
+    ));
+    assert_eq!(batch.usage().work, 18);
+
+    let mut fixture = lattice(2)?;
+    let owner = source(2, "1", "original matrix source")?;
+    let spec = specification(&mut fixture, 2, &owner)?;
+    let case = LatticeDecisionCase::declare(&fixture.frame.cas, spec, &mut ledger()?)?;
+    let mut association = Budget::new(Limits {
+        matrix_entries: 3,
+        ..Limits::default()
+    })?;
+    association.work(17, Location::new("prior matrix association"))?;
+    assert!(matches!(
+        case.associate_inputs(&mut association),
+        Err(DecisionError::Algebra(Fault {
+            kind: FaultKind::Exhausted {
+                budget: BudgetKind::MatrixEntries,
+                ..
+            },
+            ..
+        }))
+    ));
+    assert_eq!(association.usage().work, 18);
+
+    let mut selection = prepared(2, LatticeConvention::Floor)?;
+    let witness = select(&mut selection)?;
+    let outputs = selection
+        .fixture
+        .frame
+        .cas
+        .lattice_selection_outputs(&witness, &mut ledger()?)?;
+    let graph = Arc::new(Mutex::new(selection.fixture.frame.cas));
+    let mut admission = Budget::new(Limits {
+        matrix_entries: 3,
+        ..Limits::default()
+    })?;
+    admission.work(17, Location::new("prior matrix admission"))?;
+    assert!(matches!(
+        selection
+            .case
+            .admit(graph, &outputs, selection.case.attachment(), &mut admission),
+        Err(DecisionError::Algebra(Fault {
+            kind: FaultKind::Exhausted {
+                budget: BudgetKind::MatrixEntries,
+                ..
+            },
+            ..
+        }))
+    ));
+    assert_eq!(admission.usage().work, 23);
+    Ok(())
 }

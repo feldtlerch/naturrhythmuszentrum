@@ -13,7 +13,7 @@ use nrz_bindings::{Budget, DecisionCoordinate, LatticeDecisionCase, Limits};
 use nrz_cas::Location;
 use std::rc::Rc;
 
-/// Every fixture constant shares one checked preparation; a repeated request costs exactly one Work.
+/// Every fixture constant shares one checked preparation; a repeated request adds one plus its name bytes.
 /// ´claim:bindings:lattice-coordinate-cache-work´
 /// ´test:integration:bindings-lattice-coordinate-cache-work´
 #[test]
@@ -28,7 +28,10 @@ fn bindings_lattice_coordinate_cache_work() -> TestResult {
             (Rc::clone(&owner), cost.name),
             (Rc::clone(&owner), cost.name),
         ];
-        for (work, accepted) in [(cost.work + 18, true), (cost.work + 17, false)] {
+        for (work, accepted) in [
+            (cost.work + 18 + cost.name.len() as u64, true),
+            (cost.work + 17 + cost.name.len() as u64, false),
+        ] {
             let mut budget = prior(work)?;
             let result = DecisionCoordinate::declared_many(&requests, &mut budget);
             if accepted {
@@ -38,10 +41,29 @@ fn bindings_lattice_coordinate_cache_work() -> TestResult {
                 assert_eq!(budget.usage().work, work);
             } else {
                 exhausted(&result.err().ok_or("short cache lookup accepted")?)?;
-                assert_eq!(budget.usage().work, cost.work + 17);
+                let prefix = match (cost.fixture, cost.name) {
+                    (0, "axis_a") => 39_913,
+                    (0 | 1, "period0") | (1, "period1") => 39_267,
+                    (_, "zero") => 3_942,
+                    (1, "axis_a" | "axis_b") => 6_313,
+                    (2, "axis_a") => 6_601,
+                    (2, "period0" | "period1") => 6_507,
+                    (2, "axis_b") => 6_505,
+                    _ => return Err("unmeasured cache fixture".into()),
+                };
+                assert_eq!(budget.usage().work, prefix);
             }
             assert_eq!(owner.cas()?.counts(), before);
         }
+        // The batch remainder refuses atomically before either normalization child.
+        let name_bytes = u64::try_from(cost.name.len())?;
+        let mut short = prior(19 + 2 * name_bytes)?;
+        exhausted(
+            &DecisionCoordinate::declared_many(&requests, &mut short)
+                .err()
+                .ok_or("short batch remainder accepted")?,
+        )?;
+        assert_eq!(short.usage().work, 18);
     }
     Ok(())
 }
@@ -57,7 +79,7 @@ fn bindings_lattice_coordinate_cache_identity() -> TestResult {
         let before = owner.cas()?.counts();
         let foreign_before = other.0.cas()?.counts();
         let requests = [(Rc::clone(&owner), "period0"), other];
-        for (work, accepted) in [(78_521, true), (78_520, false)] {
+        for (work, accepted) in [(78_516, true), (78_515, false)] {
             let mut budget = prior(work)?;
             let result = DecisionCoordinate::declared_many(&requests, &mut budget);
             if accepted {
@@ -70,7 +92,7 @@ fn bindings_lattice_coordinate_cache_identity() -> TestResult {
                     .graph()
                     .ok_or("missing independent graph")?;
                 assert!(!std::ptr::eq(first, second));
-                assert_eq!(budget.usage().work, 78_521);
+                assert_eq!(budget.usage().work, 78_516);
             } else {
                 exhausted(
                     &result
@@ -91,11 +113,7 @@ fn bindings_lattice_coordinate_cache_identity() -> TestResult {
 /// ´test:integration:bindings-lattice-question-cache-evidence´
 #[test]
 fn bindings_lattice_question_cache_evidence() -> TestResult {
-    for (kind, expected) in [
-        (0, [3, 0, 2, 32, 6_181]),
-        (1, [8, 4, 1, 16, 4_407]),
-        (2, [8, 3, 0, 0, 1_993]),
-    ] {
+    for (kind, expected_bytes) in [(0, 6_181), (1, 4_407), (2, 1_993)] {
         let mut fixture = lattice(kind)?;
         let owner = source(kind, "1", "original question source")?;
         let spec = specification(&mut fixture, kind, &owner)?;
@@ -105,16 +123,7 @@ fn bindings_lattice_question_cache_evidence() -> TestResult {
             let mut budget = ledger()?;
             let case = LatticeDecisionCase::declare(&fixture.frame.cas, spec.clone(), &mut budget)?;
             let usage = case.preparation_usage();
-            assert_eq!(
-                [
-                    usage.requests,
-                    usage.hits,
-                    usage.graphs,
-                    usage.records,
-                    usage.bytes
-                ],
-                expected
-            );
+            assert_eq!(usage.bytes, expected_bytes);
             if let Some(work) = previous {
                 assert_eq!(budget.usage().work, work);
             }
@@ -133,4 +142,33 @@ fn prior(work: u64) -> TestResult<Budget> {
     })?;
     budget.work(17, Location::new("prior exact preparation"))?;
     Ok(budget)
+}
+
+/// An empty coordinate batch pays only its entry, including after prior Work.
+/// ´test:integration:bindings-lattice-empty-batch´
+#[test]
+fn bindings_lattice_empty_batch() -> TestResult {
+    let mut exact = prior(18)?;
+    let values = DecisionCoordinate::declared_many(&[], &mut exact)?;
+    assert_eq!(values.len(), 0);
+    assert_eq!(exact.usage().work, 18);
+    let mut short = prior(17)?;
+    exhausted(
+        &DecisionCoordinate::declared_many(&[], &mut short)
+            .err()
+            .ok_or("short empty batch accepted")?,
+    )?;
+    assert_eq!(short.usage().work, 17);
+    let mut overflow = Budget::new(Limits {
+        work: u64::MAX,
+        ..Limits::default()
+    })?;
+    overflow.work(u64::MAX, Location::new("complete prior Work"))?;
+    exhausted(
+        &DecisionCoordinate::declared_many(&[], &mut overflow)
+            .err()
+            .ok_or("overflowing entry accepted")?,
+    )?;
+    assert_eq!(overflow.usage().work, u64::MAX);
+    Ok(())
 }

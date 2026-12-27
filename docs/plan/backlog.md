@@ -350,9 +350,7 @@ Completed: Seven axis decision sites use checked symbolic Work tariffs under (`s
 
 **Step (Implement physical coordinate and lattice symbolic Work)** · `step:nrz:backlog-work-decision-lattice-pilot`
 
-Implement (`sec:nrz:work-observation-decision-lattice`) with checked occurrence tariffs, explicit child ownership, bounded request-local caches and unchanged concrete storage. Reconcile coordinate, question, association, selected-output and composed attempt controls and guides, retire diagnostic count pins, and verify refusal prefixes and observation independence. Proceed in parallel with LC closing without adding a closing prerequisite.
-
-The implementation may share one question-measure helper between attempt matching and output admission; correct the stale lattice_work.rs:65 comment figures 26739/44501 to the pinned 26,748/44,516 before reconciling the new tariffs.
+Completed: Physical coordinates, batches, question declaration, association, attempt matching, output admission and sites use checked request-derived Work tariffs under (`sec:nrz:work-observation-decision-lattice`). Concrete byte ceilings and charged children remain; exact and one-below controls, observation equivalence and composed live receipts are reconciled. This adds no LC closing prerequisite.
 
 **Step (Implement bindings admission symbolic Work)** · `step:nrz:backlog-work-bindings-admission-pilot`
 

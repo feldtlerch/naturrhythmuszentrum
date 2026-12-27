@@ -18,11 +18,21 @@ pub(super) fn source(
     period: &str,
     provenance: &str,
 ) -> TestResult<Rc<CheckedDeclarations>> {
+    source_with_extra(kind, period, provenance, false)
+}
+
+/// An unrelated declaration grows the source owner without changing a requested coordinate.
+pub(super) fn source_with_extra(
+    kind: u8,
+    period: &str,
+    provenance: &str,
+    extra: bool,
+) -> TestResult<Rc<CheckedDeclarations>> {
     let registry = Registry::with_angle_frequency(ExponentPolicy::Rational)?;
     let angle = registry.measure("rad").ok_or("missing radian")?.clone();
     let turn = registry.measure("turn").ok_or("missing turn")?.clone();
     let ratio = Descriptor::ratio();
-    let values = match kind {
+    let mut values = match kind {
         0 => vec![
             ("axis_a", turn.clone(), "5/4"),
             ("period0", turn, period),
@@ -43,6 +53,9 @@ pub(super) fn source(
             ("zero", ratio, "0"),
         ],
     };
+    if extra {
+        values.push(("unrelated", Descriptor::ratio(), "7/9"));
+    }
     let names = values.iter().map(|(name, _, _)| *name).collect::<Vec<_>>();
     let mut owner = Context::with_real_symbols(registry, Limits::default(), &names)?;
     for (name, descriptor, value) in values {

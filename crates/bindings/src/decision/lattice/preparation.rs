@@ -38,7 +38,7 @@ impl Preparations {
         self.usage
     }
 
-    /// Normalize once within the existing preparation charge; a repeated handle pays one lookup Work.
+    /// Normalize once; a repeated handle adds no Work.
     fn normalize(
         &mut self,
         cas: &Cas,
@@ -47,7 +47,6 @@ impl Preparations {
     ) -> Result<Rc<ExactConstant>, DecisionError> {
         self.usage.requests = self.usage.requests.saturating_add(1);
         if let Some((original, value)) = self.normalized.get(&node.logical_id()) {
-            budget.work(1, storage::AT)?;
             if original != node {
                 return Err(DecisionError::LatticeMeaning);
             }
@@ -77,10 +76,8 @@ impl Preparations {
         let exact = self.normalize(cas, node, budget)?;
         let key = (node.logical_id(), meaning.cache_identity(), difference);
         if let Some(value) = self.restored.get(&key) {
-            budget.work(1, storage::AT)?;
             return Ok(Rc::clone(value));
         }
-        budget.work(2, storage::AT)?;
         let unit = meaning.magnitude().as_rational() == Some(&Rational::one());
         let scaled = if unit {
             exact

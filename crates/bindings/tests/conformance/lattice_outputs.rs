@@ -275,14 +275,10 @@ fn bindings_lattice_selected_count_domain() -> TestResult {
 /// ´test:integration:bindings-lattice-selected-preparations´
 #[test]
 fn bindings_lattice_selected_preparations() -> TestResult {
-    for (kind, expected) in [
-        (0, [1, 16, 2_930]),
-        (1, [3, 64, 10_994]),
-        (2, [0, 0, 1_162]),
-    ] {
+    for (kind, expected_bytes) in [(0, 2_930), (1, 10_994), (2, 1_162)] {
         let selected = admitted(kind, LatticeConvention::Floor)?;
         let usage = selected.preparation_usage();
-        assert_eq!([usage.graphs, usage.records, usage.bytes], expected);
+        assert_eq!(usage.bytes, expected_bytes);
         let first = selected.site(&mut ledger()?)?;
         let second = selected.site(&mut ledger()?)?;
         for position in 0..selected.indices().len() {
@@ -316,26 +312,11 @@ fn bindings_lattice_selected_preparations() -> TestResult {
             let second_residual = selected
                 .representative(1)
                 .ok_or("missing second residual")?;
-            assert_eq!(
-                [
-                    records(product.exact())?,
-                    records(first_residual.exact())?,
-                    records(second_residual.exact())?
-                ],
-                [16, 24, 24]
-            );
             assert_ne!(product.exact(), first_residual.exact());
             assert_ne!(first_residual.exact(), second_residual.exact());
         }
     }
     Ok(())
-}
-
-/// Count independently owned exact records without a whole-Debug comparison.
-fn records(value: &ExactConstant) -> TestResult<usize> {
-    let (graph, _) = value.graph().ok_or("missing exact value graph")?;
-    let counts = graph.counts();
-    Ok(counts.vertices + counts.edges)
 }
 
 /// Selected tuple aliases share one graph through reads and a later exclusive constant admission.

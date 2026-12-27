@@ -267,7 +267,7 @@ Bindings now declares ordered physical axes, exact original basis differences an
 
 **Rule (Bindings preparation evidence reuse)** · `rule:nrz:lattice-bindings-preparation-cache`
 
-Within one physical question or coordinate batch, repeated exact inputs cite the retained checked preparation, with a one-Work hit and unchanged first-preparation cost. The original source and map identities remain part of the cache key, so equal-valued independent sources miss. The declared torus retains one exact full-turn graph for its two original mathematical basis entries; physical source declarations remain distinct. This is local bindings ownership, with no cache across operations or new CAS authority (`[BINDINGS-rule:bindings:lattice-preparation-cache]`), (`[BINDINGS-ex:bindings:lattice-question-costs]`).
+Within one physical question or coordinate batch, repeated exact inputs cite the retained checked preparation. A coordinate batch pays each supplied occurrence and name in its atomic tariff; a hit adds no separate Work and a miss still pays its exact-normalization child. The original source and map identities remain part of the cache key, so equal-valued independent sources miss. The declared torus retains one exact full-turn graph for its two original mathematical basis entries; physical source declarations remain distinct. This is local bindings ownership, with no cache across operations or new CAS authority (`[BINDINGS-rule:bindings:lattice-preparation-cache]`), (`[BINDINGS-ex:bindings:lattice-question-costs]`).
 
 **Rule (Implemented closed selected physical outputs)** · `rule:nrz:lattice-bindings-selected-implementation`
 
