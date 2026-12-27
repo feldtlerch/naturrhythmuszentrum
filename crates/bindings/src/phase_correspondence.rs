@@ -19,6 +19,7 @@ use crate::{
 };
 
 mod native;
+mod real_source;
 pub use native::{CheckedPhaseNativeRow, PhaseNativeRequest};
 mod input;
 pub use input::{CheckedPhaseInputCorrespondence, PhaseOriginalMap};

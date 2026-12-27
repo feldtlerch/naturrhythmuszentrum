@@ -3,15 +3,15 @@
 
 use super::CheckedNumericalInput;
 use crate::{
-    AdmissionError, BindingSymbols, CheckedDeclarations, LcWaveformBinding, NumericalInputNode,
-    Role, readings::ReadingSource,
+    AdmissionError, BindingSymbols, CheckedDeclarations, CheckedExpression, LcWaveformBinding,
+    NumericalInputNode, Role, readings::ReadingSource,
 };
 use nrz_cas::{
     Cas, Handle, Location,
     limits::{Budget, BudgetKind},
     syntax::{AtomicSort, Field, Operator, Sort},
 };
-use std::mem::size_of;
+use std::{mem::size_of, rc::Rc};
 
 /// Resource location for request-local source correspondence replay.
 const AT: Location = Location::new("bindings numerical input sources");
@@ -362,6 +362,11 @@ impl CheckedNumericalInputSources {
     #[must_use]
     pub const fn input(&self) -> &CheckedNumericalInput {
         &self.input
+    }
+    /// Retain the original checked occurrence of this authenticated source.
+    #[must_use]
+    pub fn original_owner(&self) -> Rc<CheckedExpression> {
+        Rc::clone(&self.input.original)
     }
     /// Number of exact graph sources retained in original leaf order.
     #[must_use]

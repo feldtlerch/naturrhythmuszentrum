@@ -43,6 +43,8 @@ pub(in crate::loan) fn debit(
         | AllocationKind::DyadicUse(_)
         | AllocationKind::SincosOwner { .. }
         | AllocationKind::SincosUse(_)
+        | AllocationKind::PhaseOwner { .. }
+        | AllocationKind::PhaseUse(_)
         | AllocationKind::Constant(_)
         | AllocationKind::LcPending { .. }
         | AllocationKind::LcClosure(_)

@@ -666,6 +666,8 @@ impl Heap {
             AllocationKind::DyadicUse(witness) => witness.strong_count() == 0,
             AllocationKind::SincosOwner { witness, .. } => witness.strong_count() == 0,
             AllocationKind::SincosUse(witness) => witness.strong_count() == 0,
+            AllocationKind::PhaseOwner { witness, .. } => witness.strong_count() == 0,
+            AllocationKind::PhaseUse(witness) => witness.strong_count() == 0,
             AllocationKind::Constant(witness) => {
                 if debit.owner != DebitOwner::Constant(self.scope)
                     || debit.key == 0
@@ -703,6 +705,10 @@ impl Heap {
             | (
                 AllocationKind::SincosOwner { .. } | AllocationKind::SincosUse(_),
                 DebitOwner::Sincos(identity),
+            )
+            | (
+                AllocationKind::PhaseOwner { .. } | AllocationKind::PhaseUse(_),
+                DebitOwner::Phase(identity),
             ) => identity,
             _ => return Err(LoanError::WrongLoan),
         };
@@ -714,6 +720,7 @@ impl Heap {
             AllocationKind::PreparedOwner { .. }
                 | AllocationKind::DyadicOwner { .. }
                 | AllocationKind::SincosOwner { .. }
+                | AllocationKind::PhaseOwner { .. }
         ) && debit.key != identity.owner
         {
             return Err(LoanError::WrongLoan);

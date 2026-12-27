@@ -4,14 +4,14 @@
 use std::{mem::size_of, rc::Rc};
 
 use nrz_cas::{
-    Cas, CheckedPhaseCover, CheckedPhaseNonzero, Location, PhaseCoverEvidence,
+    Cas, CheckedPhaseCover, CheckedPhaseNonzero, Fault, Location, PhaseCoverEvidence,
     PhaseNormalizationEvidence, PhaseSourceGuards, check_phase_chart_cover, check_phase_nonzero,
     check_phase_normalization, check_phase_source_domain,
     limits::{Budget, BudgetKind},
     proof::Statement,
 };
 
-use crate::CheckedDeclarations;
+use crate::{CheckedDeclarations, readings::PhysicalReading};
 
 use super::{
     CheckedPhaseInputCorrespondence, CheckedPhaseMeaning, PhaseConsumer, PhaseCorrespondenceError,
@@ -255,6 +255,43 @@ impl CheckedPhasePreparationAuthority {
             }
             Ok(())
         })
+    }
+
+    /// Recheck a proposed Complex reading in this authority's producing store.
+    ///
+    /// # Errors
+    /// Refuses a replaced reading, foreign source or exhausted resources.
+    pub fn check_expected_complex_reading(
+        &self,
+        reading: &PhysicalReading,
+        budget: &mut Budget,
+    ) -> Result<(), PhaseCorrespondenceError> {
+        self.store.with_cas(|cas| {
+            self.input
+                .meaning()
+                .correspondence()
+                .check_expected_complex(cas, reading, budget)
+        })
+    }
+
+    /// Register the producing phase proof graph for one retained admission.
+    ///
+    /// # Errors
+    /// Refuses an exhausted graph scope or a conflicting store borrow.
+    pub fn with_retained_graph<T, E>(
+        &self,
+        budget: &mut Budget,
+        operation: impl FnOnce(&mut Budget) -> Result<T, E>,
+    ) -> Result<T, E>
+    where
+        E: From<Fault>,
+    {
+        match &self.store {
+            PhaseAuthorityStore::RealPair(owner) => {
+                owner.cas()?.with_retained_graph(budget, operation)
+            }
+            PhaseAuthorityStore::Complex(cas) => cas.with_retained_graph(budget, operation),
+        }
     }
 
     /// Original physical source, consumer and principal statement.

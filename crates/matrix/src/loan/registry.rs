@@ -726,6 +726,15 @@ pub(super) enum AllocationKind {
     },
     /// One independently funded sine/cosine use header.
     SincosUse(Weak<super::retained_sincos::PreparedSincosUseRecord>),
+    /// Unique checked phase owner and direct evidence allowance.
+    PhaseOwner {
+        /// Expiration only; never upgraded by reconciliation.
+        witness: Weak<super::retained_phase::PreparedPhaseOwner>,
+        /// Direct checked preparation and source schedule allowance.
+        allowance: usize,
+    },
+    /// One separately funded phase use.
+    PhaseUse(Weak<super::retained_phase::PreparedPhaseUseRecord>),
     /// Shared source-free numerical constant, observed only for expiration and pointer identity.
     Constant(Weak<dyn std::any::Any>),
     /// Pending LC allocations share the final liveness witness.
@@ -769,6 +778,8 @@ pub(super) enum DebitOwner {
     Dyadic(super::retained_expm1::LawIdentity),
     /// Heap/account/owner identity of a retained sine/cosine law.
     Sincos(super::retained_expm1::LawIdentity),
+    /// Heap/account/owner identity of a retained checked phase.
+    Phase(super::retained_expm1::LawIdentity),
     /// Heap scope for an adopted immutable numerical constant, without bundle authority.
     Constant(u64),
     /// A funded LC join without a fictitious numerical occupation.

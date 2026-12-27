@@ -41,6 +41,7 @@ mod registry;
 mod retained_dyadic_power;
 mod retained_expm1;
 mod retained_law;
+mod retained_phase;
 mod retained_sincos;
 mod scans;
 
@@ -102,6 +103,11 @@ pub use retained_dyadic_power::{
     RetainedDyadicPower, RetainedDyadicPowerError, RetainedDyadicPowerInventory,
 };
 pub use retained_expm1::{RetainedExpm1, RetainedExpm1Error, RetainedExpm1Inventory};
+pub use retained_phase::operation::PhaseOperationSource;
+pub use retained_phase::{
+    PhasePreparationSpec, PhaseSourceSpec, PreparedPhaseOperation, RetainedPhase,
+    RetainedPhaseError,
+};
 pub(crate) use retained_sincos::SincosPublishedDependency;
 pub use retained_sincos::{
     PreparedSincosOperation, RetainedSincos, RetainedSincosError, SincosEndpointPair,

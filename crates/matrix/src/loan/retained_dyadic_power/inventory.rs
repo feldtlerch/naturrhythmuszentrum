@@ -90,7 +90,9 @@ impl Heap {
                             | AllocationKind::LcUse { .. }
                             | AllocationKind::GeneralUse(_)
                             | AllocationKind::SincosOwner { .. }
-                            | AllocationKind::SincosUse(_) => return Err(LoanError::WrongLoan),
+                            | AllocationKind::SincosUse(_)
+                            | AllocationKind::PhaseOwner { .. }
+                            | AllocationKind::PhaseUse(_) => return Err(LoanError::WrongLoan),
                         }
                     }
                 }

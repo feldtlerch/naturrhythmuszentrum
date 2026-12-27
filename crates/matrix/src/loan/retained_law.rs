@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! A closed retained-law allocation moves with its containing application bundle.
 
-use super::{LoanError, retained_dyadic_power, retained_expm1, retained_sincos};
+use super::{LoanError, retained_dyadic_power, retained_expm1, retained_phase, retained_sincos};
 use crate::Heap;
 
 /// The admitted laws whose already funded uses can be retained by an application.
@@ -14,6 +14,12 @@ enum RetainedLaw {
     DyadicPower(retained_dyadic_power::Attachment),
     /// The original sine/cosine use and its exact binding.
     Sincos(retained_sincos::Attachment),
+    /// The original checked phase use and its exact binding.
+    #[allow(
+        dead_code,
+        reason = "phase application admission transfers this member"
+    )]
+    Phase(retained_phase::Attachment),
 }
 
 /// A private shell exists before the fallible preparation finishes its ownership transfer.
@@ -47,6 +53,7 @@ impl RetainedLawAttachment {
             Some(RetainedLaw::DyadicPower(_)) => retained_dyadic_power::Attachment::WORK,
             Some(RetainedLaw::Expm1(_)) => retained_expm1::Attachment::WORK,
             Some(RetainedLaw::Sincos(_)) => retained_sincos::Attachment::WORK,
+            Some(RetainedLaw::Phase(_)) => retained_phase::Attachment::WORK,
             None => Self::EMPTY_WORK,
         }
     }
@@ -75,6 +82,14 @@ impl RetainedLawAttachment {
         )));
     }
 
+    /// Move the funded phase use into the preallocated shell.
+    #[allow(dead_code, reason = "phase application admission consumes this path")]
+    pub(in crate::loan) fn install_phase(&mut self, law: retained_phase::RetainedPhase) {
+        self.law = Some(RetainedLaw::Phase(retained_phase::Attachment::prepared(
+            law,
+        )));
+    }
+
     /// Wrap an already checked concrete attachment for private refusal fixtures.
     #[cfg(test)]
     pub(in crate::loan) const fn wrap_expm1(law: retained_expm1::Attachment) -> Self {
@@ -87,9 +102,8 @@ impl RetainedLawAttachment {
     pub(in crate::loan) const fn expm1(&self) -> Result<&retained_expm1::Attachment, LoanError> {
         match &self.law {
             Some(RetainedLaw::Expm1(law)) => Ok(law),
-            Some(RetainedLaw::DyadicPower(_) | RetainedLaw::Sincos(_)) | None => {
-                Err(LoanError::WrongLoan)
-            }
+            Some(RetainedLaw::DyadicPower(_) | RetainedLaw::Sincos(_) | RetainedLaw::Phase(_))
+            | None => Err(LoanError::WrongLoan),
         }
     }
 
@@ -99,7 +113,7 @@ impl RetainedLawAttachment {
     ) -> Result<&retained_dyadic_power::Attachment, LoanError> {
         match &self.law {
             Some(RetainedLaw::DyadicPower(law)) => Ok(law),
-            Some(RetainedLaw::Expm1(_) | RetainedLaw::Sincos(_)) | None => {
+            Some(RetainedLaw::Expm1(_) | RetainedLaw::Sincos(_) | RetainedLaw::Phase(_)) | None => {
                 Err(LoanError::WrongLoan)
             }
         }
@@ -109,9 +123,21 @@ impl RetainedLawAttachment {
     pub(in crate::loan) const fn sincos(&self) -> Result<&retained_sincos::Attachment, LoanError> {
         match &self.law {
             Some(RetainedLaw::Sincos(law)) => Ok(law),
-            Some(RetainedLaw::Expm1(_) | RetainedLaw::DyadicPower(_)) | None => {
-                Err(LoanError::WrongLoan)
-            }
+            Some(RetainedLaw::Expm1(_) | RetainedLaw::DyadicPower(_) | RetainedLaw::Phase(_))
+            | None => Err(LoanError::WrongLoan),
+        }
+    }
+
+    /// Borrow the checked phase after rejecting other members.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "phase application admission consumes this path")
+    )]
+    pub(in crate::loan) const fn phase(&self) -> Result<&retained_phase::Attachment, LoanError> {
+        match &self.law {
+            Some(RetainedLaw::Phase(law)) => Ok(law),
+            Some(RetainedLaw::Expm1(_) | RetainedLaw::DyadicPower(_) | RetainedLaw::Sincos(_))
+            | None => Err(LoanError::WrongLoan),
         }
     }
 
@@ -121,6 +147,7 @@ impl RetainedLawAttachment {
             Some(RetainedLaw::Expm1(law)) => law.validate(),
             Some(RetainedLaw::DyadicPower(law)) => law.validate(),
             Some(RetainedLaw::Sincos(law)) => law.validate(),
+            Some(RetainedLaw::Phase(law)) => law.validate(),
             None => Err(LoanError::WrongLoan),
         }
     }
@@ -131,6 +158,7 @@ impl RetainedLawAttachment {
             Some(RetainedLaw::Expm1(law)) => law.validate_current(heap),
             Some(RetainedLaw::DyadicPower(law)) => law.validate_current(heap),
             Some(RetainedLaw::Sincos(law)) => law.validate_current(heap),
+            Some(RetainedLaw::Phase(law)) => law.validate_current(heap),
             None => Err(LoanError::WrongLoan),
         }
     }
@@ -167,12 +195,22 @@ impl RetainedLawAttachment {
         self.sincos()?.validate_binding(binding)
     }
 
+    /// Bind one funded phase use to its original operation.
+    #[allow(dead_code, reason = "phase application admission consumes this path")]
+    pub(in crate::loan) fn validate_phase_binding(
+        &self,
+        binding: retained_phase::Binding,
+    ) -> Result<(), LoanError> {
+        self.phase()?.validate_binding(binding)
+    }
+
     /// Expose only the diagnostic owner identity of a filled attachment.
     pub(in crate::loan) fn owner_identity(&self) -> Result<u64, LoanError> {
         match &self.law {
             Some(RetainedLaw::Expm1(law)) => Ok(law.owner_identity()),
             Some(RetainedLaw::DyadicPower(law)) => Ok(law.owner_identity()),
             Some(RetainedLaw::Sincos(law)) => Ok(law.owner_identity()),
+            Some(RetainedLaw::Phase(law)) => Ok(law.owner_identity()),
             None => Err(LoanError::WrongLoan),
         }
     }
