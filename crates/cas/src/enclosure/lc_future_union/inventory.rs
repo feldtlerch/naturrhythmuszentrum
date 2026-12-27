@@ -663,6 +663,68 @@ fn check_identity_inventory(
     })
 }
 
+/// Copy supplied handles and report only those retained, including a refused prefix.
+fn copy_handles<const N: usize>(
+    sources: [&[Handle]; N],
+    fixed: u64,
+    operation: &'static str,
+    budget: &mut Budget,
+) -> Result<[Vec<Handle>; N], Fault> {
+    let mut copied = 0_u64;
+    let result = retain_handles(sources, fixed, operation, &mut copied, budget);
+    tracing::event!(
+        name: "nrz.layout",
+        target: "nrz::work",
+        tracing::Level::TRACE,
+        family = "cas.future-union-handles",
+        operation,
+        tariff_revision = 1_u64,
+        phase = "copy",
+        action = "handle-copy",
+        count = copied,
+        unit = "handles",
+        outcome = if result.is_ok() { "completed" } else { "refused" },
+        complete = true,
+        loss = false
+    );
+    result
+}
+
+/// Admit concrete storage, then the logical tariff, before any reservation.
+fn retain_handles<const N: usize>(
+    sources: [&[Handle]; N],
+    fixed: u64,
+    operation: &'static str,
+    copied: &mut u64,
+    budget: &mut Budget,
+) -> Result<[Vec<Handle>; N], Fault> {
+    let count = sources.iter().try_fold(0_usize, |total, source| {
+        total
+            .checked_add(source.len())
+            .ok_or_else(|| Fault::capacity(BudgetKind::StagedVertices, AT))
+    })?;
+    let bytes = (count as u64)
+        .checked_mul(size_of::<Handle>() as u64)
+        .ok_or_else(|| Fault::capacity(BudgetKind::StagedPayloadBytes, AT))?;
+    budget.check(BudgetKind::StagedVertices, count as u64, AT)?;
+    budget.check(BudgetKind::StagedPayloadBytes, bytes, AT)?;
+    let copy_work = (count as u64)
+        .checked_add(fixed)
+        .ok_or_else(|| Fault::capacity(BudgetKind::Work, AT))?;
+    budget.with_work_phase("future union handles", operation, |budget| {
+        budget.work(copy_work, AT)
+    })?;
+    let mut retained: [Vec<Handle>; N] = std::array::from_fn(|_| Vec::new());
+    for (source, target) in sources.into_iter().zip(&mut retained) {
+        target
+            .try_reserve_exact(source.len())
+            .map_err(|_| Fault::allocation(AT))?;
+        target.extend_from_slice(source);
+        *copied += source.len() as u64;
+    }
+    Ok(retained)
+}
+
 /// Retain every original restriction and selector query in its ordered scope.
 fn copy_original_residuals(
     question: &crate::enclosure::lc_joint::Question,
@@ -674,30 +736,7 @@ fn copy_original_residuals(
         question.denominators.as_slice(),
         question.queries.as_slice(),
     ];
-    let count = sources.iter().try_fold(0_usize, |total, source| {
-        total
-            .checked_add(source.len())
-            .ok_or_else(|| Fault::capacity(BudgetKind::StagedVertices, AT))
-    })?;
-    let bytes = (count as u64)
-        .checked_mul(size_of::<Handle>() as u64)
-        .ok_or_else(|| Fault::capacity(BudgetKind::StagedPayloadBytes, AT))?;
-    budget.check(BudgetKind::StagedVertices, count as u64, AT)?;
-    budget.check(BudgetKind::StagedPayloadBytes, bytes, AT)?;
-    budget.work(
-        bytes
-            .checked_add(8)
-            .ok_or_else(|| Fault::capacity(BudgetKind::Work, AT))?,
-        AT,
-    )?;
-    let mut retained: [Vec<Handle>; 4] = std::array::from_fn(|_| Vec::new());
-    for (source, target) in sources.into_iter().zip(&mut retained) {
-        target
-            .try_reserve_exact(source.len())
-            .map_err(|_| Fault::allocation(AT))?;
-        target.extend_from_slice(source);
-    }
-    Ok(retained)
+    copy_handles(sources, 8, "original residual copy", budget)
 }
 
 /// Bind every reached future, rest or excluded leaf to its exact checked
@@ -1138,22 +1177,7 @@ fn check_forward_attachments(
             budget,
         )?;
     }
-    let bytes = (forwards.len() as u64)
-        .checked_mul(size_of::<Handle>() as u64)
-        .ok_or_else(|| Fault::capacity(BudgetKind::StagedPayloadBytes, AT))?;
-    budget.check(BudgetKind::StagedVertices, forwards.len() as u64, AT)?;
-    budget.check(BudgetKind::StagedPayloadBytes, bytes, AT)?;
-    budget.work(
-        bytes
-            .checked_add(2)
-            .ok_or_else(|| Fault::capacity(BudgetKind::Work, AT))?,
-        AT,
-    )?;
-    let mut retained = Vec::new();
-    retained
-        .try_reserve_exact(forwards.len())
-        .map_err(|_| Fault::allocation(AT))?;
-    retained.extend_from_slice(forwards);
+    let [retained] = copy_handles([forwards], 2, "forward attachment copy", budget)?;
     Ok(retained)
 }
 
@@ -1430,22 +1454,7 @@ fn check_lift_attachments(
             budget,
         )?;
     }
-    let bytes = (lifts.len() as u64)
-        .checked_mul(size_of::<Handle>() as u64)
-        .ok_or_else(|| Fault::capacity(BudgetKind::StagedPayloadBytes, AT))?;
-    budget.check(BudgetKind::StagedVertices, lifts.len() as u64, AT)?;
-    budget.check(BudgetKind::StagedPayloadBytes, bytes, AT)?;
-    budget.work(
-        bytes
-            .checked_add(2)
-            .ok_or_else(|| Fault::capacity(BudgetKind::Work, AT))?,
-        AT,
-    )?;
-    let mut retained = Vec::new();
-    retained
-        .try_reserve_exact(lifts.len())
-        .map_err(|_| Fault::allocation(AT))?;
-    retained.extend_from_slice(lifts);
+    let [retained] = copy_handles([lifts], 2, "lift attachment copy", budget)?;
     Ok(retained)
 }
 
@@ -1957,9 +1966,9 @@ pub(crate) fn check_single_leaf_full_ray(
         routed_gap.forwards.as_slice(),
         std::slice::from_ref(forward)
     );
-    assert_eq!(routed_gap_budget.usage().work, 1_045_960);
+    assert_eq!(routed_gap_budget.usage().work, 1_045_385);
     let mut gap_short = crate::budget::Limits::blind_cubic();
-    gap_short.work = 1_045_959;
+    gap_short.work = 1_045_384;
     assert!(
         check_original_window(
             cas,
@@ -2180,9 +2189,9 @@ pub(super) fn check_two_leaf_full_ray(
     assert_eq!(outer_window.conclusion, WindowConclusion::OuterFull);
     assert_eq!(outer_window.forwards.as_slice(), forwards);
     assert_eq!(outer_window.lifts.len(), 0);
-    assert_eq!(outer_budget.usage().work, 24_127_936);
+    assert_eq!(outer_budget.usage().work, 24_127_338);
     let mut outer_short = crate::budget::Limits::blind_cubic();
-    outer_short.work = 24_127_935;
+    outer_short.work = 24_127_337;
     assert!(
         check_original_window(
             cas,
@@ -2229,9 +2238,9 @@ pub(super) fn check_two_leaf_full_ray(
     assert_eq!(physical_window.conclusion, WindowConclusion::PhysicalFull);
     assert_eq!(physical_window.lifts.as_slice(), lifts);
     assert_eq!(physical_window.piece.inventory.dispositions.future, [1, 2]);
-    assert_eq!(physical_budget.usage().work, 24_128_075);
+    assert_eq!(physical_budget.usage().work, 24_127_431);
     let mut physical_short = crate::budget::Limits::blind_cubic();
-    physical_short.work = 24_128_074;
+    physical_short.work = 24_127_430;
     assert!(
         check_original_window(
             cas,
@@ -3582,6 +3591,170 @@ mod tests {
             assert_eq!(
                 missing.kind,
                 crate::FaultKind::Invalid(crate::InvalidCode::UnsupportedCertificate)
+            );
+            Ok(())
+        })
+    }
+
+    /// Residual copies price supplied handles and admit storage first.
+    /// ´test:unit:lc-future-union-residual-copy-tariff´
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "four-vector and single-vector copy boundaries share one fixture"
+    )]
+    fn residual_copy_tariff_and_storage() -> TestResult {
+        let source = source_fixture()?;
+        source.with_input(|fixture, input| {
+            let question = input.root.original.question;
+            let empty = Question {
+                constraints: Vec::new(),
+                predicates: Vec::new(),
+                denominators: Vec::new(),
+                queries: Vec::new(),
+                ..question.clone()
+            };
+            let handle = fixture.base.zero_expression.clone();
+            let repeated = Question {
+                constraints: vec![handle.clone(), handle.clone()],
+                predicates: vec![handle.clone(), handle],
+                denominators: Vec::new(),
+                queries: Vec::new(),
+                ..question.clone()
+            };
+            for (question, tariff, counts) in
+                [(&empty, 8, [0, 0, 0, 0]), (&repeated, 12, [2, 2, 0, 0])]
+            {
+                let mut exact = Budget::new(Limits {
+                    work: tariff + 2,
+                    ..Limits::blind_cubic()
+                })?;
+                exact.work(2, AT)?;
+                assert_eq!(
+                    copy_original_residuals(question, &mut exact)?.map(|v| v.len()),
+                    counts
+                );
+                assert_eq!(exact.usage().work, tariff + 2);
+                let mut short = Budget::new(Limits {
+                    work: tariff + 1,
+                    ..Limits::blind_cubic()
+                })?;
+                short.work(2, AT)?;
+                assert!(copy_original_residuals(question, &mut short).is_err_and(
+                    |fault| matches!(
+                        fault.kind,
+                        FaultKind::Exhausted {
+                            budget: BudgetKind::Work,
+                            ..
+                        }
+                    )
+                ));
+                assert_eq!(short.usage().work, 2);
+            }
+            let repeated_handles = [
+                fixture.base.zero_expression.clone(),
+                fixture.base.zero_expression.clone(),
+            ];
+            for (handles, tariff) in [(&[][..], 2_u64), (&repeated_handles[..], 4_u64)] {
+                let mut exact = Budget::new(Limits {
+                    work: tariff + 2,
+                    ..Limits::blind_cubic()
+                })?;
+                exact.work(2, AT)?;
+                let [copied] = copy_handles([handles], 2, "forward attachment copy", &mut exact)?;
+                assert_eq!(copied.as_slice(), handles);
+                assert_eq!(exact.usage().work, tariff + 2);
+                let mut short = Budget::new(Limits {
+                    work: tariff + 1,
+                    ..Limits::blind_cubic()
+                })?;
+                short.work(2, AT)?;
+                assert!(
+                    copy_handles([handles], 2, "lift attachment copy", &mut short).is_err_and(
+                        |fault| matches!(
+                            fault.kind,
+                            FaultKind::Exhausted {
+                                budget: BudgetKind::Work,
+                                ..
+                            }
+                        )
+                    )
+                );
+                assert_eq!(short.usage().work, 2);
+            }
+            let mut attachment_storage = Budget::new(Limits {
+                staged_payload_bytes: 2 * size_of::<Handle>() as u64 - 1,
+                ..Limits::blind_cubic()
+            })?;
+            attachment_storage.work(2, AT)?;
+            assert!(
+                copy_handles(
+                    [&repeated_handles],
+                    2,
+                    "forward attachment copy",
+                    &mut attachment_storage
+                )
+                .is_err_and(|fault| matches!(
+                    fault.kind,
+                    FaultKind::Exhausted {
+                        budget: BudgetKind::StagedPayloadBytes,
+                        ..
+                    }
+                ))
+            );
+            assert_eq!(attachment_storage.usage().work, 2);
+            let run_refused = || {
+                let mut ledger = Budget::new(Limits {
+                    work: 3,
+                    ..Limits::blind_cubic()
+                })?;
+                let result =
+                    copy_handles([&repeated_handles], 2, "lift attachment copy", &mut ledger);
+                Ok::<_, Box<dyn std::error::Error>>((result.is_err(), ledger.usage().work))
+            };
+            let (enabled, refused_report) = crate::testing::work_trace::observed(1024, run_refused);
+            let disabled = crate::testing::work_trace::without_observation(run_refused);
+            assert_eq!(enabled?, disabled?);
+            assert!(refused_report.complete);
+            assert!(
+                refused_report
+                    .receipts
+                    .keys()
+                    .any(|(_, _, _, operation)| operation == "lift attachment copy")
+            );
+            let mut storage = Budget::new(Limits {
+                staged_payload_bytes: 4 * size_of::<Handle>() as u64 - 1,
+                ..Limits::blind_cubic()
+            })?;
+            storage.work(2, AT)?;
+            assert!(
+                copy_original_residuals(&repeated, &mut storage).is_err_and(|fault| matches!(
+                    fault.kind,
+                    FaultKind::Exhausted {
+                        budget: BudgetKind::StagedPayloadBytes,
+                        ..
+                    }
+                ))
+            );
+            assert_eq!(storage.usage().work, 2);
+            let (enabled, report) = crate::testing::work_trace::observed(1024, || {
+                let mut ledger = budget()?;
+                let result = copy_original_residuals(&repeated, &mut ledger)?;
+                Ok::<_, Box<dyn std::error::Error>>((result, ledger.usage().work))
+            });
+            let enabled = enabled?;
+            let disabled = crate::testing::work_trace::without_observation(|| {
+                let mut ledger = budget()?;
+                let result = copy_original_residuals(&repeated, &mut ledger)?;
+                Ok::<_, Box<dyn std::error::Error>>((result, ledger.usage().work))
+            })?;
+            assert_eq!(enabled, disabled);
+            assert!(report.complete);
+            assert!(
+                report
+                    .receipts
+                    .keys()
+                    .any(|(_, _, _, operation)| operation == "original residual copy")
             );
             Ok(())
         })

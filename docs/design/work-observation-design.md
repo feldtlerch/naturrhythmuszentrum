@@ -1955,13 +1955,13 @@ The cache measures, supplied root-proof extent, checked discovery and retention 
 
 **Decision (Future-union handle tariffs)** · `dec:nrz:work-observation-future-union-handle-tariffs`
 
-The pending original-source inventory retains three ABI-derived Work charges in crates/cas/src/enclosure/lc_future_union/inventory.rs. Replace only their handle-copy components under (`prin:nrz:work-symbolic-abstraction`) and (`dec:nrz:work-observation-composition`); concrete byte accounting and separately charged children remain unchanged.
+The original-source inventory uses three logical handle-copy Work charges in crates/cas/src/enclosure/lc_future_union/inventory.rs. Their replacement preserves the existing copy boundaries under (`prin:nrz:work-symbolic-abstraction`) and (`dec:nrz:work-observation-composition`); concrete byte accounting and separately charged children remain unchanged.
 
 |Site and function|Request measure|Local tariff|
 |-----------------|---------------|------------|
-|inventory.rs:687, copy_original_residuals|N is the checked sum of supplied constraint, predicate, denominator and query counts.|8+N|
-|inventory.rs:1146, check_forward_attachments|F is the supplied Forward attachment count.|2+F|
-|inventory.rs:1438, check_lift_attachments|L is the supplied Lift attachment count.|2+L|
+|copy_original_residuals|N is the checked sum of supplied constraint, predicate, denominator and query counts.|8+N|
+|check_forward_attachments|F is the supplied Forward attachment count.|2+F|
+|check_lift_attachments|L is the supplied Lift attachment count.|2+L|
 
 Each replacement occurs at the existing debit, after count conversion and the existing StagedVertices and StagedPayloadBytes checks, before reservation and cloning. Attachment count validation and every reached bridge-authentication child remain before that debit. Preserve the attachment entry, exact arithmetic, graph authentication, face checking and all earlier refusal prefixes. Use checked tariff arithmetic with the existing Work overflow category.
 
@@ -1971,9 +1971,9 @@ The residual route reserves four vectors and copies N fixed-field handles; each 
 
 **Requirement (Future-union handle evidence)** · `req:nrz:work-observation-future-union-handle-evidence`
 
-If S is sizeof(Handle), the local changes are (1-S)*N, (1-S)*F and (1-S)*L. Empty copies retain their fixed tariffs. The documented 139-Work difference between finite outer Full and finite physical Full includes the two-handle Lift copy, so it becomes 139+2*(1-S). Re-establish the reached handle counts for the singleton-gap, finite outer Full, finite physical Full and composed two-cell controls on the implementing parent. Reconcile inventory.rs:1960,1962,2183,2185,2232,2234 and fixture.rs:3019,3021 with the corresponding figures in (`tab:nrz:lc-work-conforming-sites`), owned by templates/docs/design/lc-work-charges.md.j2. Keep selector, dependency-wire and byte-boundary controls separate.
+For S=sizeof(Handle), the local changes are (1-S)*N, (1-S)*F and (1-S)*L. Empty copies retain their fixed tariffs. With S=24, the two-handle Lift copy changes the finite Full route difference from 139 to 93 Work. The singleton-gap, finite outer Full, finite physical Full and composed two-cell controls pin the reached handle counts in inventory.rs and fixture.rs, with corresponding figures in (`tab:nrz:lc-work-conforming-sites`), owned by templates/docs/design/lc-work-charges.md.j2. Selector, dependency-wire and byte-boundary controls remain separate.
 
-Implement through (`step:nrz:backlog-work-future-union-handles-pilot`). Verify exact and one-below allowances with prior spend, zero and repeated handles, attachment mismatch and authentication refusals, storage-before-copy precedence, and enabled/disabled observation equivalence. Recheck callers and measured totals on the implementing parent. Face rational-copy tariffs and fibre-map retention require separate decisions and are not changed by this handle-copy replacement.
+Implemented through (`step:nrz:backlog-work-future-union-handles-pilot`). Controls verify exact and one-below allowances with prior spend, zero and repeated handles, attachment mismatch and authentication refusals, storage-before-copy precedence, and enabled/disabled observation equivalence. On the implementing parent, singleton outer-gap moves from 1,045,960 to 1,045,385 Work (-575), finite outer Full from 24,127,936 to 24,127,338 (-598), finite physical Full from 24,128,075 to 24,127,431 (-644), and composed two-cell from 55,024,450 to 55,023,208 (-1,242). The finite Full route difference moves from 139 to 93. Face rational-copy tariffs and fibre-map retention require separate decisions and are not changed by this handle-copy replacement.
 
 ## Future-union face copies · `sec:nrz:work-observation-future-union-faces`
 

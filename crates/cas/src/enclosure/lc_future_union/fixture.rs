@@ -3016,9 +3016,9 @@ fn integer_cell_bridge_frame_is_checked() -> TestResult {
         &pi,
         &mut composed_budget,
     )?;
-    assert_eq!(composed_budget.usage().work, 55_024_450);
+    assert_eq!(composed_budget.usage().work, 55_023_208);
     let mut one_below_limits = Limits::blind_cubic();
-    one_below_limits.work = 55_024_449;
+    one_below_limits.work = 55_023_207;
     assert!(
         super::inventory::check_two_leaf_full_ray(
             &frame.cas,
