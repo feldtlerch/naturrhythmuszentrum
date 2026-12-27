@@ -4,9 +4,9 @@
 use super::support::{TestResult, input, number};
 use nrz_bindings::{
     Budget, LcInterval, LcJointBranchBridgeRequest, LcJointBridgeDirection, LcJointOriginal,
-    LcJointOriginalError, LcJointOriginalRequest, LcJointOriginalSource, LcQuantity as Q,
-    LcRelation, LcRelationError, LcSampleTimes, LcSharedClock, LcSharedClockPhase, LcSharedTiming,
-    Limits,
+    LcJointOriginalError, LcJointOriginalRequest, LcJointOriginalSource, LcJointUnionBranchRequest,
+    LcQuantity as Q, LcRelation, LcRelationError, LcSampleTimes, LcSharedClock, LcSharedClockPhase,
+    LcSharedTiming, Limits,
 };
 use nrz_cas::{
     Cas, FaultKind, Handle, InvalidCode, Location, Rational,
@@ -1643,5 +1643,752 @@ fn proved_branch_output_rollback() -> TestResult {
     assert_eq!(original.store().counts(), before);
     let proved = original.prove_branch_bridge(&prepared, &request, &mut joint_ledger()?)?;
     proved.check_owner(&original, &mut joint_ledger()?)?;
+    Ok(())
+}
+
+fn union_source(initial: [&str; 2], first_phase: [&str; 2]) -> TestResult<LcSampleTimes> {
+    let first_observation = 0;
+    let second_observation = 1;
+    let rows = vec![
+        input(Q::Rate, Some(number("1")?), Some(number("1")?))?,
+        input(
+            Q::InitialPhase,
+            Some(number(initial[0])?),
+            Some(number(initial[1])?),
+        )?,
+        input(Q::Time(0), Some(number("1")?), Some(number("1")?))?,
+        input(Q::Time(1), Some(number("1")?), Some(number("1")?))?,
+        input(
+            Q::Phase(first_observation),
+            Some(number(first_phase[0])?),
+            Some(number(first_phase[1])?),
+        )?,
+        input(
+            Q::Phase(second_observation),
+            Some(number("-2")?),
+            Some(number("2")?),
+        )?,
+    ];
+    let relation = LcRelation::new("union epoch".into(), 2, rows, &mut joint_ledger()?)?;
+    Ok(LcSampleTimes::new(
+        relation,
+        vec![Rational::one(), Rational::one()],
+        &mut joint_ledger()?,
+    )?)
+}
+
+fn union_ledger() -> TestResult<Budget> {
+    Ok(Budget::new(Limits {
+        work: 100_000_000,
+        ..Limits::blind_cubic()
+    })?)
+}
+
+/// A complete two-observation root selects and proves either turn branch.
+/// ´test:integration:lc-joint-original-complete-root-directions´
+#[test]
+fn complete_root_directions() -> TestResult {
+    const DOMAINS: [[i64; 2]; 2] = [[0, 0], [0, 1]];
+    let source = union_source(["0", "6"], ["1", "7"])?;
+    let mut original_request = request(&source)?;
+    original_request.turn_domains = &DOMAINS;
+    original_request.reference = rational("2")?;
+    let mut original = LcJointOriginal::new(original_request, &mut union_ledger()?)?;
+    for (turns, index) in [([0, 0], 0), ([0, 1], 1)] {
+        for direction in [
+            LcJointBridgeDirection::Forward,
+            LcJointBridgeDirection::Lifting,
+        ] {
+            let mut original_request = request(&source)?;
+            original_request.turn_domains = &DOMAINS;
+            original_request.reference = rational("2")?;
+            let request = LcJointUnionBranchRequest {
+                original: &original_request,
+                selected_turns: &turns,
+                direction,
+            };
+            let prepared = original.prepare_union_branch_bridge(&request, &mut union_ledger()?)?;
+            assert_eq!(prepared.claim().branch, [index, 0]);
+            prepared.check_owner(&original, &mut union_ledger()?)?;
+            let proved =
+                original.prove_union_branch_bridge(&prepared, &request, &mut union_ledger()?)?;
+            assert_eq!(proved.claim().branch, [index, 0]);
+            proved.check_owner(&original, &mut union_ledger()?)?;
+        }
+    }
+    Ok(())
+}
+
+/// Signed and singleton Cartesian inventories retain their exact root positions.
+/// ´test:integration:lc-joint-original-complete-root-signed´
+#[test]
+fn complete_root_signed_and_singleton() -> TestResult {
+    const SIGNED: [[i64; 2]; 2] = [[-1, 0], [1, 2]];
+    const SINGLETON: [[i64; 2]; 2] = [[1, 1], [2, 2]];
+    for (initial, phase, domains, turns, expected_index) in [
+        (["6", "12"], ["7", "13"], &SIGNED, [0, 2], 3),
+        (["8", "12"], ["1", "7"], &SINGLETON, [1, 2], 0),
+    ] {
+        let source = union_source(initial, phase)?;
+        let mut original_request = request(&source)?;
+        original_request.turns = &turns;
+        original_request.turn_domains = domains;
+        original_request.reference = rational("2")?;
+        let mut original = LcJointOriginal::new(original_request, &mut union_ledger()?)?;
+        for direction in [
+            LcJointBridgeDirection::Forward,
+            LcJointBridgeDirection::Lifting,
+        ] {
+            let mut original_request = request(&source)?;
+            original_request.turns = &turns;
+            original_request.turn_domains = domains;
+            original_request.reference = rational("2")?;
+            let request = LcJointUnionBranchRequest {
+                original: &original_request,
+                selected_turns: &turns,
+                direction,
+            };
+            let prepared = original.prepare_union_branch_bridge(&request, &mut union_ledger()?)?;
+            assert_eq!(prepared.root_index(), expected_index);
+            let proved =
+                original.prove_union_branch_bridge(&prepared, &request, &mut union_ledger()?)?;
+            assert_eq!(proved.root_index(), expected_index);
+        }
+    }
+    Ok(())
+}
+
+/// An in-domain empty turn tuple refuses before graph mutation and permits retry.
+/// ´test:integration:lc-joint-original-complete-root-empty-tuple´
+#[test]
+fn complete_root_empty_tuple_retry() -> TestResult {
+    const DOMAINS: [[i64; 2]; 2] = [[0, 0], [0, 2]];
+    let source = union_source(["0", "6"], ["1", "7"])?;
+    let mut original_request = request(&source)?;
+    original_request.turn_domains = &DOMAINS;
+    original_request.reference = rational("2")?;
+    let mut original = LcJointOriginal::new(original_request, &mut union_ledger()?)?;
+    let mut current = request(&source)?;
+    current.turn_domains = &DOMAINS;
+    current.reference = rational("2")?;
+    let before = original.store().counts();
+    let mut budget = union_ledger()?;
+    budget.work(17, Location::new("test prior"))?;
+    let bad = LcJointUnionBranchRequest {
+        original: &current,
+        selected_turns: &[0, 2],
+        direction: LcJointBridgeDirection::Forward,
+    };
+    assert!(matches!(
+        original.prepare_union_branch_bridge(&bad, &mut budget),
+        Err(LcJointOriginalError::Unsupported)
+    ));
+    assert!(budget.usage().work > 17);
+    assert_eq!(original.store().counts(), before);
+    let good = LcJointUnionBranchRequest {
+        original: &current,
+        selected_turns: &[0, 1],
+        direction: LcJointBridgeDirection::Forward,
+    };
+    let prepared = original.prepare_union_branch_bridge(&good, &mut union_ledger()?)?;
+    assert_eq!(prepared.root_index(), 1);
+    original.prove_union_branch_bridge(&prepared, &good, &mut union_ledger()?)?;
+    Ok(())
+}
+
+/// Complete-root requests reject changed owners, directions and turn tuples.
+/// ´test:integration:lc-joint-original-complete-root-refusals´
+#[test]
+fn complete_root_refusals() -> TestResult {
+    const DOMAINS: [[i64; 2]; 2] = [[0, 0], [0, 1]];
+    let source = union_source(["0", "6"], ["1", "7"])?;
+    let mut retained = request(&source)?;
+    retained.turn_domains = &DOMAINS;
+    retained.reference = rational("2")?;
+    let mut original = LcJointOriginal::new(retained, &mut union_ledger()?)?;
+    let mut current = request(&source)?;
+    current.turn_domains = &DOMAINS;
+    current.reference = rational("2")?;
+    let forward = LcJointUnionBranchRequest {
+        original: &current,
+        selected_turns: &[0, 1],
+        direction: LcJointBridgeDirection::Forward,
+    };
+    let prepared = original.prepare_union_branch_bridge(&forward, &mut union_ledger()?)?;
+    let before = original.store().counts();
+    for (turns, direction) in [
+        ([0, 0], LcJointBridgeDirection::Forward),
+        ([0, 1], LcJointBridgeDirection::Lifting),
+    ] {
+        let changed = LcJointUnionBranchRequest {
+            original: &current,
+            selected_turns: &turns,
+            direction,
+        };
+        assert!(matches!(
+            original.prove_union_branch_bridge(&prepared, &changed, &mut union_ledger()?),
+            Err(LcJointOriginalError::Mismatch)
+        ));
+    }
+    let outside = LcJointUnionBranchRequest {
+        original: &current,
+        selected_turns: &[1, 1],
+        direction: LcJointBridgeDirection::Forward,
+    };
+    assert!(matches!(
+        original.prepare_union_branch_bridge(&outside, &mut union_ledger()?),
+        Err(LcJointOriginalError::Mismatch)
+    ));
+    let mut changed_request = request(&source)?;
+    changed_request.turn_domains = &DOMAINS;
+    changed_request.reference = rational("3")?;
+    let changed = LcJointUnionBranchRequest {
+        original: &changed_request,
+        selected_turns: &[0, 1],
+        direction: LcJointBridgeDirection::Forward,
+    };
+    assert!(matches!(
+        original.prepare_union_branch_bridge(&changed, &mut union_ledger()?),
+        Err(LcJointOriginalError::Mismatch)
+    ));
+    let foreign_source = union_source(["0", "6"], ["1", "7"])?;
+    let mut foreign_request = request(&foreign_source)?;
+    foreign_request.turn_domains = &DOMAINS;
+    foreign_request.reference = rational("2")?;
+    let foreign = LcJointUnionBranchRequest {
+        original: &foreign_request,
+        selected_turns: &[0, 1],
+        direction: LcJointBridgeDirection::Forward,
+    };
+    assert!(matches!(
+        original.prepare_union_branch_bridge(&foreign, &mut union_ledger()?),
+        Err(LcJointOriginalError::Mismatch)
+    ));
+    let mut other_request = request(&source)?;
+    other_request.turn_domains = &DOMAINS;
+    other_request.reference = rational("2")?;
+    let other = LcJointOriginal::new(other_request, &mut union_ledger()?)?;
+    assert!(matches!(
+        prepared.check_owner(&other, &mut union_ledger()?),
+        Err(LcJointOriginalError::Mismatch)
+    ));
+    let proved = original.prove_union_branch_bridge(&prepared, &forward, &mut union_ledger()?)?;
+    assert!(matches!(
+        proved.check_owner(&other, &mut union_ledger()?),
+        Err(LcJointOriginalError::Mismatch)
+    ));
+    assert_ne!(original.store().counts(), before);
+    Ok(())
+}
+
+/// Cartesian branch limits refuse before allocating or mutating the store.
+/// ´test:integration:lc-joint-original-complete-root-inventory-limits´
+#[test]
+fn complete_root_inventory_limits() -> TestResult {
+    const DOMAINS: [[i64; 2]; 2] = [[0, 0], [0, 1]];
+    let source = union_source(["0", "6"], ["1", "7"])?;
+    let mut retained = request(&source)?;
+    retained.turn_domains = &DOMAINS;
+    retained.reference = rational("2")?;
+    let mut original = LcJointOriginal::new(retained, &mut union_ledger()?)?;
+    let mut current = request(&source)?;
+    current.turn_domains = &DOMAINS;
+    current.reference = rational("2")?;
+    let selected = LcJointUnionBranchRequest {
+        original: &current,
+        selected_turns: &[0, 1],
+        direction: LcJointBridgeDirection::Forward,
+    };
+    let before = original.store().counts();
+    let mut limited = Budget::new(Limits {
+        matrix_entries: 1,
+        work: 100_000_000,
+        ..Limits::blind_cubic()
+    })?;
+    assert_eq!(
+        exhaustion(
+            &original
+                .prepare_union_branch_bridge(&selected, &mut limited)
+                .expect_err("one below Cartesian size")
+        ),
+        Some(BudgetKind::MatrixEntries)
+    );
+    assert_eq!(original.store().counts(), before);
+    let huge = [[i64::MIN, i64::MAX], [i64::MIN, i64::MAX]];
+    let mut huge_request = request(&source)?;
+    huge_request.turn_domains = &huge;
+    huge_request.reference = rational("2")?;
+    let huge_selected = LcJointUnionBranchRequest {
+        original: &huge_request,
+        selected_turns: &[0, 0],
+        direction: LcJointBridgeDirection::Forward,
+    };
+    let mut limited = Budget::new(Limits {
+        matrix_entries: 100,
+        work: 100_000_000,
+        ..Limits::blind_cubic()
+    })?;
+    assert_eq!(
+        exhaustion(
+            &original
+                .prepare_union_branch_bridge(&huge_selected, &mut limited)
+                .expect_err("overflowing Cartesian size")
+        ),
+        Some(BudgetKind::MatrixEntries)
+    );
+    assert_eq!(original.store().counts(), before);
+    let prepared = original.prepare_union_branch_bridge(&selected, &mut union_ledger()?)?;
+    assert_eq!(prepared.root_index(), 1);
+    Ok(())
+}
+
+/// Repeated physical declarations retain distinct root occurrences in a proof.
+/// ´test:integration:lc-joint-original-complete-root-repeats´
+#[test]
+fn complete_root_repeated_occurrences() -> TestResult {
+    const DOMAINS: [[i64; 2]; 2] = [[0, 0], [0, 1]];
+    const VERSIONS: [u64; 7] = [1, 2, 3, 4, 5, 6, 7];
+    let first_observation = 0;
+    let mut rows = union_source(["0", "6"], ["1", "7"])?
+        .relation()
+        .inputs()
+        .to_vec();
+    rows.push(input(
+        Q::Phase(first_observation),
+        Some(number("1")?),
+        Some(number("7")?),
+    )?);
+    let relation = LcRelation::new("union epoch".into(), 2, rows, &mut joint_ledger()?)?;
+    let source = LcSampleTimes::new(
+        relation,
+        vec![Rational::one(), Rational::one()],
+        &mut joint_ledger()?,
+    )?;
+    let mut retained = request(&source)?;
+    retained.source_versions = &VERSIONS;
+    retained.turn_domains = &DOMAINS;
+    retained.reference = rational("2")?;
+    let mut original = LcJointOriginal::new(retained, &mut union_ledger()?)?;
+    for direction in [
+        LcJointBridgeDirection::Forward,
+        LcJointBridgeDirection::Lifting,
+    ] {
+        let mut current = request(&source)?;
+        current.source_versions = &VERSIONS;
+        current.turn_domains = &DOMAINS;
+        current.reference = rational("2")?;
+        let selection = LcJointUnionBranchRequest {
+            original: &current,
+            selected_turns: &[0, 1],
+            direction,
+        };
+        let prepared = original.prepare_union_branch_bridge(&selection, &mut union_ledger()?)?;
+        assert_eq!(prepared.claim().occurrences.len(), VERSIONS.len() + 2);
+        assert_ne!(
+            prepared.claim().occurrences[4],
+            prepared.claim().occurrences[6]
+        );
+        original.prove_union_branch_bridge(&prepared, &selection, &mut union_ledger()?)?;
+    }
+    Ok(())
+}
+
+fn complete_prepare_attempt(limits: Limits) -> TestResult<(Result<(), LcJointOriginalError>, u64)> {
+    const DOMAINS: [[i64; 2]; 2] = [[0, 0], [0, 1]];
+    let source = union_source(["0", "6"], ["1", "7"])?;
+    let mut retained = request(&source)?;
+    retained.turn_domains = &DOMAINS;
+    retained.reference = rational("2")?;
+    let mut original = LcJointOriginal::new(retained, &mut union_ledger()?)?;
+    let mut current = request(&source)?;
+    current.turn_domains = &DOMAINS;
+    current.reference = rational("2")?;
+    let selected = LcJointUnionBranchRequest {
+        original: &current,
+        selected_turns: &[0, 1],
+        direction: LcJointBridgeDirection::Forward,
+    };
+    let mut budget = Budget::new(limits)?;
+    budget.work(17, Location::new("test prior"))?;
+    let result = original
+        .prepare_union_branch_bridge(&selected, &mut budget)
+        .map(|_| ());
+    Ok((result, budget.usage().work))
+}
+
+fn complete_prove_attempt(
+    direction: LcJointBridgeDirection,
+    limits: Limits,
+) -> TestResult<(Result<(), LcJointOriginalError>, u64)> {
+    const DOMAINS: [[i64; 2]; 2] = [[0, 0], [0, 1]];
+    let source = union_source(["0", "6"], ["1", "7"])?;
+    let mut retained = request(&source)?;
+    retained.turn_domains = &DOMAINS;
+    retained.reference = rational("2")?;
+    let mut original = LcJointOriginal::new(retained, &mut union_ledger()?)?;
+    let mut current = request(&source)?;
+    current.turn_domains = &DOMAINS;
+    current.reference = rational("2")?;
+    let selected = LcJointUnionBranchRequest {
+        original: &current,
+        selected_turns: &[0, 1],
+        direction,
+    };
+    let prepared = original.prepare_union_branch_bridge(&selected, &mut union_ledger()?)?;
+    let mut budget = Budget::new(limits)?;
+    budget.work(17, Location::new("test prior"))?;
+    let result = original
+        .prove_union_branch_bridge(&prepared, &selected, &mut budget)
+        .map(|_| ());
+    Ok((result, budget.usage().work))
+}
+
+fn complete_byte_pin(
+    kind: BudgetKind,
+    attempt: impl Fn(Limits) -> TestResult<(Result<(), LcJointOriginalError>, u64)>,
+) -> TestResult<u64> {
+    let wide = Limits {
+        work: 100_000_000,
+        ..Limits::blind_cubic()
+    };
+    let mut low = 0;
+    let mut high = 20_000_000;
+    while low + 1 < high {
+        let middle = u64::midpoint(low, high);
+        let limits = if kind == BudgetKind::StagedPayloadBytes {
+            Limits {
+                staged_payload_bytes: middle,
+                ..wide.clone()
+            }
+        } else {
+            Limits {
+                output_bytes: middle,
+                ..wide.clone()
+            }
+        };
+        if attempt(limits)?.0.is_ok() {
+            high = middle;
+        } else {
+            low = middle;
+        }
+    }
+    let exact = if kind == BudgetKind::StagedPayloadBytes {
+        Limits {
+            staged_payload_bytes: high,
+            ..wide
+        }
+    } else {
+        Limits {
+            output_bytes: high,
+            ..wide
+        }
+    };
+    attempt(exact)?.0?;
+    let below = if kind == BudgetKind::StagedPayloadBytes {
+        Limits {
+            staged_payload_bytes: high - 1,
+            ..wide
+        }
+    } else {
+        Limits {
+            output_bytes: high - 1,
+            ..wide
+        }
+    };
+    assert_eq!(
+        exhaustion(&attempt(below)?.0.expect_err("one-below bytes")),
+        Some(kind)
+    );
+    Ok(high)
+}
+
+/// Complete-root preparation charges exact cumulative Work and byte ceilings.
+/// ´test:integration:lc-joint-original-complete-root-prepare-boundaries´
+#[test]
+fn complete_root_prepare_boundaries() -> TestResult {
+    let wide = Limits {
+        work: 100_000_000,
+        ..Limits::blind_cubic()
+    };
+    let (result, work) = complete_prepare_attempt(wide.clone())?;
+    result?;
+    complete_prepare_attempt(Limits { work, ..wide })?.0?;
+    assert_eq!(
+        exhaustion(
+            &complete_prepare_attempt(Limits {
+                work: work - 1,
+                ..wide
+            })?
+            .0
+            .expect_err("one-below Work")
+        ),
+        Some(BudgetKind::Work)
+    );
+    let staged = complete_byte_pin(BudgetKind::StagedPayloadBytes, complete_prepare_attempt)?;
+    let output = complete_byte_pin(BudgetKind::OutputBytes, complete_prepare_attempt)?;
+    assert_eq!((work, staged, output), (13_770_068, 163_536, 94_011));
+    Ok(())
+}
+
+/// Complete-root proof charges exact Work and byte ceilings in both directions.
+/// ´test:integration:lc-joint-original-complete-root-proof-boundaries´
+#[test]
+fn complete_root_proof_boundaries() -> TestResult {
+    let wide = Limits {
+        work: 100_000_000,
+        ..Limits::blind_cubic()
+    };
+    for direction in [
+        LcJointBridgeDirection::Forward,
+        LcJointBridgeDirection::Lifting,
+    ] {
+        let attempt = |limits| complete_prove_attempt(direction, limits);
+        let (result, work) = attempt(wide.clone())?;
+        result?;
+        attempt(Limits {
+            work,
+            ..wide.clone()
+        })?
+        .0?;
+        assert_eq!(
+            exhaustion(
+                &attempt(Limits {
+                    work: work - 1,
+                    ..wide.clone()
+                })?
+                .0
+                .expect_err("one-below Work")
+            ),
+            Some(BudgetKind::Work)
+        );
+        let staged = complete_byte_pin(BudgetKind::StagedPayloadBytes, attempt)?;
+        let output = complete_byte_pin(BudgetKind::OutputBytes, attempt)?;
+        assert_eq!(
+            (work, staged, output),
+            match direction {
+                LcJointBridgeDirection::Forward => (1_298_581, 151_852, 175_661),
+                LcJointBridgeDirection::Lifting => (1_595_192, 135_440, 173_557),
+            }
+        );
+    }
+    Ok(())
+}
+
+/// Complete-root owner checks charge read-only Work with no new byte allowance.
+/// ´test:integration:lc-joint-original-complete-root-owner-boundaries´
+#[test]
+fn complete_root_owner_boundaries() -> TestResult {
+    const DOMAINS: [[i64; 2]; 2] = [[0, 0], [0, 1]];
+    let source = union_source(["0", "6"], ["1", "7"])?;
+    let mut retained = request(&source)?;
+    retained.turn_domains = &DOMAINS;
+    retained.reference = rational("2")?;
+    let mut original = LcJointOriginal::new(retained, &mut union_ledger()?)?;
+    let mut current = request(&source)?;
+    current.turn_domains = &DOMAINS;
+    current.reference = rational("2")?;
+    let selected = LcJointUnionBranchRequest {
+        original: &current,
+        selected_turns: &[0, 1],
+        direction: LcJointBridgeDirection::Forward,
+    };
+    let prepared = original.prepare_union_branch_bridge(&selected, &mut union_ledger()?)?;
+    let proved = original.prove_union_branch_bridge(&prepared, &selected, &mut union_ledger()?)?;
+    for is_prepared in [true, false] {
+        let check = |budget: &mut Budget| {
+            if is_prepared {
+                prepared.check_owner(&original, budget)
+            } else {
+                proved.check_owner(&original, budget)
+            }
+        };
+        let mut exact = Budget::new(Limits {
+            work: 97,
+            staged_payload_bytes: 0,
+            output_bytes: 0,
+            ..Limits::blind_cubic()
+        })?;
+        exact.work(17, Location::new("test prior"))?;
+        check(&mut exact)?;
+        assert_eq!(exact.usage().work, 97);
+        let mut below = Budget::new(Limits {
+            work: 96,
+            staged_payload_bytes: 0,
+            output_bytes: 0,
+            ..Limits::blind_cubic()
+        })?;
+        below.work(17, Location::new("test prior"))?;
+        assert_eq!(
+            exhaustion(&check(&mut below).expect_err("one-below Work")),
+            Some(BudgetKind::Work)
+        );
+    }
+    Ok(())
+}
+
+/// Output refusal rolls back complete-root preparation and proof before retry.
+/// ´test:integration:lc-joint-original-complete-root-rollback´
+#[test]
+fn complete_root_output_rollback() -> TestResult {
+    const DOMAINS: [[i64; 2]; 2] = [[0, 0], [0, 1]];
+    let source = union_source(["0", "6"], ["1", "7"])?;
+    let mut retained = request(&source)?;
+    retained.turn_domains = &DOMAINS;
+    retained.reference = rational("2")?;
+    let mut original = LcJointOriginal::new(retained, &mut union_ledger()?)?;
+    let mut current = request(&source)?;
+    current.turn_domains = &DOMAINS;
+    current.reference = rational("2")?;
+    let selected = LcJointUnionBranchRequest {
+        original: &current,
+        selected_turns: &[0, 1],
+        direction: LcJointBridgeDirection::Forward,
+    };
+    let before = original.store().counts();
+    let mut below = Budget::new(Limits {
+        work: 100_000_000,
+        output_bytes: 94_010,
+        ..Limits::blind_cubic()
+    })?;
+    below.work(17, Location::new("test prior"))?;
+    assert_eq!(
+        exhaustion(
+            &original
+                .prepare_union_branch_bridge(&selected, &mut below)
+                .expect_err("one-below complete-root preparation")
+        ),
+        Some(BudgetKind::OutputBytes)
+    );
+    assert_eq!(original.store().counts(), before);
+    let prepared = original.prepare_union_branch_bridge(&selected, &mut union_ledger()?)?;
+    let before_proof = original.store().counts();
+    let mut below = Budget::new(Limits {
+        work: 100_000_000,
+        output_bytes: 175_660,
+        ..Limits::blind_cubic()
+    })?;
+    below.work(17, Location::new("test prior"))?;
+    assert_eq!(
+        exhaustion(
+            &original
+                .prove_union_branch_bridge(&prepared, &selected, &mut below)
+                .expect_err("one-below complete-root proof")
+        ),
+        Some(BudgetKind::OutputBytes)
+    );
+    assert_eq!(original.store().counts(), before_proof);
+    let proved = original.prove_union_branch_bridge(&prepared, &selected, &mut union_ledger()?)?;
+    proved.check_owner(&original, &mut union_ledger()?)?;
+    Ok(())
+}
+
+/// A non-unit time endpoint and varying rate keep both branch directions valid.
+/// ´test:integration:lc-joint-original-complete-root-nonunit-time´
+#[test]
+fn complete_root_nonunit_time() -> TestResult {
+    const DOMAINS: [[i64; 2]; 2] = [[0, 0], [0, 1]];
+    let first_observation = 0;
+    let second_observation = 1;
+    let rows = vec![
+        input(Q::Rate, Some(number("1")?), Some(number("11/10")?))?,
+        input(Q::InitialPhase, Some(number("0")?), Some(number("6")?))?,
+        input(
+            Q::Time(first_observation),
+            Some(number("1")?),
+            Some(number("1")?),
+        )?,
+        input(
+            Q::Time(second_observation),
+            Some(number("3/2")?),
+            Some(number("3/2")?),
+        )?,
+        input(
+            Q::Phase(first_observation),
+            Some(number("1")?),
+            Some(number("7")?),
+        )?,
+        input(
+            Q::Phase(second_observation),
+            Some(number("-2")?),
+            Some(number("2")?),
+        )?,
+    ];
+    let relation = LcRelation::new("union epoch".into(), 2, rows, &mut joint_ledger()?)?;
+    let source = LcSampleTimes::new(
+        relation,
+        vec![Rational::one(), rational("3/2")?],
+        &mut joint_ledger()?,
+    )?;
+    let mut retained = request(&source)?;
+    retained.turn_domains = &DOMAINS;
+    retained.reference = rational("2")?;
+    let mut original = LcJointOriginal::new(retained, &mut union_ledger()?)?;
+    for turns in [[0, 0], [0, 1]] {
+        for direction in [
+            LcJointBridgeDirection::Forward,
+            LcJointBridgeDirection::Lifting,
+        ] {
+            let mut current = request(&source)?;
+            current.turn_domains = &DOMAINS;
+            current.reference = rational("2")?;
+            let selection = LcJointUnionBranchRequest {
+                original: &current,
+                selected_turns: &turns,
+                direction,
+            };
+            let prepared =
+                original.prepare_union_branch_bridge(&selection, &mut union_ledger()?)?;
+            let proved =
+                original.prove_union_branch_bridge(&prepared, &selection, &mut union_ledger()?)?;
+            proved.check_owner(&original, &mut union_ledger()?)?;
+        }
+    }
+    Ok(())
+}
+
+/// Equal repeated initial declarations keep distinct restriction positions.
+/// ´test:integration:lc-joint-original-complete-root-repeated-initial´
+#[test]
+fn complete_root_repeated_initial() -> TestResult {
+    const DOMAINS: [[i64; 2]; 2] = [[0, 0], [0, 1]];
+    const VERSIONS: [u64; 7] = [1, 2, 3, 4, 5, 6, 7];
+    let mut rows = union_source(["0", "6"], ["1", "7"])?
+        .relation()
+        .inputs()
+        .to_vec();
+    rows.push(input(
+        Q::InitialPhase,
+        Some(number("0")?),
+        Some(number("6")?),
+    )?);
+    let relation = LcRelation::new("union epoch".into(), 2, rows, &mut joint_ledger()?)?;
+    let source = LcSampleTimes::new(
+        relation,
+        vec![Rational::one(), Rational::one()],
+        &mut joint_ledger()?,
+    )?;
+    let mut retained = request(&source)?;
+    retained.source_versions = &VERSIONS;
+    retained.turn_domains = &DOMAINS;
+    retained.reference = rational("2")?;
+    let mut original = LcJointOriginal::new(retained, &mut union_ledger()?)?;
+    for direction in [
+        LcJointBridgeDirection::Forward,
+        LcJointBridgeDirection::Lifting,
+    ] {
+        let mut current = request(&source)?;
+        current.source_versions = &VERSIONS;
+        current.turn_domains = &DOMAINS;
+        current.reference = rational("2")?;
+        let selection = LcJointUnionBranchRequest {
+            original: &current,
+            selected_turns: &[0, 1],
+            direction,
+        };
+        let prepared = original.prepare_union_branch_bridge(&selection, &mut union_ledger()?)?;
+        let proved =
+            original.prove_union_branch_bridge(&prepared, &selection, &mut union_ledger()?)?;
+        proved.check_owner(&original, &mut union_ledger()?)?;
+    }
     Ok(())
 }

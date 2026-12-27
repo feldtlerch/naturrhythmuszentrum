@@ -5,6 +5,11 @@ mod bridge;
 mod graph;
 mod storage;
 mod timing;
+mod union_bridge;
+
+pub use union_bridge::{
+    LcJointProvedUnionBranchBridge, LcJointUnionBranchBridge, LcJointUnionBranchRequest,
+};
 
 pub use bridge::{
     LcJointBranchBridge, LcJointBranchBridgeRequest, LcJointBridgeDirection,
