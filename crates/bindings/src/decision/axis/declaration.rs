@@ -31,6 +31,9 @@ impl AxisPhaseCase {
         budget: &mut Budget,
     ) -> Result<Self, DecisionError> {
         let mut cas = graph.lock().map_err(|_| DecisionError::GraphPoisoned)?;
+        budget.with_work_phase("axis-decision", "declare", |budget| {
+            budget.work(7, storage::AT)
+        })?;
         check(&cas, &source, &spec, budget)?;
         let mut builder = Builder::new(&mut cas, &spec, budget)?;
         let predicate = builder.predicate(
@@ -97,10 +100,6 @@ fn check(
         return Err(DecisionError::Source);
     }
     let actual = ExactConstant::from_expression(cas, &spec.target, budget)?;
-    budget.work(
-        storage::constant_bytes(&actual).max(storage::constant_bytes(expected)),
-        storage::AT,
-    )?;
     if actual != *expected {
         return Err(DecisionError::Target);
     }

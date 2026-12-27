@@ -351,7 +351,7 @@ fn lc_physics_shared_voltage_rebound_retirement() -> TestResult {
 /// ´test:integration:lc-physics-shared-voltage-rebound-late-phase-refusal´
 #[test]
 fn lc_physics_shared_voltage_rebound_late_phase_refusal() -> TestResult {
-    for (binary32, binary64) in [(596_333, 596_477), (596_332, 596_476)] {
+    for (binary32, binary64) in [(595_964, 596_108), (595_963, 596_107)] {
         assert_eq!(
             exercise_with_late_phase::<f32>(
                 Mode::Nominal,
@@ -820,8 +820,8 @@ fn exercise_with_late_phase<P: Scalar + 'static>(
         let execution_work = budget.usage().work;
         if let Some(limit) = late_phase {
             let phase_exact = match P::PRECISION {
-                Precision::F32 => 596_333,
-                Precision::F64 => 596_477,
+                Precision::F32 => 595_964,
+                Precision::F64 => 596_108,
             };
             assert!(limit == phase_exact || limit + 1 == phase_exact);
             let expected = if limit == phase_exact {

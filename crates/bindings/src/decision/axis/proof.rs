@@ -2,8 +2,8 @@
 //! Certified sign membership discharges only the already declared original reciprocal.
 
 use super::{
-    AxisPhaseAttempt, AxisPhaseAttempts, AxisPhaseCase, AxisPhaseOutcome, DecisionError, storage,
-    syntax::Builder,
+    AxisPhaseAttempt, AxisPhaseAttempts, AxisPhaseCase, AxisPhaseOutcome, DecisionError,
+    rational_work_bytes, storage, syntax::Builder,
 };
 use crate::Budget;
 use nrz_cas::{
@@ -28,7 +28,9 @@ impl AxisPhaseAttempts {
         budget: &mut Budget,
     ) -> Result<AxisPhaseAttempt, DecisionError> {
         let before = budget.usage();
-        budget.work(1, storage::AT)?;
+        budget.with_work_phase("axis-decision", "attempt-entry", |budget| {
+            budget.work(1, storage::AT)
+        })?;
         if self.used == self.maximum {
             return Err(DecisionError::Attempts);
         }
@@ -61,11 +63,15 @@ impl AxisPhaseCase {
         }
         let enclosure = cas.check_rational_enclosure(proposed, budget)?;
         let contract = enclosure.contract();
-        budget.work(
-            storage::rational_bytes(&contract.lower)
-                .saturating_add(storage::rational_bytes(&contract.upper)),
-            storage::AT,
-        )?;
+        let limb_bytes = rational_work_bytes(&contract.lower)?
+            .checked_add(rational_work_bytes(&contract.upper)?)
+            .ok_or(DecisionError::Capacity)?;
+        let remainder = 5_u64
+            .checked_add(limb_bytes)
+            .ok_or(DecisionError::Capacity)?;
+        budget.with_work_phase("axis-decision", "attempt-remainder", |budget| {
+            budget.work(remainder, storage::AT)
+        })?;
         let outcome = if contract.upper.is_negative() {
             AxisPhaseOutcome::Negative
         } else if !contract.lower.is_negative() && !contract.lower.is_zero() {

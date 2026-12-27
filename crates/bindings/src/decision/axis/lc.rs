@@ -2,7 +2,7 @@
 //! Explicit deterministic L/C declarations retain the written driven expression and original law.
 
 mod original;
-use super::{AxisPhaseImpedance, DecisionError as Error, storage};
+use super::{AxisPhaseImpedance, DecisionError as Error, rational_work_bytes, storage};
 use crate::readings::{EntryMeaning, LcSpectralLaw};
 use crate::{Budget, Descriptor, ExactConstant, Kind, Measure, Role};
 use nrz_cas::Rational;
@@ -46,9 +46,21 @@ impl LcDrivenImpedance {
         impedance: AxisPhaseImpedance,
         budget: &mut Budget,
     ) -> Result<Self, Error> {
-        meanings(&drive, &radian, budget)?;
+        budget.with_work_phase("axis-decision", "driven-entry", |budget| {
+            budget.work(1, storage::AT)
+        })?;
+        let mut limb_bytes = 0_u64;
         for value in point.iter().chain(std::iter::once(&drive.1)) {
-            budget.work(1, storage::AT)?;
+            limb_bytes = limb_bytes
+                .checked_add(rational_work_bytes(value)?)
+                .ok_or(Error::Capacity)?;
+        }
+        let remainder = 7_u64.checked_add(limb_bytes).ok_or(Error::Capacity)?;
+        budget.with_work_phase("axis-decision", "driven-remainder", |budget| {
+            budget.work(remainder, storage::AT)
+        })?;
+        meanings(&drive, &radian)?;
+        for value in point.iter().chain(std::iter::once(&drive.1)) {
             if value.is_zero() || value.is_negative() {
                 return Err(Error::Source);
             }
@@ -132,18 +144,13 @@ fn evaluate(
 }
 
 /// Only coherent angular frequency and an explicit coherent unit angle enter this closed relation.
-fn meanings(
-    drive: &(EntryMeaning, Rational),
-    radian: &EntryMeaning,
-    budget: &mut Budget,
-) -> Result<(), Error> {
+fn meanings(drive: &(EntryMeaning, Rational), radian: &EntryMeaning) -> Result<(), Error> {
     let frequency = Descriptor::new(
         Kind::angular_frequency()?,
         Measure::coherent(),
         Role::Difference,
     )?;
     let angle = Descriptor::new(Kind::Angle, Measure::coherent(), Role::Difference)?;
-    budget.work(4, storage::AT)?;
     if drive.0.descriptor() != &frequency
         || radian.descriptor() != &angle
         || drive.0.magnitude().as_rational() != Some(&Rational::one())

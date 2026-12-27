@@ -114,6 +114,130 @@ fn bindings_lc_axis_phase_original_refusals() -> TestResult {
     Ok(())
 }
 
+/// A poisoned declaration graph refuses before any local Work is spent.
+/// ´test:integration:bindings-axis-declaration-poison-precedes-work´
+#[test]
+fn declaration_poison_precedes_work() -> TestResult {
+    let source = fixture(1000)?;
+    let graph = std::sync::Arc::clone(&source.graph);
+    let poisoned = std::sync::Arc::clone(&graph);
+    assert!(
+        std::thread::spawn(move || {
+            if let Ok(_guard) = poisoned.lock() {
+                panic!("poison declaration graph");
+            }
+        })
+        .join()
+        .is_err()
+    );
+    let mut budget = ledger()?;
+    let result = nrz_bindings::AxisPhaseCase::declare(
+        graph,
+        source.case.source().clone(),
+        source.case.specification().clone(),
+        &mut budget,
+    );
+    assert!(matches!(result, Err(DecisionError::GraphPoisoned)));
+    assert_eq!(budget.usage().work, 0);
+    Ok(())
+}
+
+/// Authentication and attempts retain their Work after unrelated graph growth.
+/// ´test:integration:bindings-axis-authentication-work-boundary´
+#[test]
+fn authentication_work_boundary() -> TestResult {
+    use nrz_bindings::readings::algebra::{
+        FaultKind, Location,
+        domain::HeaderDraft,
+        limits::BudgetKind,
+        syntax::{AtomicSort, Declaration as Symbol, Draft, Environment, Field, Sort},
+    };
+    use nrz_bindings::{Budget, Limits};
+    for grow in [false, true] {
+        let source = fixture(2000)?;
+        if grow {
+            let mut cas = source.graph.lock().map_err(|_| "graph poisoned")?;
+            cas.admit(
+                &[Draft::Header(HeaderDraft::Core(Environment {
+                    declarations: vec![Symbol {
+                        key: "unrelated-axis-control".into(),
+                        display_name: "unrelated axis control".into(),
+                        sort: Sort::Value(AtomicSort::Scalar(Field::Real)),
+                    }],
+                    ..Environment::default()
+                }))],
+                &mut ledger()?,
+            )?;
+        }
+        let mut attempts = source.case.attempts(1);
+        let mut attempt = ledger()?;
+        attempts.attempt(&enclosure(&source, "-1/4", "1/4")?, &mut attempt)?;
+        assert_eq!(attempt.usage().work, 50_514);
+        for short in [0, 1] {
+            let mut budget = Budget::new(Limits {
+                work: 20 - short,
+                ..Limits::default()
+            })?;
+            budget.work(17, Location::new("axis authentication prior caller"))?;
+            let result = source.case.authenticate(source.case.symbols(), &mut budget);
+            assert_eq!(result.is_ok(), short == 0);
+            if short == 0 {
+                assert_eq!(budget.usage().work, 20);
+            } else {
+                assert_eq!(budget.usage().work, 17);
+                assert!(matches!(
+                    result,
+                    Err(DecisionError::Algebra(fault))
+                        if matches!(fault.kind, FaultKind::Exhausted {
+                            budget: BudgetKind::Work,
+                            ..
+                        })
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Entry refusal preserves caller spend and the attempt counter.
+/// ´test:integration:bindings-axis-entry-refusal-prefixes´
+#[test]
+fn axis_entry_refusal_prefixes() -> TestResult {
+    use nrz_bindings::{Budget, Limits};
+    let source = fixture(1000)?;
+    for (limit, expected_used) in [(0, 0), (1, 1)] {
+        let mut budget = Budget::new(Limits {
+            work: limit,
+            ..Limits::default()
+        })?;
+        let mut attempts = source.case.attempts(1);
+        assert!(
+            attempts
+                .attempt(&enclosure(&source, "-301/4", "-299/4")?, &mut budget)
+                .is_err()
+        );
+        assert_eq!(budget.usage().work, limit);
+        assert_eq!(attempts.used(), expected_used);
+    }
+    for limit in [6, 7] {
+        let mut budget = Budget::new(Limits {
+            work: limit,
+            ..Limits::default()
+        })?;
+        assert!(
+            nrz_bindings::AxisPhaseCase::declare(
+                std::sync::Arc::clone(&source.graph),
+                source.case.source().clone(),
+                source.case.specification().clone(),
+                &mut budget,
+            )
+            .is_err()
+        );
+        assert_eq!(budget.usage().work, if limit == 6 { 0 } else { 7 });
+    }
+    Ok(())
+}
+
 /// Independent constant construction checks the exact selected expression, not only its handle.
 fn exact_phase(
     source: &fixture::Fixture,

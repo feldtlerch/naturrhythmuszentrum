@@ -4,6 +4,14 @@
 mod fixture;
 mod lifecycle;
 mod resources;
+#[path = "../../../examples/prepared_exponential/trace.rs"]
+#[expect(
+    dead_code,
+    clippy::duplicate_mod,
+    clippy::redundant_pub_crate,
+    reason = "shared observer also serves other controls"
+)]
+mod trace;
 use crate::integration::axis_phase::fixture as axis;
 use crate::reading_testing::{TestResult, ledger};
 use nrz_bindings::{
@@ -28,6 +36,8 @@ struct Case<P: Scalar> {
     heap: Heap,
     /// Original physical L/C source plan shared by every point.
     spectrum: LcSpectrum<P>,
+    /// Original exact law shared with each driven declaration.
+    law: nrz_bindings::readings::LcSpectralLaw,
     /// Actual one-attempt invariant schedule with stable caller row identities.
     batch: LcSpectralBatch<P>,
     /// All exact driven output symbols and equations precede execution.
@@ -124,6 +134,7 @@ fn setup<P: Scalar + 'static>(uncertain: bool) -> TestResult<Case<P>> {
     Ok(Case {
         heap,
         spectrum,
+        law: physical.law,
         batch,
         rows,
         outputs,
@@ -131,6 +142,110 @@ fn setup<P: Scalar + 'static>(uncertain: bool) -> TestResult<Case<P>> {
         phases,
         context,
     })
+}
+
+/// Exact and one-below caller Work preserves both axis constructor children.
+/// ´test:integration:matrix-axis-impedance-work-boundaries´
+#[test]
+fn axis_impedance_work_boundaries() -> TestResult {
+    use nrz_bindings::readings::algebra::Location;
+    let case = setup::<f64>(false)?;
+    let source = &case.axes[0];
+    let row = &case.rows[0];
+    let mut measured = ledger()?;
+    let association =
+        AxisPhaseImpedance::new(source.case.clone(), row.definition.clone(), &mut measured)?;
+    let association_work = measured.usage().work;
+    assert!(association_work >= 7);
+    for short in [0, 1] {
+        let mut budget = Budget::new(Limits {
+            work: 17 + association_work - short,
+            ..Limits::default()
+        })?;
+        budget.work(17, Location::new("axis constructor prior caller"))?;
+        let result =
+            AxisPhaseImpedance::new(source.case.clone(), row.definition.clone(), &mut budget);
+        assert_eq!(result.is_ok(), short == 0);
+        if short == 0 {
+            assert_eq!(budget.usage().work, 17 + association_work);
+        }
+    }
+    for (limit, spent) in [(6, 0), (7, 7)] {
+        let mut short = Budget::new(Limits {
+            work: limit,
+            ..Limits::default()
+        })?;
+        assert!(
+            AxisPhaseImpedance::new(source.case.clone(), row.definition.clone(), &mut short)
+                .is_err()
+        );
+        assert_eq!(short.usage().work, spent);
+    }
+
+    let point = [
+        Rational::parse("1/40", &mut ledger()?)?,
+        Rational::parse("1/100000", &mut ledger()?)?,
+    ];
+    let frequency = Rational::from_ratio(1000, 1, &mut ledger()?)?;
+    let drive = (meaning(Kind::angular_frequency()?)?, frequency);
+    let radian = meaning(Kind::Angle)?;
+    let mut local = 8_u64;
+    for value in point.iter().chain(std::iter::once(&drive.1)) {
+        let (top, bottom) = value.component_bits();
+        local += top.div_ceil(8) + bottom.div_ceil(8);
+    }
+    let construct = |budget: &mut Budget| {
+        LcDrivenImpedance::new(
+            case.law.clone(),
+            point.clone(),
+            drive.clone(),
+            radian.clone(),
+            association.clone(),
+            budget,
+        )
+    };
+    let mut measured = ledger()?;
+    construct(&mut measured)?;
+    let driven_work = measured.usage().work;
+    assert!(driven_work >= local);
+    let mut observed_budget = ledger()?;
+    let (observed, report) = trace::observed(256, || construct(&mut observed_budget));
+    observed?;
+    assert_eq!(observed_budget.usage().work, driven_work);
+    assert!(report.complete);
+    assert!(
+        report
+            .receipts
+            .keys()
+            .any(|(_, _, _, _, _, operation)| operation == "driven-entry")
+    );
+    for short in [0, 1] {
+        let mut budget = Budget::new(Limits {
+            work: 17 + driven_work - short,
+            ..Limits::default()
+        })?;
+        budget.work(17, Location::new("driven constructor prior caller"))?;
+        let result = construct(&mut budget);
+        assert_eq!(result.is_ok(), short == 0);
+        if short == 0 {
+            assert_eq!(budget.usage().work, 17 + driven_work);
+        }
+    }
+    let mut refused_entry = Budget::new(Limits {
+        work: 0,
+        ..Limits::default()
+    })?;
+    assert!(construct(&mut refused_entry).is_err());
+    assert_eq!(refused_entry.usage().work, 0);
+    for (limit, spent) in [(local - 1, 1), (local, local)] {
+        let mut refused = Budget::new(Limits {
+            work: limit,
+            ..Limits::default()
+        })?;
+        assert!(construct(&mut refused).is_err());
+        assert_eq!(refused.usage().work, spent);
+    }
+    Ok(())
 }
 
 /// Declare exact source coordinates with separate numerical-only radii in the original physical frame.

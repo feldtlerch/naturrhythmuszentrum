@@ -104,6 +104,14 @@ pub struct AxisPhaseAttempts {
     used: u32,
 }
 
+/// Checked pure rational limb bytes used only for local symbolic Work.
+fn rational_work_bytes(value: &nrz_cas::Rational) -> Result<u64, DecisionError> {
+    let (top, bottom) = value.component_bits();
+    top.div_ceil(8)
+        .checked_add(bottom.div_ceil(8))
+        .ok_or(DecisionError::Capacity)
+}
+
 impl AxisPhaseCase {
     /// Whether both consumers retain the same checked original sign question.
     #[must_use]
@@ -162,7 +170,9 @@ impl AxisPhaseCase {
         symbols: &BindingSymbols,
         budget: &mut Budget,
     ) -> Result<(), DecisionError> {
-        budget.work(3, storage::AT)?;
+        budget.with_work_phase("axis-decision", "authenticate", |budget| {
+            budget.work(3, storage::AT)
+        })?;
         let expected = self.symbols();
         if symbols.value() != expected.value()
             || symbols.bound() != expected.bound()

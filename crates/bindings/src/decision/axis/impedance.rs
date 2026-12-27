@@ -34,13 +34,15 @@ impl AxisPhaseImpedance {
         equation: PhasorSolveDefinition,
         budget: &mut Budget,
     ) -> Result<Self, DecisionError> {
+        budget.with_work_phase("axis-decision", "impedance", |budget| {
+            budget.work(7, storage::AT)
+        })?;
         let entries = equation.impedance().reading().entries();
         let [real, imaginary] = entries else {
             return Err(DecisionError::Association);
         };
         real.check(imaginary)?;
         let descriptor = imaginary.descriptor();
-        budget.work(8, storage::AT)?;
         if descriptor.dimension() != &Dimension::integers([2, 1, -3, -2, 0, 0, 0])?
             || descriptor.role() != Role::Difference
             || descriptor.measure() != &Measure::coherent()
