@@ -110,6 +110,51 @@ fn reciprocal_fixture(negative: bool) -> Value {
     value
 }
 
+/// Positive rational-square endpoints make the root derivative exact.
+fn positive_root_fixture() -> Value {
+    let mut value = fixture();
+    let row = &mut value["entries"][0];
+    row["original"]["expression"]["operation"] = json!("square_root");
+    row["original"]["profile"] = json!("square-root-host-centered-binary64");
+    row["original"]["input"] = json!({
+        "center":"0x4040400000000000",
+        "total":"0x403f800000000000",
+        "error":"0x4030800000000000"
+    });
+    for source in ["coordinate", "operand"] {
+        row["original"][source]["total"] = json!(["1", "64"]);
+        row["original"][source]["nominal"] = json!(["16", "49"]);
+    }
+    row["outcome"]["range"]["golden"] = json!({"infimum":["1/16","1/16"],"supremum":["1/2","1/2"]});
+    row["outcome"]["nominal"]["golden"] = json!(["1/14", "1/8"]);
+    row["outcome"]["native"] = json!({
+        "center":"0x3fd2000000000000",
+        "total":"0x3fcc000000000000",
+        "error":"0x3fcc000000000000"
+    });
+    for route in row["outcome"]["range"]["routes"]
+        .as_array_mut()
+        .expect("routes")
+    {
+        route["family"] = json!({"coordinate":["1","64"],"operand":["1","64"]});
+        route["enclosure"] = json!(["1/16", "1/2"]);
+        route["infimum"] = json!(["1/16", "1/16"]);
+        route["supremum"] = json!(["1/2", "1/2"]);
+        route["attainment"] = json!({
+            "lower":{"coordinate":"64","operand":"64"},
+            "upper":{"coordinate":"1","operand":"1"}
+        });
+    }
+    for route in row["outcome"]["nominal"]["routes"]
+        .as_array_mut()
+        .expect("routes")
+    {
+        route["family"] = json!({"coordinate":["16","49"],"operand":["16","49"]});
+        route["interval"] = json!(["1/14", "1/8"]);
+    }
+    value
+}
+
 /// A subnormal radius around one makes the reciprocal extrema's denominators widest.
 fn wide_reciprocal_fixture(negative: bool, center_bits: &str) -> Value {
     let mut budget = Budget::new(CasLimits {
@@ -342,6 +387,616 @@ fn derivative_golden_reciprocal_mutations() {
     let mut native = reciprocal_fixture(false);
     native["entries"][0]["outcome"]["native"]["total"] = json!("0x0000000000000000");
     rejects(&native, Cause::Containment);
+}
+
+/// A positive root of a fixed operand still has zero coordinate derivative.
+fn positive_root_fixed_fixture() -> Value {
+    let mut fixed = positive_root_fixture();
+    let row = &mut fixed["entries"][0];
+    row["original"]["coordinate"] = json!({"id":"t","total":["0","0"],"nominal":["0","0"]});
+    row["original"]["operand"]["role"] = json!("fixed-parameter");
+    row["outcome"]["range"]["golden"] = json!({"infimum":["0","0"],"supremum":["0","0"]});
+    row["outcome"]["nominal"]["golden"] = json!(["0", "0"]);
+    row["outcome"]["native"] = json!({"center":"0x0000000000000000","total":"0x0000000000000000","error":"0x0000000000000000"});
+    for route in row["outcome"]["range"]["routes"]
+        .as_array_mut()
+        .expect("routes")
+    {
+        route["coordinate"] = json!("t");
+        route["family"]["coordinate"] = json!(["0", "0"]);
+        route["enclosure"] = json!(["0", "0"]);
+        route["infimum"] = json!(["0", "0"]);
+        route["supremum"] = json!(["0", "0"]);
+        route["attainment"]["lower"]["coordinate"] = json!("0");
+        route["attainment"]["upper"]["coordinate"] = json!("0");
+    }
+    for route in row["outcome"]["nominal"]["routes"]
+        .as_array_mut()
+        .expect("routes")
+    {
+        route["coordinate"] = json!("t");
+        route["family"]["coordinate"] = json!(["0", "0"]);
+        route["interval"] = json!(["0", "0"]);
+    }
+    fixed
+}
+
+/// A point root uses an independently chosen power-of-two derivative golden.
+fn positive_root_singleton_fixture(center_bits: &str, derivative_power: usize) -> Value {
+    let mut value = positive_root_fixture();
+    let mut arithmetic = budget(100_000_000);
+    let center = super::super::derivative::bits(center_bits, false, &mut arithmetic, "center")
+        .expect("finite center")
+        .exact_string(&mut arithmetic)
+        .expect("center spelling");
+    let two = Rational::from_ratio(2, 1, &mut arithmetic).expect("two");
+    let mut derivative = Rational::one();
+    for _ in 0..derivative_power {
+        derivative = derivative.mul(&two, &mut arithmetic).expect("power of two");
+    }
+    let derivative = derivative
+        .exact_string(&mut arithmetic)
+        .expect("derivative spelling");
+    let row = &mut value["entries"][0];
+    row["original"]["input"] = json!({
+        "center":center_bits,"total":"0x0000000000000000","error":"0x0000000000000000"
+    });
+    for source in ["coordinate", "operand"] {
+        row["original"][source]["total"] = json!([center, center]);
+        row["original"][source]["nominal"] = json!([center, center]);
+    }
+    row["outcome"]["range"]["golden"] = json!({
+        "infimum":[derivative,derivative],"supremum":[derivative,derivative]
+    });
+    row["outcome"]["nominal"]["golden"] = json!([derivative, derivative]);
+    row["outcome"]["nominal"]["kind"] = json!("point");
+    let native_bits = if derivative_power == 536 {
+        "0x6170000000000000"
+    } else {
+        "0x6160000000000000"
+    };
+    row["outcome"]["native"] = json!({
+        "center":native_bits,"total":"0x0000000000000000","error":"0x0000000000000000"
+    });
+    for route in row["outcome"]["range"]["routes"]
+        .as_array_mut()
+        .expect("range routes")
+    {
+        route["family"] = json!({"coordinate":[center,center],"operand":[center,center]});
+        route["enclosure"] = json!([derivative, derivative]);
+        route["infimum"] = json!([derivative, derivative]);
+        route["supremum"] = json!([derivative, derivative]);
+        route["attainment"] = json!({
+            "lower":{"coordinate":center,"operand":center},
+            "upper":{"coordinate":center,"operand":center}
+        });
+    }
+    for route in row["outcome"]["nominal"]["routes"]
+        .as_array_mut()
+        .expect("nominal routes")
+    {
+        route["family"] = json!({"coordinate":[center,center],"operand":[center,center]});
+        route["interval"] = json!([derivative, derivative]);
+    }
+    value
+}
+
+/// A point nominal family sits inside a wider positive total family.
+fn positive_root_point_nominal_fixture() -> Value {
+    let mut value = positive_root_fixture();
+    let row = &mut value["entries"][0];
+    row["original"]["input"] = json!({
+        "center":"0x4039000000000000",
+        "total":"0x4038000000000000",
+        "error":"0x0000000000000000"
+    });
+    for source in ["coordinate", "operand"] {
+        row["original"][source]["total"] = json!(["1", "49"]);
+        row["original"][source]["nominal"] = json!(["25", "25"]);
+    }
+    row["outcome"]["range"]["golden"] = json!({
+        "infimum":["1/14","1/14"],"supremum":["1/2","1/2"]
+    });
+    row["outcome"]["nominal"]["golden"] = json!(["1/10", "1/10"]);
+    row["outcome"]["nominal"]["kind"] = json!("point");
+    row["outcome"]["native"] = json!({
+        "center":"0x3fd0000000000000",
+        "total":"0x3fd0000000000000",
+        "error":"0x3fd0000000000000"
+    });
+    for route in row["outcome"]["range"]["routes"]
+        .as_array_mut()
+        .expect("range routes")
+    {
+        route["family"] = json!({"coordinate":["1","49"],"operand":["1","49"]});
+        route["enclosure"] = json!(["1/14", "1/2"]);
+        route["infimum"] = json!(["1/14", "1/14"]);
+        route["supremum"] = json!(["1/2", "1/2"]);
+        route["attainment"] = json!({
+            "lower":{"coordinate":"49","operand":"49"},
+            "upper":{"coordinate":"1","operand":"1"}
+        });
+    }
+    for route in row["outcome"]["nominal"]["routes"]
+        .as_array_mut()
+        .expect("nominal routes")
+    {
+        route["family"] = json!({"coordinate":["25","25"],"operand":["25","25"]});
+        route["interval"] = json!(["1/10", "1/10"]);
+    }
+    value
+}
+
+/// `SquareRoot`'s decreasing partial binds both extrema and the nominal family.
+/// # Panics
+/// Panics if an exact synthetic root row changes admission or refusal cause.
+/// ´test:unit:derivative-golden-positive-root-controls´
+#[test]
+fn derivative_golden_positive_root_controls() {
+    let root = positive_root_fixture();
+    assert!(admits(&root).is_ok(), "{:?}", admits(&root));
+
+    let point_nominal = positive_root_point_nominal_fixture();
+    assert!(
+        admits(&point_nominal).is_ok(),
+        "{:?}",
+        admits(&point_nominal)
+    );
+    let mut wrong_extremum = point_nominal;
+    wrong_extremum["entries"][0]["outcome"]["range"]["golden"]["infimum"] = json!(["1/16", "1/16"]);
+    rejects(&wrong_extremum, Cause::Derivative);
+
+    let mut narrow_native = root.clone();
+    narrow_native["entries"][0]["outcome"]["native"]["total"] = json!("0x0000000000000000");
+    rejects(&narrow_native, Cause::Containment);
+
+    let fixed = positive_root_fixed_fixture();
+    assert!(admits(&fixed).is_ok(), "{:?}", admits(&fixed));
+    let mut fixed_irrational_end = fixed.clone();
+    fixed_irrational_end["entries"][0]["original"]["input"] = json!({
+        "center":"0x4040000000000000",
+        "total":"0x403f000000000000",
+        "error":"0x4030000000000000"
+    });
+    fixed_irrational_end["entries"][0]["original"]["operand"]["total"] = json!(["1", "63"]);
+    fixed_irrational_end["entries"][0]["original"]["operand"]["nominal"] = json!(["16", "48"]);
+    for route in fixed_irrational_end["entries"][0]["outcome"]["range"]["routes"]
+        .as_array_mut()
+        .expect("routes")
+    {
+        route["family"]["operand"] = json!(["1", "63"]);
+        route["attainment"]["lower"]["operand"] = json!("63");
+    }
+    for route in fixed_irrational_end["entries"][0]["outcome"]["nominal"]["routes"]
+        .as_array_mut()
+        .expect("routes")
+    {
+        route["family"]["operand"] = json!(["16", "48"]);
+    }
+    assert!(
+        admits(&fixed_irrational_end).is_ok(),
+        "{:?}",
+        admits(&fixed_irrational_end)
+    );
+    let mut fixed_refusal = fixed;
+    fixed_refusal["entries"][0]["outcome"] = json!({
+        "kind":"refusal","reason":"domain","channel":"derivative",
+        "argument":{"source":SOURCE,"label":LABEL}
+    });
+    rejects(&fixed_refusal, Cause::Expected);
+
+    let mut profile = root.clone();
+    profile["entries"][0]["original"]["profile"] = json!("reciprocal-host-centered-binary64");
+    rejects(&profile, Cause::Operation);
+
+    let mut irrational_end = root.clone();
+    irrational_end["entries"][0]["original"]["input"]["center"] = json!("0x4040000000000000");
+    irrational_end["entries"][0]["original"]["input"]["total"] = json!("0x403f000000000000");
+    irrational_end["entries"][0]["original"]["input"]["error"] = json!("0x4030000000000000");
+    for source in ["coordinate", "operand"] {
+        irrational_end["entries"][0]["original"][source]["total"] = json!(["1", "63"]);
+        irrational_end["entries"][0]["original"][source]["nominal"] = json!(["16", "48"]);
+    }
+    rejects(&irrational_end, Cause::RationalRoot);
+
+    let mut witness = root.clone();
+    witness["entries"][0]["outcome"]["range"]["routes"][0]["attainment"]["lower"] =
+        json!({"coordinate":"1","operand":"1"});
+    rejects(&witness, Cause::Derivative);
+
+    let mut nominal = root.clone();
+    nominal["entries"][0]["outcome"]["nominal"]["golden"] = json!(["1/14", "1/7"]);
+    rejects(&nominal, Cause::Derivative);
+
+    let mut refusal = root;
+    refusal["entries"][0]["outcome"] = json!({
+        "kind":"refusal","reason":"domain","channel":"derivative",
+        "argument":{"source":SOURCE,"label":LABEL}
+    });
+    rejects(&refusal, Cause::Expected);
+    refusal["entries"][0]["outcome"]["channel"] = json!("value");
+    rejects(&refusal, Cause::Expected);
+}
+
+/// A point with a subnormal input reaches the exact derivative boundary.
+/// # Panics
+/// Panics if a false success passes or a valid exact point is refused.
+/// ´test:unit:derivative-golden-positive-root-point-boundary´
+#[test]
+fn derivative_golden_positive_root_point_boundary() {
+    let last_refused = positive_root_singleton_fixture("0x0000000000000001", 536);
+    rejects(&last_refused, Cause::Expected);
+    let first_admitted = positive_root_singleton_fixture("0x0000000000000004", 535);
+    assert!(
+        admits(&first_admitted).is_ok(),
+        "{:?}",
+        admits(&first_admitted)
+    );
+
+    let mut fixed_max =
+        positive_root_refusal_fixture(true, "0x7fefffffffffffff", "0x0000000000000000");
+    fixed_max["entries"][0]["outcome"] =
+        positive_root_fixed_fixture()["entries"][0]["outcome"].clone();
+    let mut arithmetic = budget(100_000_000);
+    let maximum =
+        super::super::derivative::bits("0x7fefffffffffffff", false, &mut arithmetic, "maximum")
+            .expect("finite maximum")
+            .exact_string(&mut arithmetic)
+            .expect("maximum spelling");
+    for route in fixed_max["entries"][0]["outcome"]["range"]["routes"]
+        .as_array_mut()
+        .expect("range routes")
+    {
+        route["family"]["operand"] = json!([maximum, maximum]);
+        route["attainment"]["lower"]["operand"] = json!(maximum);
+        route["attainment"]["upper"]["operand"] = json!(maximum);
+    }
+    for route in fixed_max["entries"][0]["outcome"]["nominal"]["routes"]
+        .as_array_mut()
+        .expect("nominal routes")
+    {
+        route["family"]["operand"] = json!([maximum, maximum]);
+    }
+    rejects(&fixed_max, Cause::Expected);
+}
+
+/// Build one closed host-root refusal request from exact decoded input bits.
+fn positive_root_refusal_fixture(fixed: bool, center_bits: &str, radius_bits: &str) -> Value {
+    let mut value = positive_root_fixture();
+    let row = &mut value["entries"][0];
+    let mut arithmetic = budget(100_000_000);
+    let center = super::super::derivative::bits(center_bits, false, &mut arithmetic, "center")
+        .expect("finite center");
+    let radius = super::super::derivative::bits(radius_bits, true, &mut arithmetic, "radius")
+        .expect("finite radius");
+    let lower = center.sub(&radius, &mut arithmetic).expect("lower");
+    let upper = center.add(&radius, &mut arithmetic).expect("upper");
+    let lower = lower.exact_string(&mut arithmetic).expect("lower spelling");
+    let upper = upper.exact_string(&mut arithmetic).expect("upper spelling");
+    let center = center
+        .exact_string(&mut arithmetic)
+        .expect("center spelling");
+    row["original"]["input"] = json!({
+        "center":center_bits,"total":radius_bits,"error":"0x0000000000000000"
+    });
+    row["original"]["operand"]["total"] = json!([lower, upper]);
+    row["original"]["operand"]["nominal"] = json!([center, center]);
+    if fixed {
+        row["original"]["operand"]["role"] = json!("fixed-parameter");
+        row["original"]["coordinate"] = json!({"id":"t","total":["0","0"],"nominal":["0","0"]});
+    } else {
+        row["original"]["coordinate"]["total"] = row["original"]["operand"]["total"].clone();
+        row["original"]["coordinate"]["nominal"] = row["original"]["operand"]["nominal"].clone();
+    }
+    row["outcome"] = json!({
+        "kind":"refusal","reason":"domain","channel":"value",
+        "argument":{"source":SOURCE,"label":LABEL}
+    });
+    value
+}
+
+/// A fixed root row fills every free route and coordinate bound with long rationals.
+fn positive_root_fixed_long_fixture() -> Value {
+    let (far_lower, far_upper, inner_lower, _) = non_dyadic_literals(true, true);
+    let mut value = positive_root_fixed_fixture();
+    let row = &mut value["entries"][0];
+    row["original"]["coordinate"]["total"] = json!([far_lower, far_upper]);
+    row["original"]["coordinate"]["nominal"] = json!([far_lower, far_upper]);
+    for (index, route) in row["outcome"]["range"]["routes"]
+        .as_array_mut()
+        .expect("range routes")
+        .iter_mut()
+        .enumerate()
+    {
+        route["family"]["coordinate"] = json!([far_lower, far_upper]);
+        route["enclosure"] = json!([far_lower, far_upper]);
+        route["infimum"] = if index == 0 {
+            json!([far_lower, "0"])
+        } else {
+            json!(["0", "0"])
+        };
+        route["supremum"] = if index == 0 {
+            json!(["0", "0"])
+        } else {
+            json!(["0", far_upper])
+        };
+        for extremum in ["lower", "upper"] {
+            route["attainment"][extremum]["coordinate"] = json!(inner_lower);
+            route["attainment"][extremum]["operand"] = json!(far_upper);
+        }
+    }
+    for (index, route) in row["outcome"]["nominal"]["routes"]
+        .as_array_mut()
+        .expect("nominal routes")
+        .iter_mut()
+        .enumerate()
+    {
+        route["family"]["coordinate"] = json!([far_lower, far_upper]);
+        route["interval"] = if index == 0 {
+            json!([far_lower, "0"])
+        } else {
+            json!(["0", far_upper])
+        };
+    }
+    value
+}
+
+/// A coordinate root keeps exact attainment but can widen free route bounds.
+fn positive_root_coordinate_long_fixture() -> Value {
+    let (far_lower, far_upper, _, _) = non_dyadic_literals(true, true);
+    let mut value = positive_root_fixture();
+    let row = &mut value["entries"][0];
+    for (index, route) in row["outcome"]["range"]["routes"]
+        .as_array_mut()
+        .expect("range routes")
+        .iter_mut()
+        .enumerate()
+    {
+        if index == 0 {
+            route["enclosure"] = json!([far_lower, "1/2"]);
+            route["infimum"] = json!([far_lower, "1/16"]);
+            route["supremum"] = json!(["1/2", "1/2"]);
+        } else {
+            route["enclosure"] = json!(["1/16", far_upper]);
+            route["infimum"] = json!(["1/16", "1/16"]);
+            route["supremum"] = json!(["1/2", far_upper]);
+        }
+    }
+    for (index, route) in row["outcome"]["nominal"]["routes"]
+        .as_array_mut()
+        .expect("nominal routes")
+        .iter_mut()
+        .enumerate()
+    {
+        route["interval"] = if index == 0 {
+            json!([far_lower, "1/8"])
+        } else {
+            json!(["1/14", far_upper])
+        };
+    }
+    value
+}
+
+/// Root admission pins every outcome branch and a wide fixed family.
+/// # Panics
+/// Panics if a root profile moves or its one-below budget admits it.
+/// ´claim:docgen:derivative-golden-positive-root-work´
+/// ´test:unit:derivative-golden-positive-root-measurements´
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "each measured role and refusal channel keeps its exact and one-below pair"
+)]
+fn derivative_golden_positive_root_measurements() {
+    let mut wide_fixed = wide_enclosure(false, true, false);
+    wide_fixed["entries"][0]["original"]["expression"]["operation"] = json!("square_root");
+    wide_fixed["entries"][0]["original"]["profile"] = json!("square-root-host-centered-binary64");
+    let refusal = |fixed, center, radius, reason, channel| {
+        let mut value = positive_root_refusal_fixture(fixed, center, radius);
+        value["entries"][0]["outcome"]["reason"] = json!(reason);
+        value["entries"][0]["outcome"]["channel"] = json!(channel);
+        value
+    };
+    for (name, value, expected_work) in [
+        ("ordinary-coordinate", positive_root_fixture(), 304_217),
+        ("ordinary-fixed", positive_root_fixed_fixture(), 263_957),
+        ("wide-fixed", wide_fixed, 41_731_122),
+        (
+            "long-coordinate",
+            positive_root_coordinate_long_fixture(),
+            379_939_055,
+        ),
+        (
+            "long-fixed",
+            positive_root_fixed_long_fixture(),
+            1_513_582_641,
+        ),
+        (
+            "domain-value-coordinate",
+            refusal(
+                false,
+                "0x0000000000000000",
+                "0x0000000000000001",
+                "domain",
+                "value",
+            ),
+            2_749_510,
+        ),
+        (
+            "domain-value-fixed",
+            refusal(
+                true,
+                "0x0000000000000000",
+                "0x0000000000000001",
+                "domain",
+                "value",
+            ),
+            1_445_739,
+        ),
+        (
+            "domain-derivative-coordinate",
+            refusal(
+                false,
+                "0x0000000000000001",
+                "0x0000000000000000",
+                "domain",
+                "derivative",
+            ),
+            5_769_448,
+        ),
+        (
+            "domain-derivative-fixed",
+            refusal(
+                true,
+                "0x0000000000000001",
+                "0x0000000000000000",
+                "domain",
+                "derivative",
+            ),
+            3_078_708,
+        ),
+        (
+            "finite-value-coordinate",
+            refusal(
+                false,
+                "0x7fefffffffffffff",
+                "0x0000000000000000",
+                "finite-representation",
+                "value",
+            ),
+            4_868_032,
+        ),
+        (
+            "finite-value-fixed",
+            refusal(
+                true,
+                "0x7fefffffffffffff",
+                "0x0000000000000000",
+                "finite-representation",
+                "value",
+            ),
+            2_543_856,
+        ),
+    ] {
+        let bytes = serde_json::to_vec(&value).expect("synthetic encoding");
+        let mut ledger = budget(3_190_477_918);
+        let result = read(bytes.as_slice(), Limits::default(), &mut ledger);
+        assert!(result.is_ok(), "{name}: {:?}", result.err());
+        assert_eq!(ledger.usage().work, expected_work, "{name}");
+        let mut exact = budget(expected_work);
+        assert!(
+            read(bytes.as_slice(), Limits::default(), &mut exact).is_ok(),
+            "{name}"
+        );
+        let mut below = budget(expected_work - 1);
+        assert!(
+            matches!(
+                read(bytes.as_slice(), Limits::default(), &mut below),
+                Err(Error::Arithmetic(_))
+            ),
+            "{name}"
+        );
+    }
+}
+
+/// The exact host-root outcome selects one claim for each boundary and seed role.
+/// # Panics
+/// Panics if a closed boundary request admits another refusal claim.
+/// ´test:unit:derivative-golden-positive-root-outcomes´
+#[test]
+fn derivative_golden_positive_root_outcomes() {
+    let cases = [
+        (
+            "zero",
+            "0x0000000000000000",
+            "0x0000000000000000",
+            Some(("domain", "derivative")),
+        ),
+        (
+            "t",
+            "0x0000000000000001",
+            "0x0000000000000000",
+            Some(("domain", "derivative")),
+        ),
+        ("two-t", "0x0000000000000002", "0x0000000000000000", None),
+        (
+            "t-to-three-t",
+            "0x0000000000000002",
+            "0x0000000000000001",
+            Some(("domain", "derivative")),
+        ),
+        (
+            "cross-zero",
+            "0x0000000000000000",
+            "0x0000000000000001",
+            Some(("domain", "value")),
+        ),
+        (
+            "zero-to-two",
+            "0x3ff0000000000000",
+            "0x3ff0000000000000",
+            Some(("domain", "derivative")),
+        ),
+        (
+            "quarter-to-half",
+            "0x3fd8000000000000",
+            "0x3fc0000000000000",
+            None,
+        ),
+        (
+            "upper-tie",
+            "0x7feffffffffffffe",
+            "0x7c90000000000000",
+            None,
+        ),
+        (
+            "above-upper-tie",
+            "0x7feffffffffffffe",
+            "0x7c90000000000001",
+            Some(("finite-representation", "value")),
+        ),
+        (
+            "maximum",
+            "0x7fefffffffffffff",
+            "0x0000000000000000",
+            Some(("finite-representation", "value")),
+        ),
+        (
+            "zero-to-overflow",
+            "0x7fe0000000000000",
+            "0x7fe0000000000000",
+            Some(("finite-representation", "value")),
+        ),
+        (
+            "negative-before-overflow",
+            "0x7fe0000000000000",
+            "0x7fefffffffffffff",
+            Some(("domain", "value")),
+        ),
+    ];
+    for (name, center, radius, expected) in cases {
+        for fixed in [false, true] {
+            let mut value = positive_root_refusal_fixture(fixed, center, radius);
+            for (reason, channel) in [
+                ("domain", "value"),
+                ("finite-representation", "value"),
+                ("domain", "derivative"),
+                ("finite-representation", "derivative"),
+            ] {
+                value["entries"][0]["outcome"]["reason"] = json!(reason);
+                value["entries"][0]["outcome"]["channel"] = json!(channel);
+                if expected == Some((reason, channel)) {
+                    assert!(
+                        admits(&value).is_ok(),
+                        "{name} fixed={fixed}: {:?}",
+                        admits(&value)
+                    );
+                } else {
+                    rejects(&value, Cause::Expected);
+                }
+            }
+        }
+    }
 }
 
 fn fixed_reciprocal_fixture() -> Value {
@@ -1469,7 +2124,7 @@ fn derivative_golden_mixed_directory() {
     assert!(super::super::check_inputs(root.path()).is_ok());
 }
 
-/// Six Square and twelve Reciprocal rows pass the same per-entry profile as document admission.
+/// Square, Reciprocal and positive-root rows pass the per-entry admission profile.
 /// # Panics
 /// Panics only if the authored file, its identity or its row count changes.
 /// ´claim:docgen:derivative-golden-corpus-admission´
@@ -1491,7 +2146,7 @@ fn derivative_golden_corpus_admission() {
             .as_array()
             .expect("entries")
             .len(),
-        18
+        28
     );
 }
 
@@ -1519,12 +2174,30 @@ fn derivative_golden_authored_route_mutations() {
     wrong_reading["entries"][index]["outcome"]["native"]["total"] = json!("0x0000000000000000");
     rejects(&wrong_reading, Cause::Containment);
     let locator = payload["labels"][0].clone();
-    let mut false_refusal = payload;
+    let mut false_refusal = payload.clone();
     false_refusal["entries"][index]["outcome"] = json!({
         "kind":"refusal", "reason":"domain", "channel":"value",
         "argument":{"source":SOURCE,"label":locator}
     });
     rejects(&false_refusal, Cause::Expected);
+    let root_index = payload["entries"]
+        .as_array()
+        .expect("entries")
+        .iter()
+        .position(|row| row["id"] == "root-broad")
+        .expect("root row");
+    let mut root_route = payload.clone();
+    root_route["entries"][root_index]["outcome"]["range"]["routes"][0]["route"] = json!("foreign");
+    rejects(&root_route, Cause::Association);
+    let mut root_reading = payload.clone();
+    root_reading["entries"][root_index]["outcome"]["native"]["total"] = json!("0x0000000000000000");
+    rejects(&root_reading, Cause::Containment);
+    let mut root_refusal = payload;
+    root_refusal["entries"][root_index]["outcome"] = json!({
+        "kind":"refusal", "reason":"domain", "channel":"derivative",
+        "argument":{"source":SOURCE,"label":"dec:nrz:derivative-golden-positive-root-screen"}
+    });
+    rejects(&root_refusal, Cause::Expected);
 }
 
 /// The preflight counts nested rational and bit spellings before constructing a JSON tree.

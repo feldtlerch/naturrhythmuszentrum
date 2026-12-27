@@ -212,11 +212,18 @@ fn original(
     ))
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Member {
+    Square,
+    Reciprocal,
+    Root,
+}
+
 /// Produce checked evidence even when the precision goal ends at `WidthLimit`,
 /// then decode its certificate and replay against a fresh original graph.
 /// # Panics
 /// Panics only if replay changes the checked interval or its request identity.
-fn reproduced(fixed: bool, bounds: Option<[&str; 2]>, reciprocal: bool) -> TestResult<Value> {
+fn reproduced(fixed: bool, bounds: Option<[&str; 2]>, member: Member) -> TestResult<Value> {
     let policy = RefinementPolicy {
         version: 1,
         precision: 4,
@@ -226,14 +233,18 @@ fn reproduced(fixed: bool, bounds: Option<[&str; 2]>, reciprocal: bool) -> TestR
         term_ceiling: 64,
         checking_work: 50_000,
     };
-    let (mut cas, request) = original(fixed, bounds, reciprocal, false)?;
+    let build = |foreign| match member {
+        Member::Root => root_original(fixed, bounds, foreign),
+        _ => original(fixed, bounds, member == Member::Reciprocal, foreign),
+    };
+    let (mut cas, request) = build(false)?;
     let report = cas.enclose(&request, policy, &mut ledger()?, &mut |_| false)?;
     let checked = report.checked.ok_or("checked derivative interval")?;
     assert_eq!(checked.request().target, request.target);
     assert_eq!(checked.request().context, request.context);
     let bytes = checked.certificate().to_bytes(&mut ledger()?)?;
     let certificate = EnclosureCertificate::from_bytes(&bytes, &mut ledger()?)?;
-    let (mut fresh, expected) = original(fixed, bounds, reciprocal, false)?;
+    let (mut fresh, expected) = build(false)?;
     let replay = fresh
         .check_enclosure(&expected, policy, &certificate, &mut ledger()?, &mut |_| {
             false
@@ -241,8 +252,8 @@ fn reproduced(fixed: bool, bounds: Option<[&str; 2]>, reciprocal: bool) -> TestR
         .checked
         .ok_or("fresh replay")?;
     assert_eq!(replay.interval(), checked.interval());
-    if reciprocal {
-        let (mut foreign, changed) = original(fixed, bounds, true, true)?;
+    if member != Member::Square {
+        let (mut foreign, changed) = build(true)?;
         assert!(
             foreign
                 .check_enclosure(&changed, policy, &certificate, &mut ledger()?, &mut |_| {
@@ -257,6 +268,140 @@ fn reproduced(fixed: bool, bounds: Option<[&str; 2]>, reciprocal: bool) -> TestR
     ]))
 }
 
+/// Build the declared strict-real half power and both checked root guards.
+#[expect(
+    clippy::too_many_lines,
+    reason = "the fixture builds the complete guarded original in one store"
+)]
+fn root_original(
+    fixed: bool,
+    bounds: Option<[&str; 2]>,
+    foreign: bool,
+) -> TestResult<(Cas, EnclosureRequest)> {
+    use nrz_cas::syntax::Branch;
+    let mut budget = ledger()?;
+    let mut cas = Cas::new(budget.limits().clone())?;
+    let real = Sort::Value(AtomicSort::Scalar(Field::Real));
+    let environment = Environment {
+        declarations: ["s", "p"]
+            .into_iter()
+            .map(|name| Declaration {
+                key: name.into(),
+                display_name: name.into(),
+                sort: real.clone(),
+            })
+            .collect(),
+        ..Environment::default()
+    };
+    let operand_index = if fixed { 3 } else { 2 };
+    let drafts = vec![
+        Draft::Header(HeaderDraft::Core(environment)),
+        Draft::Region(RegionDraft {
+            header: Reference::Local(0),
+            scope: Vec::new(),
+            ambient: AmbientDomain::Assignments,
+            expression: RegionExpr::Ambient,
+        }),
+        Draft::Expression(ExpressionDraft {
+            space: None,
+            operator: Operator::Free("s".into()),
+            sort: real.clone(),
+            header: Reference::Local(0),
+            scope: Vec::new(),
+            binding: None,
+            operands: Vec::new(),
+        }),
+        Draft::Expression(ExpressionDraft {
+            space: None,
+            operator: Operator::Free("p".into()),
+            sort: real.clone(),
+            header: Reference::Local(0),
+            scope: Vec::new(),
+            binding: None,
+            operands: Vec::new(),
+        }),
+        Draft::Expression(ExpressionDraft {
+            space: None,
+            operator: Operator::Rational(Rational::from_ratio(1, 2, &mut budget)?),
+            sort: real.clone(),
+            header: Reference::Local(0),
+            scope: Vec::new(),
+            binding: None,
+            operands: Vec::new(),
+        }),
+        Draft::Expression(ExpressionDraft {
+            space: None,
+            operator: Operator::GeneralPower(Branch::StrictReal),
+            sort: real.clone(),
+            header: Reference::Local(0),
+            scope: Vec::new(),
+            binding: None,
+            operands: vec![Reference::Local(operand_index), Reference::Local(4)],
+        }),
+        Draft::Condition {
+            header: Reference::Local(0),
+            scope: Vec::new(),
+            kind: PredicateKind::Defined,
+            arguments: vec![Reference::Local(5)],
+        },
+        Draft::Condition {
+            header: Reference::Local(0),
+            scope: Vec::new(),
+            kind: PredicateKind::NonZero,
+            arguments: vec![Reference::Local(5)],
+        },
+        Draft::Context(ContextDraft::Root {
+            header: Reference::Local(0),
+            admissible: Reference::Local(1),
+            assumptions: vec![
+                AssumptionDraft {
+                    key: if foreign {
+                        "foreign-defined"
+                    } else {
+                        "root-defined"
+                    }
+                    .into(),
+                    condition: Reference::Local(6),
+                },
+                AssumptionDraft {
+                    key: "root-nonzero".into(),
+                    condition: Reference::Local(7),
+                },
+            ],
+        }),
+        Draft::Expression(ExpressionDraft {
+            space: None,
+            operator: Operator::Derivative("s".into()),
+            sort: real,
+            header: Reference::Local(0),
+            scope: Vec::new(),
+            binding: None,
+            operands: vec![Reference::Local(5)],
+        }),
+    ];
+    let handles = cas.admit(&drafts, &mut budget)?;
+    let coordinates = match bounds {
+        Some([lower, upper]) => vec![CoordinateBound {
+            coordinate: handles[operand_index as usize].clone(),
+            interval: Interval::new(
+                Rational::parse(lower, &mut budget)?,
+                Rational::parse(upper, &mut budget)?,
+                &mut budget,
+            )?,
+        }],
+        None => Vec::new(),
+    };
+    Ok((
+        cas,
+        EnclosureRequest {
+            target: handles[9].clone(),
+            context: handles[8].clone(),
+            coordinates,
+            goal: EnclosureGoal::Width,
+        },
+    ))
+}
+
 /// Original checked member derivatives and fresh replay match each retained CAS interval.
 /// # Panics
 /// Panics only if a route interval, original request, or refusal changes.
@@ -269,15 +414,19 @@ fn derivative_golden_cas_route() -> TestResult {
         let original_row = &row["original"];
         let fixed = original_row["operand"]["role"] == "fixed-parameter";
         let reciprocal = original_row["expression"]["operation"] == "reciprocal";
-        let family = if reciprocal && fixed {
+        let root = original_row["expression"]["operation"] == "square_root";
+        let family = if (reciprocal || root) && fixed {
             &original_row["operand"]
         } else {
             &original_row["coordinate"]
         };
+        if root && fixed {
+            assert!(reproduced(true, Some(["-1", "1"]), Member::Root).is_err());
+        }
         let total = family["total"].as_array().ok_or("total")?;
         let nominal = family["nominal"].as_array().ok_or("nominal")?;
         if row["outcome"]["kind"] == "refusal" {
-            if reciprocal {
+            if reciprocal || root {
                 assert!(row["outcome"].get("range").is_none());
                 continue;
             }
@@ -299,11 +448,22 @@ fn derivative_golden_cas_route() -> TestResult {
         }
         let total_bounds = bounds(total)?;
         let nominal_bounds = bounds(nominal)?;
+        if root {
+            let range = reproduced(fixed, Some(total_bounds), Member::Root)?;
+            let lower = reproduced(fixed, Some([total_bounds[0]; 2]), Member::Root)?;
+            let upper = reproduced(fixed, Some([total_bounds[1]; 2]), Member::Root)?;
+            let nominal = reproduced(fixed, Some(nominal_bounds), Member::Root)?;
+            assert_eq!(range, row["outcome"]["range"]["routes"][0]["enclosure"]);
+            assert_eq!(upper, row["outcome"]["range"]["routes"][0]["infimum"]);
+            assert_eq!(lower, row["outcome"]["range"]["routes"][0]["supremum"]);
+            assert_eq!(nominal, row["outcome"]["nominal"]["routes"][0]["interval"]);
+            continue;
+        }
         if reciprocal {
-            let range = reproduced(fixed, Some(total_bounds), true)?;
-            let low = reproduced(fixed, Some([total_bounds[0]; 2]), true)?;
-            let high = reproduced(fixed, Some([total_bounds[1]; 2]), true)?;
-            let nominal = reproduced(fixed, Some(nominal_bounds), true)?;
+            let range = reproduced(fixed, Some(total_bounds), Member::Reciprocal)?;
+            let low = reproduced(fixed, Some([total_bounds[0]; 2]), Member::Reciprocal)?;
+            let high = reproduced(fixed, Some([total_bounds[1]; 2]), Member::Reciprocal)?;
+            let nominal = reproduced(fixed, Some(nominal_bounds), Member::Reciprocal)?;
             let (infimum, supremum) = if !fixed && total_bounds[1].starts_with('-') {
                 (high, low)
             } else {
@@ -318,7 +478,7 @@ fn derivative_golden_cas_route() -> TestResult {
         let range = reproduced(
             fixed,
             if fixed { None } else { Some(total_bounds) },
-            reciprocal,
+            Member::Square,
         )?;
         assert_eq!(range, row["outcome"]["range"]["routes"][0]["enclosure"]);
         let low = if fixed {
@@ -327,7 +487,7 @@ fn derivative_golden_cas_route() -> TestResult {
             Some([total_bounds[0]; 2])
         };
         assert_eq!(
-            reproduced(fixed, low, reciprocal)?,
+            reproduced(fixed, low, Member::Square)?,
             row["outcome"]["range"]["routes"][0]["infimum"]
         );
         let high = if fixed {
@@ -336,14 +496,14 @@ fn derivative_golden_cas_route() -> TestResult {
             Some([total_bounds[1]; 2])
         };
         assert_eq!(
-            reproduced(fixed, high, reciprocal)?,
+            reproduced(fixed, high, Member::Square)?,
             row["outcome"]["range"]["routes"][0]["supremum"]
         );
         assert_eq!(
             reproduced(
                 fixed,
                 if fixed { None } else { Some(nominal_bounds) },
-                reciprocal
+                Member::Square
             )?,
             row["outcome"]["nominal"]["routes"][0]["interval"]
         );

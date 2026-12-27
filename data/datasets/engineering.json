@@ -24378,6 +24378,14 @@
     },
     {
       "category": "failure",
+      "meaning": "A positive root endpoint has no exact rational root.",
+      "owner": "DOCGEN",
+      "source": "tools/docgen/src/golden.rs",
+      "type_name": "golden::Cause",
+      "variant": "RationalRoot"
+    },
+    {
+      "category": "failure",
       "meaning": "A route kind is outside the closed pair.",
       "owner": "DOCGEN",
       "source": "tools/docgen/src/golden.rs",
@@ -24587,7 +24595,7 @@
       "path": "tools/docgen/src/error.rs"
     },
     {
-      "fingerprint": "b97fea54cf129f74",
+      "fingerprint": "a7591f0fbfed4b9a",
       "path": "tools/docgen/src/golden.rs"
     }
   ]

@@ -63,7 +63,10 @@ impl Rational {
     }
 
     /// Return a rational square root only after both canonical components square back exactly.
-    pub(crate) fn square_root_exact(&self, budget: &mut Budget) -> Result<Option<Self>, Fault> {
+    ///
+    /// # Errors
+    /// Refuses a negative input or an exhausted arithmetic resource.
+    pub fn square_root_exact(&self, budget: &mut Budget) -> Result<Option<Self>, Fault> {
         self.check(budget, AT)?;
         if self.is_negative() {
             return Err(Fault::invalid(InvalidCode::RefutedDomain, AT));
