@@ -3,10 +3,12 @@
 
 from fractions import Fraction
 import json
+from math import isqrt
 import sys
 
 SIGN = 1 << 63
 MAX_BITS = 0x7FEFFFFFFFFFFFFF
+H_BITS = MAX_BITS - 1
 
 
 def finite(bits):
@@ -35,9 +37,16 @@ def pair(values):
 def derivative(member, operand):
     if member == "square":
         return 2 * operand
-    assert member == "reciprocal"
-    assert operand != 0
-    return -1 / (operand * operand)
+    if member == "reciprocal":
+        assert operand != 0
+        return -1 / (operand * operand)
+    assert member == "square_root"
+    assert operand > 0
+    numerator = isqrt(operand.numerator)
+    denominator = isqrt(operand.denominator)
+    assert numerator * numerator == operand.numerator
+    assert denominator * denominator == operand.denominator
+    return 1 / (2 * Fraction(numerator, denominator))
 
 
 def check_row(row):
@@ -46,6 +55,7 @@ def check_row(row):
     assert (member, original["profile"]) in (
         ("square", "square-host-centered-binary64"),
         ("reciprocal", "reciprocal-host-centered-binary64"),
+        ("square_root", "square-root-host-centered-binary64"),
     )
     c, radius, error = (finite(original["input"][key]) for key in ("center", "total", "error"))
     assert 0 <= error <= radius, (row["id"], "input bounds")
@@ -61,8 +71,26 @@ def check_row(row):
     else:
         assert original["coordinate"]["id"] != original["operand"]["id"]
     maximum = finite(f"0x{MAX_BITS:016x}")
+    predecessor = finite(f"0x{H_BITS:016x}")
+    t = Fraction(1, 1 << 1074)
+    root_outcome = None
+    if member == "square_root":
+        if total[0] < 0:
+            root_outcome = ("domain", "value")
+        elif total[1] > (predecessor + maximum) / 2:
+            root_outcome = ("finite-representation", "value")
+        elif total[0] < 2 * t:
+            root_outcome = ("domain", "derivative")
     overflow = member == "square" and max(abs(total[0]), abs(total[1])) ** 2 > maximum
     outcome = row["outcome"]
+    if member == "square_root" and root_outcome is not None:
+        assert outcome == {"kind": "refusal", "reason": root_outcome[0],
+                           "channel": root_outcome[1], "argument": {
+                               "source": "docs/design/scalar-derivative-golden-values-schema.md",
+                               "label": "dec:nrz:derivative-golden-positive-root-screen",
+                           }}, (row["id"], "host root refusal")
+        return
+    assert member != "square_root" or root_outcome is None
     if overflow:
         assert outcome == {"kind": "refusal", "reason": "finite-representation",
                            "channel": "value", "argument": {"source": "docs/design/scalar-derivative-golden-values-schema.md",
@@ -107,7 +135,7 @@ def check_row(row):
     assert pair(directed_range["infimum"]) == [extrema[0]] * 2
     assert pair(directed_range["supremum"]) == [extrema[1]] * 2
     assert pair(directed_nominal["interval"]) == nominal_image
-    lower_operand, upper_operand = (total[1], total[0]) if member == "reciprocal" and total[1] < 0 else total
+    lower_operand, upper_operand = (total[1], total[0]) if (member == "reciprocal" and total[1] < 0) or member == "square_root" else total
     for end, expected in (("lower", lower_operand), ("upper", upper_operand)):
         witness = directed_range["attainment"][end]
         if not fixed:
@@ -119,8 +147,8 @@ def check_row(row):
             assert coordinate[0] <= Fraction(witness["coordinate"]) <= coordinate[1]
     assert pair(directed_range["family"]["operand"]) == total
     assert pair(directed_nominal["family"]["operand"]) == nominal
-    # The derivative 2s increases everywhere; -1/s² increases for positive s
-    # and decreases for negative s. A fixed parameter has zero derivative.
+    # Square increases; Reciprocal changes monotonic direction across its signs;
+    # positive-root derivatives decrease. A fixed parameter has zero derivative.
     assert [spelling(item) for item in extrema] == directed_range["enclosure"]
     assert [spelling(item) for item in nominal_image] == directed_nominal["interval"]
 
@@ -132,7 +160,7 @@ def main(path):
     assert corpus["version"] == [1, 1, 0]
     for row in corpus["entries"]:
         check_row(row)
-    assert len(corpus["entries"]) == 18
+    assert len(corpus["entries"]) == 28
     print("directed-rational derivative golden rows", len(corpus["entries"]))
 
 

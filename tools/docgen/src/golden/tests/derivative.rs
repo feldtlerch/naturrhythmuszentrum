@@ -2124,7 +2124,7 @@ fn derivative_golden_mixed_directory() {
     assert!(super::super::check_inputs(root.path()).is_ok());
 }
 
-/// Six Square and twelve Reciprocal rows pass the same per-entry profile as document admission.
+/// Square, Reciprocal and positive-root rows pass the per-entry admission profile.
 /// # Panics
 /// Panics only if the authored file, its identity or its row count changes.
 /// ´claim:docgen:derivative-golden-corpus-admission´
@@ -2146,7 +2146,7 @@ fn derivative_golden_corpus_admission() {
             .as_array()
             .expect("entries")
             .len(),
-        18
+        28
     );
 }
 
@@ -2174,12 +2174,30 @@ fn derivative_golden_authored_route_mutations() {
     wrong_reading["entries"][index]["outcome"]["native"]["total"] = json!("0x0000000000000000");
     rejects(&wrong_reading, Cause::Containment);
     let locator = payload["labels"][0].clone();
-    let mut false_refusal = payload;
+    let mut false_refusal = payload.clone();
     false_refusal["entries"][index]["outcome"] = json!({
         "kind":"refusal", "reason":"domain", "channel":"value",
         "argument":{"source":SOURCE,"label":locator}
     });
     rejects(&false_refusal, Cause::Expected);
+    let root_index = payload["entries"]
+        .as_array()
+        .expect("entries")
+        .iter()
+        .position(|row| row["id"] == "root-broad")
+        .expect("root row");
+    let mut root_route = payload.clone();
+    root_route["entries"][root_index]["outcome"]["range"]["routes"][0]["route"] = json!("foreign");
+    rejects(&root_route, Cause::Association);
+    let mut root_reading = payload.clone();
+    root_reading["entries"][root_index]["outcome"]["native"]["total"] = json!("0x0000000000000000");
+    rejects(&root_reading, Cause::Containment);
+    let mut root_refusal = payload;
+    root_refusal["entries"][root_index]["outcome"] = json!({
+        "kind":"refusal", "reason":"domain", "channel":"derivative",
+        "argument":{"source":SOURCE,"label":"dec:nrz:derivative-golden-positive-root-screen"}
+    });
+    rejects(&root_refusal, Cause::Expected);
 }
 
 /// The preflight counts nested rational and bit spellings before constructing a JSON tree.
