@@ -19,7 +19,7 @@ use nrz_scalar::{
 };
 use num_bigint::BigUint;
 
-use super::{CheckedPhaseMeaning, PhaseCorrespondenceError, endpoint::CheckedPhaseRectangleCover};
+use super::{CheckedPhaseMeaning, PhaseCorrespondenceError, endpoint::CheckedPhaseRowCorners};
 
 /// Resource location of the native-to-original phase attachment.
 const AT: Location = Location::new("bindings authenticated native phase row");
@@ -54,7 +54,7 @@ enum NativeRole<'a, P: Scalar> {
     /// One corner of a sealed original rectangular chart row.
     ClosureCorner {
         /// Checked original support and ordered corner inventory.
-        cover: &'a CheckedPhaseRectangleCover<'a, P>,
+        cover: &'a CheckedPhaseRowCorners<'a, P>,
         /// Selected corner in lower/lower through upper/upper order.
         corner_ordinal: usize,
     },
@@ -266,7 +266,7 @@ impl CheckedPhaseMeaning {
         &self,
         cas: &Cas,
         request: PhaseNativeRequest<'_, P>,
-        cover: &CheckedPhaseRectangleCover<'_, P>,
+        cover: &CheckedPhaseRowCorners<'_, P>,
         corner_ordinal: usize,
         pi_budget: &mut PiBudget,
         budget: &mut Budget,

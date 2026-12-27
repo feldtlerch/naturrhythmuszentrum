@@ -552,8 +552,8 @@ mod tests {
         check_phase_source,
     };
     use nrz_scalar::{
-        ArithmeticContext, Enclosure, Finite, PhaseChartProgram, PhaseCoefficients, PhaseRecipe,
-        PhaseRow, PhaseShift, PiBudget, PiEnclosure, PiLimits, Scalar,
+        ArithmeticContext, Enclosure, Finite, PhaseChartProgram, PhaseCoefficients, PhaseFailure,
+        PhaseRecipe, PhaseRow, PhaseShift, PiBudget, PiEnclosure, PiLimits, Scalar,
     };
 
     use crate::readings::{CoordinateFamily, EntryMeaning, PhysicalReading, ReadingDefinition};
@@ -2664,6 +2664,849 @@ mod tests {
         Ok(())
     }
 
+    /// A lower-left rectangle retains cut-face limits but refuses face-only rows.
+    /// ´test:unit:lower-left-phase-cut-face´
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the guarded Complex proof and cut-face rows share one store"
+    )]
+    #[expect(
+        clippy::many_single_char_names,
+        reason = "CAS symbols mirror the phase argument"
+    )]
+    fn lower_left_phase_cut_face() -> TestResult {
+        let mut cas = Cas::new(native_budget()?.limits().clone())?;
+        let matrix = Sort::Value(AtomicSort::Matrix {
+            field: Field::Real,
+            rows: Extent::Literal(2),
+            columns: Extent::Literal(1),
+        });
+        let complex = Sort::Value(AtomicSort::Scalar(Field::Complex));
+        let integer = Sort::Value(AtomicSort::Integer);
+        let environment = nrz_cas::syntax::Environment {
+            field: Field::Real,
+            branch: nrz_cas::syntax::Branch::StrictReal,
+            declarations: [
+                ("z", matrix.clone()),
+                ("c", complex.clone()),
+                ("k", integer),
+            ]
+            .into_iter()
+            .map(|(key, sort)| nrz_cas::syntax::Declaration {
+                key: key.into(),
+                display_name: key.into(),
+                sort,
+            })
+            .collect(),
+        };
+        let nodes = cas.admit(
+            &[
+                Draft::Header(HeaderDraft::Core(environment)),
+                Draft::Region(RegionDraft {
+                    header: Reference::Local(0),
+                    scope: Vec::new(),
+                    ambient: AmbientDomain::Assignments,
+                    expression: RegionExpr::Ambient,
+                }),
+                Draft::Context(ContextDraft::Root {
+                    header: Reference::Local(0),
+                    admissible: Reference::Local(1),
+                    assumptions: Vec::new(),
+                }),
+            ],
+            &mut budget()?,
+        )?;
+        let header = nodes[0].clone();
+        let ambient = nodes[1].clone();
+        let family_context = nodes[2].clone();
+        let symbol = |cas: &mut Cas, key: &str, sort: Sort| -> TestResult<Handle> {
+            Ok(cas
+                .admit(
+                    &[Draft::Expression(ExpressionDraft {
+                        header: Reference::Existing(header.clone()),
+                        space: None,
+                        operator: Operator::Free(key.into()),
+                        sort,
+                        scope: Vec::new(),
+                        binding: None,
+                        operands: Vec::new(),
+                    })],
+                    &mut budget()?,
+                )?
+                .pop()
+                .ok_or("symbol")?)
+        };
+        let z = symbol(&mut cas, "z", matrix)?;
+        let c = symbol(&mut cas, "c", complex)?;
+        let descriptor = Descriptor::new(
+            Kind::Named(
+                "impedance".into(),
+                Box::new(Dimension::integers([2, 1, -3, -2, 0, 0, 0])?),
+            ),
+            Measure::coherent(),
+            Role::Difference,
+        )?;
+        let entry = EntryMeaning::new(
+            descriptor.clone(),
+            ReferenceDefinition::unit("source", &descriptor)?,
+            None,
+            &mut budget()?,
+        )?;
+        let family = CoordinateFamily::new(
+            &cas,
+            &family_context,
+            &z,
+            vec![entry.clone(), entry.clone()],
+            &mut budget()?,
+        )?;
+        let reading = Rc::new(PhysicalReading::define(
+            &mut cas,
+            &family,
+            ReadingDefinition {
+                symbol: c,
+                selection: SelectionSpec::Column(0),
+                map: AffineMap::identity(2, &mut budget()?)?,
+                entries: vec![entry.clone(), entry],
+            },
+            &mut budget()?,
+        )?);
+        let target = reading.node().clone();
+        let a = term(
+            &mut cas,
+            &header,
+            Operator::RealPart,
+            std::slice::from_ref(&target),
+        )?;
+        let b = term(
+            &mut cas,
+            &header,
+            Operator::ImagPart,
+            std::slice::from_ref(&target),
+        )?;
+        let x = cas.select_entries(
+            &z,
+            &SelectionSpec::Entry(EntryIndex { row: 0, column: 0 }),
+            &mut budget()?,
+        )?;
+        let y = cas.select_entries(
+            &z,
+            &SelectionSpec::Entry(EntryIndex { row: 1, column: 0 }),
+            &mut budget()?,
+        )?;
+        let three = term(
+            &mut cas,
+            &header,
+            Operator::Rational(Rational::from_ratio(-3, 1, &mut budget()?)?),
+            &[],
+        )?;
+        let four = term(
+            &mut cas,
+            &header,
+            Operator::Rational(Rational::from_ratio(-4, 1, &mut budget()?)?),
+            &[],
+        )?;
+        let zero = term(&mut cas, &header, Operator::Rational(Rational::zero()), &[])?;
+        let diff_x = term(
+            &mut cas,
+            &header,
+            Operator::Sub,
+            &[x.clone(), three.clone()],
+        )?;
+        let diff_y = term(&mut cas, &header, Operator::Sub, &[y.clone(), four.clone()])?;
+        let mut domain = ambient;
+        for diff in [&diff_x, &diff_y] {
+            let predicate = predicate_term(
+                &mut cas,
+                &header,
+                PredicateKind::Equal,
+                &[diff.clone(), zero.clone()],
+            )?;
+            domain = cas
+                .admit(
+                    &[Draft::Region(RegionDraft {
+                        header: Reference::Existing(header.clone()),
+                        scope: Vec::new(),
+                        ambient: AmbientDomain::Assignments,
+                        expression: RegionExpr::GuardTrue {
+                            base: Reference::Existing(domain),
+                            predicate: Reference::Existing(predicate),
+                        },
+                    })],
+                    &mut budget()?,
+                )?
+                .pop()
+                .ok_or("guard")?;
+        }
+        let guarded = domain;
+        let k = integer_term(&mut cas, &header, Operator::Free("k".into()), &[])?;
+        let zero_int = integer_term(&mut cas, &header, Operator::Rational(Rational::zero()), &[])?;
+        let one_int = integer_term(&mut cas, &header, Operator::Rational(Rational::one()), &[])?;
+        let range = predicate_term(
+            &mut cas,
+            &header,
+            PredicateKind::IntegerRange,
+            &[k.clone(), zero_int.clone(), one_int],
+        )?;
+        let domain = cas
+            .admit(
+                &[Draft::Region(RegionDraft {
+                    header: Reference::Existing(header.clone()),
+                    scope: Vec::new(),
+                    ambient: AmbientDomain::Assignments,
+                    expression: RegionExpr::GuardTrue {
+                        base: Reference::Existing(guarded.clone()),
+                        predicate: Reference::Existing(range),
+                    },
+                })],
+                &mut budget()?,
+            )?
+            .pop()
+            .ok_or("selector domain")?;
+        let equal_k_zero = predicate_term(
+            &mut cas,
+            &header,
+            PredicateKind::Equal,
+            &[k.clone(), zero_int],
+        )?;
+        let chart_region = cas
+            .admit(
+                &[Draft::Region(RegionDraft {
+                    header: Reference::Existing(header.clone()),
+                    scope: Vec::new(),
+                    ambient: AmbientDomain::Assignments,
+                    expression: RegionExpr::GuardTrue {
+                        base: Reference::Existing(domain.clone()),
+                        predicate: Reference::Existing(equal_k_zero),
+                    },
+                })],
+                &mut budget()?,
+            )?
+            .pop()
+            .ok_or("chart region")?;
+        let defined_conditions = [target.clone(), a.clone(), b.clone(), x.clone(), y.clone()]
+            .iter()
+            .map(|value| {
+                predicate_term(
+                    &mut cas,
+                    &header,
+                    PredicateKind::Defined,
+                    std::slice::from_ref(value),
+                )
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let root = cas
+            .admit(
+                &[Draft::Context(ContextDraft::Root {
+                    header: Reference::Existing(header.clone()),
+                    admissible: Reference::Existing(domain.clone()),
+                    assumptions: defined_conditions
+                        .iter()
+                        .enumerate()
+                        .map(|(index, condition)| nrz_cas::domain::AssumptionDraft {
+                            key: format!("defined-{index}"),
+                            condition: Reference::Existing(condition.clone()),
+                        })
+                        .collect(),
+                })],
+                &mut budget()?,
+            )?
+            .pop()
+            .ok_or("root")?;
+        let chart_context = cas
+            .admit(
+                &[Draft::Context(ContextDraft::Root {
+                    header: Reference::Existing(header.clone()),
+                    admissible: Reference::Existing(chart_region.clone()),
+                    assumptions: defined_conditions
+                        .iter()
+                        .enumerate()
+                        .map(|(index, condition)| nrz_cas::domain::AssumptionDraft {
+                            key: format!("defined-{index}"),
+                            condition: Reference::Existing(condition.clone()),
+                        })
+                        .collect(),
+                })],
+                &mut budget()?,
+            )?
+            .pop()
+            .ok_or("chart context")?;
+        let five = term(
+            &mut cas,
+            &header,
+            Operator::Rational(Rational::from_ratio(5, 1, &mut budget()?)?),
+            &[],
+        )?;
+        let square = |cas: &mut Cas, value: &Handle| -> TestResult<Handle> {
+            term(
+                cas,
+                &header,
+                Operator::IntegerPower(2),
+                std::slice::from_ref(value),
+            )
+        };
+        let a2 = square(&mut cas, &a)?;
+        let b2 = square(&mut cas, &b)?;
+        let three2 = square(&mut cas, &three)?;
+        let four2 = square(&mut cas, &four)?;
+        let five2 = square(&mut cas, &five)?;
+        let sum = term(&mut cas, &header, Operator::Add, &[a2.clone(), b2.clone()])?;
+        let mid = term(
+            &mut cas,
+            &header,
+            Operator::Add,
+            &[three2.clone(), b2.clone()],
+        )?;
+        let constants = term(
+            &mut cas,
+            &header,
+            Operator::Add,
+            &[three2.clone(), four2.clone()],
+        )?;
+        let eq = |rule: Primitive,
+                  left: Handle,
+                  right: Handle,
+                  premises: Vec<u32>,
+                  certificate: Certificate| ApplicationDraft {
+            rule,
+            context: root.clone(),
+            conclusion: Statement::Equality {
+                left,
+                right,
+                domain: domain.clone(),
+                domain_contract: DomainContract::DefinedAndEqual,
+            },
+            premises,
+            substitutions: Vec::new(),
+            certificate,
+        };
+        let hypothesis = |slot: u32, predicate: Handle| ApplicationDraft {
+            rule: Primitive::ContextHypothesis,
+            context: root.clone(),
+            conclusion: Statement::PredicateFact {
+                region: domain.clone(),
+                predicate,
+            },
+            premises: Vec::new(),
+            substitutions: Vec::new(),
+            certificate: Certificate::Hypothesis(nrz_cas::domain::HypothesisRef {
+                context: root.clone(),
+                slot,
+            }),
+        };
+        let sign_zero = |subject: Handle| {
+            Certificate::Solve(Box::new(SolveCertificate::RealSign(CertificateRealSign {
+                subject: subject.clone(),
+                region: domain.clone(),
+                steps: vec![RealSignStep {
+                    rule: RealSignRule::Hypothesis,
+                    subject,
+                    conclusion: RealSignConclusion::Zero,
+                    arguments: Vec::new(),
+                    premises: Vec::new(),
+                    exponent: 0,
+                }],
+                root: 0,
+            })))
+        };
+        let steps = vec![
+            hypothesis(3, defined_conditions[3].clone()),
+            hypothesis(4, defined_conditions[4].clone()),
+            eq(
+                Primitive::Solve(SolveSchema::RealSign),
+                x.clone(),
+                three.clone(),
+                vec![0],
+                sign_zero(diff_x.clone()),
+            ),
+            eq(
+                Primitive::Solve(SolveSchema::RealSign),
+                y.clone(),
+                four.clone(),
+                vec![1],
+                sign_zero(diff_y.clone()),
+            ),
+            eq(
+                Primitive::Jets,
+                a.clone(),
+                x.clone(),
+                vec![],
+                Certificate::None,
+            ),
+            eq(
+                Primitive::Jets,
+                b.clone(),
+                y.clone(),
+                vec![],
+                Certificate::None,
+            ),
+            eq(
+                Primitive::Transitivity,
+                a.clone(),
+                three.clone(),
+                vec![4, 2],
+                Certificate::None,
+            ),
+            eq(
+                Primitive::Transitivity,
+                b.clone(),
+                four.clone(),
+                vec![5, 3],
+                Certificate::None,
+            ),
+            eq(
+                Primitive::Congruence,
+                a2,
+                three2,
+                vec![6],
+                Certificate::Congruence(vec![0]),
+            ),
+            eq(
+                Primitive::Congruence,
+                b2,
+                four2,
+                vec![7],
+                Certificate::Congruence(vec![0]),
+            ),
+            eq(
+                Primitive::Congruence,
+                sum.clone(),
+                mid.clone(),
+                vec![8],
+                Certificate::Congruence(vec![0]),
+            ),
+            eq(
+                Primitive::Congruence,
+                mid,
+                constants.clone(),
+                vec![9],
+                Certificate::Congruence(vec![1]),
+            ),
+            eq(
+                Primitive::Transitivity,
+                sum.clone(),
+                constants.clone(),
+                vec![10, 11],
+                Certificate::None,
+            ),
+            eq(
+                Primitive::Symmetry,
+                constants.clone(),
+                sum.clone(),
+                vec![12],
+                Certificate::None,
+            ),
+            eq(
+                Primitive::RationalIdentity,
+                five2,
+                constants,
+                vec![],
+                Certificate::None,
+            ),
+            eq(
+                Primitive::Transitivity,
+                square(&mut cas, &five)?,
+                sum,
+                vec![14, 13],
+                Certificate::None,
+            ),
+        ];
+        let normalization = cas.check_proof(&root, &steps, &mut budget()?)?;
+        assert_eq!(normalization.judgment().context, root);
+        let defined_target = cas.check_proof(
+            &root,
+            &[hypothesis(0, defined_conditions[0].clone())],
+            &mut budget()?,
+        )?;
+        let defined_a = cas.check_proof(
+            &root,
+            &[hypothesis(1, defined_conditions[1].clone())],
+            &mut budget()?,
+        )?;
+        let defined_b = cas.check_proof(
+            &root,
+            &[hypothesis(2, defined_conditions[2].clone())],
+            &mut budget()?,
+        )?;
+        let positive_rho = cas.prove_strict_sign(&root, &five, &mut budget()?)?;
+        let chart_b = cas.prove_strict_sign(&chart_context, &four, &mut budget()?)?;
+        let chart_a = cas.prove_strict_sign(&chart_context, &three, &mut budget()?)?;
+        let chart_steps_a = [
+            ApplicationDraft {
+                rule: Primitive::ContextHypothesis,
+                context: chart_context.clone(),
+                conclusion: Statement::PredicateFact {
+                    region: chart_region.clone(),
+                    predicate: defined_conditions[3].clone(),
+                },
+                premises: Vec::new(),
+                substitutions: Vec::new(),
+                certificate: Certificate::Hypothesis(nrz_cas::domain::HypothesisRef {
+                    context: chart_context.clone(),
+                    slot: 3,
+                }),
+            },
+            ApplicationDraft {
+                rule: Primitive::Solve(SolveSchema::RealSign),
+                context: chart_context.clone(),
+                conclusion: Statement::Equality {
+                    left: x.clone(),
+                    right: three.clone(),
+                    domain: chart_region.clone(),
+                    domain_contract: DomainContract::DefinedAndEqual,
+                },
+                premises: vec![0],
+                substitutions: Vec::new(),
+                certificate: Certificate::Solve(Box::new(SolveCertificate::RealSign(
+                    CertificateRealSign {
+                        subject: diff_x.clone(),
+                        region: chart_region.clone(),
+                        steps: vec![RealSignStep {
+                            rule: RealSignRule::Hypothesis,
+                            subject: diff_x,
+                            conclusion: RealSignConclusion::Zero,
+                            arguments: Vec::new(),
+                            premises: Vec::new(),
+                            exponent: 0,
+                        }],
+                        root: 0,
+                    },
+                ))),
+            },
+            ApplicationDraft {
+                rule: Primitive::Jets,
+                context: chart_context.clone(),
+                conclusion: Statement::Equality {
+                    left: a.clone(),
+                    right: x,
+                    domain: chart_region.clone(),
+                    domain_contract: DomainContract::DefinedAndEqual,
+                },
+                premises: Vec::new(),
+                substitutions: Vec::new(),
+                certificate: Certificate::None,
+            },
+            ApplicationDraft {
+                rule: Primitive::Transitivity,
+                context: chart_context.clone(),
+                conclusion: Statement::Equality {
+                    left: a.clone(),
+                    right: three.clone(),
+                    domain: chart_region.clone(),
+                    domain_contract: DomainContract::DefinedAndEqual,
+                },
+                premises: vec![2, 1],
+                substitutions: Vec::new(),
+                certificate: Certificate::None,
+            },
+        ];
+        let chart_equality_a = cas.check_proof(&chart_context, &chart_steps_a, &mut budget()?)?;
+        let chart_steps = [
+            ApplicationDraft {
+                rule: Primitive::ContextHypothesis,
+                context: chart_context.clone(),
+                conclusion: Statement::PredicateFact {
+                    region: chart_region.clone(),
+                    predicate: defined_conditions[4].clone(),
+                },
+                premises: Vec::new(),
+                substitutions: Vec::new(),
+                certificate: Certificate::Hypothesis(nrz_cas::domain::HypothesisRef {
+                    context: chart_context.clone(),
+                    slot: 4,
+                }),
+            },
+            ApplicationDraft {
+                rule: Primitive::Solve(SolveSchema::RealSign),
+                context: chart_context.clone(),
+                conclusion: Statement::Equality {
+                    left: y.clone(),
+                    right: four.clone(),
+                    domain: chart_region.clone(),
+                    domain_contract: DomainContract::DefinedAndEqual,
+                },
+                premises: vec![0],
+                substitutions: Vec::new(),
+                certificate: Certificate::Solve(Box::new(SolveCertificate::RealSign(
+                    CertificateRealSign {
+                        subject: diff_y.clone(),
+                        region: chart_region.clone(),
+                        steps: vec![RealSignStep {
+                            rule: RealSignRule::Hypothesis,
+                            subject: diff_y,
+                            conclusion: RealSignConclusion::Zero,
+                            arguments: Vec::new(),
+                            premises: Vec::new(),
+                            exponent: 0,
+                        }],
+                        root: 0,
+                    },
+                ))),
+            },
+            ApplicationDraft {
+                rule: Primitive::Jets,
+                context: chart_context.clone(),
+                conclusion: Statement::Equality {
+                    left: b.clone(),
+                    right: y,
+                    domain: chart_region.clone(),
+                    domain_contract: DomainContract::DefinedAndEqual,
+                },
+                premises: Vec::new(),
+                substitutions: Vec::new(),
+                certificate: Certificate::None,
+            },
+            ApplicationDraft {
+                rule: Primitive::Transitivity,
+                context: chart_context.clone(),
+                conclusion: Statement::Equality {
+                    left: b.clone(),
+                    right: four.clone(),
+                    domain: chart_region.clone(),
+                    domain_contract: DomainContract::DefinedAndEqual,
+                },
+                premises: vec![2, 1],
+                substitutions: Vec::new(),
+                certificate: Certificate::None,
+            },
+        ];
+        let chart_equality_b = cas.check_proof(&chart_context, &chart_steps, &mut budget()?)?;
+        let source = check_phase_source(
+            &cas,
+            PhaseSource::ComplexTarget {
+                target: target.clone(),
+                a,
+                b,
+            },
+            &mut budget()?,
+        )?;
+        let chart = check_phase_chart_signs_with_equalities(
+            &cas,
+            &source,
+            &chart_context,
+            PhaseChart::LowerLeft,
+            Some(&chart_a),
+            Some(&chart_equality_a),
+            Some(&chart_b),
+            Some(&chart_equality_b),
+            &mut budget()?,
+        )?;
+        let cover = cas.check_proof(
+            &root,
+            &[ApplicationDraft {
+                rule: Primitive::RegionDecide,
+                context: root.clone(),
+                conclusion: Statement::Cover {
+                    domain: domain.clone(),
+                    members: vec![chart_region.clone()],
+                },
+                premises: Vec::new(),
+                substitutions: Vec::new(),
+                certificate: Certificate::SelectorPartition(Box::new(
+                    nrz_cas::enclosure::SelectorPartition {
+                        context: root.clone(),
+                        base: guarded,
+                        domain: domain.clone(),
+                        selector: k,
+                        lower: Rational::zero(),
+                        upper: Rational::zero(),
+                        cells: vec![chart_region.clone()],
+                    },
+                )),
+            }],
+            &mut budget()?,
+        )?;
+        let subset = region_theorem(
+            &mut cas,
+            &root,
+            Statement::Subset {
+                subset: chart_region.clone(),
+                superset: domain.clone(),
+            },
+        )?;
+        let argument = PhaseArgument {
+            source: source.source().clone(),
+            context: root.clone(),
+            domain: domain.clone(),
+            rho: five.clone(),
+            charts: vec![PhaseArgumentChart {
+                chart: PhaseChart::LowerLeft,
+                context: chart_context,
+                region: chart_region,
+            }],
+        };
+        let witness = cas.trig_phase_argument(
+            argument,
+            &[
+                defined_target.clone(),
+                defined_a.clone(),
+                defined_b.clone(),
+                positive_rho.clone(),
+                normalization.clone(),
+                chart_a,
+                chart_equality_a,
+                chart_b,
+                chart_equality_b,
+                cover.clone(),
+                subset.clone(),
+            ],
+            &mut budget()?,
+        )?;
+        let attached =
+            CheckedPhaseCorrespondence::complex_reading(&cas, &reading, &source, &mut budget()?)?;
+        let angle = Descriptor::new(Kind::Angle, Measure::coherent(), Role::Difference)?;
+        let meaning =
+            CheckedPhaseMeaning::impedance(&cas, attached, witness, angle, &mut budget()?)?;
+        assert_eq!(meaning.consumer(), PhaseConsumer::Impedance);
+        let cas = Rc::new(cas);
+        let charts = [chart];
+        let subsets = [subset];
+        let authority = Rc::new(CheckedPhasePreparationAuthority::new(
+            PhaseAuthorityStore::Complex(Rc::clone(&cas)),
+            &meaning,
+            PhaseAuthorityRequest {
+                source_guards: PhaseSourceGuards::ComplexTarget {
+                    target: &defined_target,
+                    a: &defined_a,
+                    b: &defined_b,
+                },
+                normalization: PhaseNormalizationEvidence {
+                    context: &root,
+                    domain: &domain,
+                    rho: &five,
+                    positive: &positive_rho,
+                    equality: &normalization,
+                },
+                cover: PhaseCoverEvidence {
+                    charts: &charts,
+                    cover: &cover,
+                    subsets: &subsets,
+                    disjoint: &[],
+                },
+            },
+            &mut native_budget()?,
+        )?);
+        let arithmetic = ArithmeticContext::new()?;
+        let make = |a_low: i64, a_high: i64, b_low: i64, b_high: i64| -> TestResult<_> {
+            let bounds = [
+                [
+                    Rational::from_ratio(a_low, 1, &mut budget()?)?,
+                    Rational::from_ratio(a_high, 1, &mut budget()?)?,
+                ],
+                [
+                    Rational::from_ratio(b_low, 1, &mut budget()?)?,
+                    Rational::from_ratio(b_high, 1, &mut budget()?)?,
+                ],
+            ];
+            let support = Rc::new(CheckedPhaseSupport::complex_reading(
+                Rc::clone(&authority),
+                0,
+                &reading,
+                bounds,
+                &mut native_budget()?,
+            )?);
+            let point = a_low == a_high && b_low == b_high;
+            let native = if point {
+                vec![(a_low, b_low)]
+            } else {
+                vec![
+                    (a_low, b_low),
+                    (a_low, b_high),
+                    (a_high, b_low),
+                    (a_high, b_high),
+                ]
+            };
+            let corners = native
+                .into_iter()
+                .enumerate()
+                .map(|(corner, (a, b))| {
+                    Ok(CheckedPhaseEndpointPair::new(
+                        PhaseEndpointRequest {
+                            support: Rc::clone(&support),
+                            corner,
+                            native: [
+                                Enclosure::singleton(Finite::new(f64::from(i32::try_from(a)?))?),
+                                Enclosure::singleton(Finite::new(f64::from(i32::try_from(b)?))?),
+                            ],
+                            discrepancy: [Rational::zero(), Rational::zero()],
+                        },
+                        &mut native_budget()?,
+                    )?)
+                })
+                .collect::<TestResult<Vec<_>>>()?;
+            let schedule = PhaseRow {
+                recipe: PhaseRecipe::ADenominator(PhaseShift::NegativePi),
+                scale: 1.0,
+                denominator_floor: 1.0,
+                ratio_cap: 2.0,
+                reduced_cap: 0.34_f64.next_down(),
+                radius_numerator: 17,
+                radius_denominator: 50,
+                endpoint_error: 0.01,
+                target: 0.01,
+            };
+            let goals = [0.001_f64];
+            Ok(CheckedPhasePreparation::new(
+                Rc::clone(&authority),
+                PhasePreparationRequest {
+                    goals: &goals,
+                    max_degree: 2,
+                    pi_limits: PiLimits {
+                        work: 100_000,
+                        steps: 100,
+                        staged_bytes: 1024,
+                        output_bytes: 4096,
+                    },
+                    rows: vec![PhasePreparationRow {
+                        chart: charts[0].clone(),
+                        support,
+                        schedule,
+                        corners,
+                        row_sign: None,
+                    }],
+                },
+                &arithmetic,
+                &mut native_budget()?,
+            )?)
+        };
+        let prepared = make(-4, -3, -1, 0)?;
+        let mut pi_budget = PiBudget::new(PiLimits {
+            work: 100_000,
+            steps: 100,
+            staged_bytes: 1024,
+            output_bytes: 4096,
+        });
+        let program = PhaseChartProgram::new(
+            &prepared.rows()[0].schedule,
+            prepared.candidate().coefficients(),
+            prepared.candidate().pi(),
+            &arithmetic,
+            &mut pi_budget,
+        )?;
+        let negative = Enclosure::singleton(Finite::new(-4.0_f64)?);
+        let zero = Enclosure::singleton(Finite::ZERO);
+        assert!(matches!(
+            program.evaluate_traced(negative, zero, &arithmetic),
+            Err(PhaseFailure::UnresolvedGuard)
+        ));
+        let negative_pi =
+            crate::decode_binary64((-std::f64::consts::PI).to_bits(), &mut budget()?)?;
+        for corner in [1, 3] {
+            let output = prepared.checked()[0][corner].output();
+            assert_ne!(
+                output[0].compare(&negative_pi, &mut budget()?)?,
+                std::cmp::Ordering::Greater
+            );
+            assert_ne!(
+                output[1].compare(&negative_pi, &mut budget()?)?,
+                std::cmp::Ordering::Less
+            );
+        }
+        assert!(make(-4, -3, 0, 0).is_err());
+        assert!(make(-4, -4, 0, 0).is_err());
+        Ok(())
+    }
+
     /// Match the static family and operation of one phase span.
     #[derive(Default)]
     struct ClosureSpan {
@@ -2777,22 +3620,17 @@ mod tests {
             &mut native_budget()?,
         )?);
         assert!(
-            super::endpoint::CheckedPhaseRectangleCover::new(
-                authority,
-                &replacement,
-                &corners()?,
-                0,
-            )
-            .is_err()
+            super::endpoint::CheckedPhaseRowCorners::new(authority, &replacement, &corners()?, 0,)
+                .is_err()
         );
         let mut swapped = corners()?;
         swapped.swap(0, 1);
         assert!(
-            super::endpoint::CheckedPhaseRectangleCover::new(authority, &support, &swapped, 0,)
+            super::endpoint::CheckedPhaseRowCorners::new(authority, &support, &swapped, 0,)
                 .is_err()
         );
         assert!(
-            super::endpoint::CheckedPhaseRectangleCover::new(authority, &support, &corners()?, 1,)
+            super::endpoint::CheckedPhaseRowCorners::new(authority, &support, &corners()?, 1,)
                 .is_err()
         );
         let target = P::parse_nearest("0.01").ok_or("phase target")?;
@@ -2862,7 +3700,7 @@ mod tests {
                     budget: BudgetKind::Work, ..
                 })
         ));
-        assert!(short.usage().work >= 7);
+        assert!(short.usage().work > 7);
         for kind in [BudgetKind::StagedPayloadBytes, BudgetKind::OutputBytes] {
             let mut limits = native_budget()?.limits().clone();
             let required_bytes = match kind {
@@ -2902,7 +3740,7 @@ mod tests {
                     if matches!(fault.kind, FaultKind::Exhausted { budget: failed, .. } if failed == kind)
             ));
 
-            assert!(short.usage().work >= 7);
+            assert!(short.usage().work > 7);
         }
         let run = || -> TestResult<(u64, u64)> {
             let mut budget = native_budget()?;

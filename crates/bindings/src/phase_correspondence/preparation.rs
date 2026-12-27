@@ -4,7 +4,7 @@
 use std::{mem::size_of, rc::Rc};
 
 use nrz_cas::{
-    CheckedPhaseChart, FaultKind, InvalidCode, Location,
+    CheckedPhaseChart, FaultKind, InvalidCode, Location, PhaseChart,
     limits::{Budget, BudgetKind},
     proof::VerifiedWitness,
 };
@@ -16,7 +16,7 @@ use nrz_scalar::{
 use super::{
     CheckedPhaseEndpointPair, CheckedPhaseMeaning, CheckedPhaseNativeRow,
     CheckedPhasePreparationAuthority, CheckedPhaseSupport, PhaseCorrespondenceError,
-    PhaseNativeRequest, endpoint::CheckedPhaseRectangleCover,
+    PhaseNativeRequest, endpoint::CheckedPhaseRowCorners,
 };
 
 /// Caller-ledger location of bounded phase preparation.
@@ -169,7 +169,14 @@ impl<P: Scalar> CheckedPhasePreparation<P> {
                     .charts()
                     .get(index)
                     .ok_or(PhaseCorrespondenceError::Source)?;
-                if row.chart.chart() != expected.chart()
+                let bounds = row.support.bounds();
+                let excluded_cut_face = matches!(
+                    expected.chart(),
+                    PhaseChart::LowerLeft | PhaseChart::UpperLeft
+                ) && bounds[1][0].is_zero()
+                    && bounds[1][1].is_zero();
+                if excluded_cut_face
+                    || row.chart.chart() != expected.chart()
                     || row.support.chart() != index
                     || !Rc::ptr_eq(row.support.authority(), &authority)
                     || row.corners.iter().enumerate().any(|(ordinal, corner)| {
@@ -235,7 +242,7 @@ impl<P: Scalar> CheckedPhasePreparation<P> {
                         Err(error) => return Err(error.into()),
                     };
                     let rectangle = if row.corners.len() == 4 {
-                        Some(CheckedPhaseRectangleCover::new(
+                        Some(CheckedPhaseRowCorners::new(
                             &authority,
                             &row.support,
                             &row.corners,
@@ -263,19 +270,19 @@ impl<P: Scalar> CheckedPhasePreparation<P> {
                             row_sign: row.row_sign.as_ref(),
                             arithmetic: context,
                         };
-                        let result = if row.corners.len() == 1 {
-                            authority.input().meaning().authenticate_native(
+                        let result = if let Some(cover) = &rectangle {
+                            authority.input().meaning().authenticate_closure_native(
                                 cas,
                                 request,
+                                cover,
+                                corner_ordinal,
                                 &mut pi_budget,
                                 budget,
                             )
                         } else {
-                            authority.input().meaning().authenticate_closure_native(
+                            authority.input().meaning().authenticate_native(
                                 cas,
                                 request,
-                                rectangle.as_ref().ok_or(PhaseCorrespondenceError::Source)?,
-                                corner_ordinal,
                                 &mut pi_budget,
                                 budget,
                             )

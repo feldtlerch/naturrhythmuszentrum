@@ -44,7 +44,7 @@ pub struct CheckedPhaseEndpointPair<P: Scalar> {
 }
 
 /// Preparation-only proof that four corners belong to one original row.
-pub(super) struct CheckedPhaseRectangleCover<'a, P: Scalar> {
+pub(super) struct CheckedPhaseRowCorners<'a, P: Scalar> {
     /// The exact checked rectangle association.
     support: &'a Rc<CheckedPhaseSupport>,
     /// Its four original endpoint imports in fixed order.
@@ -53,7 +53,7 @@ pub(super) struct CheckedPhaseRectangleCover<'a, P: Scalar> {
     row_ordinal: usize,
 }
 
-impl<'a, P: Scalar> CheckedPhaseRectangleCover<'a, P> {
+impl<'a, P: Scalar> CheckedPhaseRowCorners<'a, P> {
     /// Seal the ordered closure corners to their original checked rectangle.
     pub(super) fn new(
         authority: &Rc<CheckedPhasePreparationAuthority>,
