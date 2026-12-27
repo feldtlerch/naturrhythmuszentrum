@@ -75,6 +75,8 @@ pub enum Cause {
     Original,
     /// The closed derivative profile or its mathematical golden differs.
     Derivative,
+    /// A positive root endpoint has no exact rational root.
+    RationalRoot,
     /// A decoded native reading fails whole-golden containment.
     Containment,
 }

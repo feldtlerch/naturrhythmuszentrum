@@ -854,7 +854,7 @@ source = "measurement on the host; same base commit and instrumentation patch; b
 
 [[source_versions]]
 path = "tools/docgen/src/golden.rs"
-fingerprint = "b97fea54cf129f74"
+fingerprint = "a7591f0fbfed4b9a"
 
 [[refusals]]
 owner = "DOCGEN"
@@ -1014,6 +1014,14 @@ type_name = "golden::Cause"
 variant = "Rational"
 category = "failure"
 meaning = "A number is not a canonical reduced rational string."
+source = "tools/docgen/src/golden.rs"
+
+[[refusals]]
+owner = "DOCGEN"
+type_name = "golden::Cause"
+variant = "RationalRoot"
+category = "failure"
+meaning = "A positive root endpoint has no exact rational root."
 source = "tools/docgen/src/golden.rs"
 
 [[refusals]]

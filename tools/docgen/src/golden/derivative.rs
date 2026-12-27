@@ -21,7 +21,7 @@ const SIGN: u64 = 1 << 63;
 /// Largest finite positive binary64 pattern.
 const MAX: u64 = 0x7fef_ffff_ffff_ffff;
 
-/// Member admission profile, including squared reciprocal extrema.
+/// Member admission profile for bounded exact extrema.
 fn checker_limits() -> CasLimits {
     CasLimits {
         work: 3_190_477_918,
@@ -39,6 +39,8 @@ enum Member {
     Square,
     /// Div(1, operand) with a nonzero domain obligation.
     Reciprocal,
+    /// Strict-real positive square root of the operand.
+    PositiveRoot,
 }
 
 /// Evaluate the exact local partial on one operand point.
@@ -47,12 +49,19 @@ fn derivative_at(
     operand: &Rational,
     two: &Rational,
     budget: &mut Budget,
+    path: &str,
 ) -> Result<Rational, Error> {
     match law {
         Member::Square => Ok(two.mul(operand, budget)?),
         Member::Reciprocal => {
             let q = Rational::one().div(operand, budget)?;
             Ok(q.mul(&q, budget)?.negated(budget)?)
+        }
+        Member::PositiveRoot => {
+            let root = operand
+                .square_root_exact(budget)?
+                .ok_or_else(|| invalid(Cause::RationalRoot, path))?;
+            Ok(Rational::one().div(&two.mul(&root, budget)?, budget)?)
         }
     }
 }
@@ -62,8 +71,35 @@ fn member(operation: &str, profile: &str, path: &str) -> Result<Member, Error> {
     match (operation, profile) {
         ("square", "square-host-centered-binary64") => Ok(Member::Square),
         ("reciprocal", "reciprocal-host-centered-binary64") => Ok(Member::Reciprocal),
+        ("square_root", "square-root-host-centered-binary64") => Ok(Member::PositiveRoot),
         _ => Err(invalid(Cause::Operation, path)),
     }
+}
+
+/// Decide the host root schedule's one outcome from exact operand endpoints.
+pub(super) fn positive_root_refusal(
+    operand: &[Rational; 2],
+    budget: &mut Budget,
+    path: &str,
+) -> Result<Option<(&'static str, &'static str)>, Error> {
+    let [lower, upper] = operand;
+    if lower.compare(&Rational::zero(), budget)? == Ordering::Less {
+        return Ok(Some(("domain", "value")));
+    }
+    let below = bits("0x7feffffffffffffe", false, budget, path)?;
+    let maximum = bits("0x7fefffffffffffff", false, budget, path)?;
+    if upper
+        .add(upper, budget)?
+        .compare(&below.add(&maximum, budget)?, budget)?
+        == Ordering::Greater
+    {
+        return Ok(Some(("finite-representation", "value")));
+    }
+    let limit = bits("0x0000000000000002", false, budget, path)?;
+    if lower.compare(&limit, budget)? == Ordering::Less {
+        return Ok(Some(("domain", "derivative")));
+    }
+    Ok(None)
 }
 
 /// Reject a numerical claim only when exact input bounds prove its reason false.
@@ -496,6 +532,14 @@ fn entry(
                         path,
                     )?;
                 }
+                Member::PositiveRoot => {
+                    ensure(
+                        positive_root_refusal(&expected_total, budget, path)?
+                            == Some((reason, channel)),
+                        Cause::Expected,
+                        path,
+                    )?;
+                }
             }
             locator(outcome.get("argument")?, sources, labels, path)
         }
@@ -540,6 +584,13 @@ fn entry(
                         path,
                     )?;
                 }
+                Member::PositiveRoot => {
+                    ensure(
+                        positive_root_refusal(&expected_total, budget, path)?.is_none(),
+                        Cause::Expected,
+                        path,
+                    )?;
+                }
             }
             let original_ids = [
                 expression.text("id")?,
@@ -551,10 +602,11 @@ fn entry(
             let zero = Rational::zero();
             let two = Rational::from_ratio(2, 1, budget)?;
             let expected_range = if role == "coordinate" {
-                let first = derivative_at(law, &operand_total[0], &two, budget)?;
-                let last = derivative_at(law, &operand_total[1], &two, budget)?;
-                if law == Member::Reciprocal
-                    && operand_total[1].compare(&zero, budget)? == Ordering::Less
+                let first = derivative_at(law, &operand_total[0], &two, budget, path)?;
+                let last = derivative_at(law, &operand_total[1], &two, budget, path)?;
+                if law == Member::PositiveRoot
+                    || (law == Member::Reciprocal
+                        && operand_total[1].compare(&zero, budget)? == Ordering::Less)
                 {
                     [last, first]
                 } else {
@@ -564,10 +616,11 @@ fn entry(
                 [zero.clone(), zero.clone()]
             };
             let expected_nominal = if role == "coordinate" {
-                let first = derivative_at(law, &operand_nominal[0], &two, budget)?;
-                let last = derivative_at(law, &operand_nominal[1], &two, budget)?;
-                if law == Member::Reciprocal
-                    && operand_nominal[1].compare(&zero, budget)? == Ordering::Less
+                let first = derivative_at(law, &operand_nominal[0], &two, budget, path)?;
+                let last = derivative_at(law, &operand_nominal[1], &two, budget, path)?;
+                if law == Member::PositiveRoot
+                    || (law == Member::Reciprocal
+                        && operand_nominal[1].compare(&zero, budget)? == Ordering::Less)
                 {
                     [last, first]
                 } else {
@@ -648,7 +701,7 @@ fn entry(
                         ensure(x == u, Cause::Association, path)?;
                     }
                     let derivative = if role == "coordinate" {
-                        derivative_at(law, &u, &two, budget)?
+                        derivative_at(law, &u, &two, budget, path)?
                     } else {
                         zero.clone()
                     };

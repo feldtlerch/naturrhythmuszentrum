@@ -11,6 +11,10 @@ The public bounded reader dispatches two closed payload formats and tags each ad
 |(`test:unit:derivative-golden-closed-row-kinds`)|Coordinate, point, fixed, zero and value-refusal records retain their distinct meanings; overflowing value images cannot publish an enclosure.|
 |(`test:unit:derivative-golden-reciprocal-signs`)|Positive and negative Reciprocal families carry independently recomputed extrema and opposite attainment orders.|
 |(`test:unit:derivative-golden-reciprocal-mutations`)|Wrong law, attainment, nominal result, domain and native reading refuse with their own causes.|
+|(`test:unit:derivative-golden-positive-root-controls`)|Synthetic positive-root families bind reversed extrema, point nominal, rational endpoint roots, fixed zero, native containment and exact claim causes.|
+|(`test:unit:derivative-golden-positive-root-outcomes`)|Twelve exact boundary boxes in both roles admit only their native reason and channel.|
+|(`test:unit:derivative-golden-positive-root-point-boundary`)|A subnormal point refuses at the last derivative-domain boundary, the next exact point admits, and fixed MAX refuses success.|
+|(`test:unit:derivative-golden-positive-root-measurements`)|Ordinary, wide and long-field root rows and every refusal branch have exact and one-below Work controls.|
 |(`test:unit:derivative-golden-reciprocal-fixed-zero`)|A fixed nonzero operand has a zero derivative under the separate coordinate.|
 |(`test:unit:derivative-golden-reciprocal-screen-boundaries`)|Thirteen exact boundary cases distinguish domain, value and derivative claims at their limits.|
 |(`test:unit:derivative-golden-reciprocal-refusal-profile`)|Typed refusal rows remain plausible in both seed roles and meet measured Work boundaries.|

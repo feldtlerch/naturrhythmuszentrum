@@ -69,6 +69,7 @@ Wrappers retain their underlying numerical or symbolic cause. Recovery stop enum
 |DOCGEN|`golden::Cause`|`Ordering`|failure|An input or golden interval has reversed endpoints.|`tools/docgen/src/golden.rs`|
 |DOCGEN|`golden::Cause`|`Original`|failure|An original derivative source, role, family, witness or nominal scope differs.|`tools/docgen/src/golden.rs`|
 |DOCGEN|`golden::Cause`|`Rational`|failure|A number is not a canonical reduced rational string.|`tools/docgen/src/golden.rs`|
+|DOCGEN|`golden::Cause`|`RationalRoot`|failure|A positive root endpoint has no exact rational root.|`tools/docgen/src/golden.rs`|
 |DOCGEN|`golden::Cause`|`RouteKind`|failure|A route kind is outside the closed pair.|`tools/docgen/src/golden.rs`|
 |DOCGEN|`golden::Cause`|`Routes`|failure|Route metadata or ordered references are invalid, or a width goal differs from its registry precision.|`tools/docgen/src/golden.rs`|
 |DOCGEN|`golden::Cause`|`Target`|failure|A target or width goal does not match its row kind.|`tools/docgen/src/golden.rs`|
