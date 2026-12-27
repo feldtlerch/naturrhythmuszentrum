@@ -715,7 +715,7 @@ The contract proposal is (`spec:nrz:scalar-derivative-golden-values-schema`) und
 
 **Proposal (Singleton derivative route ordering)** · `proposal:nrz:derivative-golden-singleton-route-order`
 
-For a total operand box of one point, consider omitting the within-route extremum-interval ordering check. The checker already requires the golden singleton to equal the exact derivative and lie in each route interval. This would admit sound single-point rows whose CAS interval is wider than a dyadic singleton, without changing the existing complete-family rule for wider boxes.
+For a total operand box of one point, consider omitting the within-route extremum-interval ordering check. The checker already requires the golden singleton to equal the exact derivative and lie in each route interval. This would admit sound single-point rows whose CAS interval is wider than a dyadic singleton, without changing the existing complete-family rule for wider boxes. Decide with it whether to require a width bound for each route interval: without ordering, the route has no remaining width bound.
 
 **Step (General checked integer-power enclosures)** · `step:nrz:backlog-integer-power-enclosures`
 

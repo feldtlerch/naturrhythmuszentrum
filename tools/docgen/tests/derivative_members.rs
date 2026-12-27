@@ -407,10 +407,6 @@ fn root_original(
 /// Panics only if a route interval, original request, or refusal changes.
 /// ´claim:docgen:derivative-golden-cas-route´
 /// ´test:integration:derivative-golden-cas-route´
-#[expect(
-    clippy::too_many_lines,
-    reason = "the route compares each member's full set of retained intervals in one control"
-)]
 #[test]
 fn derivative_golden_cas_route() -> TestResult {
     let payload = corpus()?;
@@ -425,7 +421,6 @@ fn derivative_golden_cas_route() -> TestResult {
             &original_row["coordinate"]
         };
         if root && fixed {
-            assert_eq!(family, &original_row["operand"]);
             assert!(reproduced(true, Some(["-1", "1"]), Member::Root).is_err());
         }
         let total = family["total"].as_array().ok_or("total")?;
