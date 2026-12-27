@@ -196,6 +196,23 @@ fn retained_sincos_general_payload() -> TestResult {
                     crate::LoanError::TargetMismatch
                 ))
             ));
+            let mut measured = Budget::new(limits())?;
+            PreparedSincosOperation::new(&law, Rc::clone(&original), &mut measured)?;
+            let exact = measured.usage().work;
+            assert_eq!(exact, 121);
+            let mut one_below = Budget::new(Limits {
+                work: exact - 1,
+                ..limits()
+            })?;
+            assert!(
+                PreparedSincosOperation::new(&law, Rc::clone(&original), &mut one_below).is_err()
+            );
+            let mut exact_budget = Budget::new(Limits {
+                work: exact,
+                ..limits()
+            })?;
+            PreparedSincosOperation::new(&law, Rc::clone(&original), &mut exact_budget)?;
+            assert_eq!(exact_budget.usage().work, exact);
             let operation =
                 PreparedSincosOperation::new(&law, Rc::clone(&original), &mut account.ledger)?;
             let exchanged = heap.retain_retained_sincos(&law, &mut account)?;

@@ -130,6 +130,10 @@ fn trig_lowering_exact_angle_coordinates() -> TestResult {
 /// Panics if one checked operation can be relabeled with another original.
 /// ´test:integration:trig-allocation-original-pairing´
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "the paired allocation and refusal checks share one fixture"
+)]
 fn trig_allocation_original_pairing() -> TestResult {
     let radian = Descriptor::new(Kind::Angle, Measure::coherent(), Role::Difference)?;
     let mut context = Context::with_real_symbols(
@@ -188,6 +192,26 @@ fn trig_allocation_original_pairing() -> TestResult {
         claim.clone(),
         &mut Budget::new(limits.clone())?,
     )?;
+    for (limit, spent) in [(0, 0), (1, 1), (7, 1), (8, 8)] {
+        let mut bounded = Budget::new(Limits {
+            work: limit,
+            ..limits.clone()
+        })?;
+        assert!(
+            CheckedTrigAllocation::new(
+                Rc::clone(&sine),
+                Rc::clone(&cosine),
+                &owner,
+                &original,
+                1,
+                2,
+                claim.clone(),
+                &mut bounded,
+            )
+            .is_err()
+        );
+        assert_eq!(bounded.usage().work, spent);
+    }
     assert_eq!(
         checked.sine().original().root,
         checked.cosine().original().root
@@ -206,6 +230,7 @@ fn trig_allocation_original_pairing() -> TestResult {
         ),
         Err(TrigAllocationError::Lowering(_))
     ));
+    let mut revision_budget = Budget::new(Limits { work: 8, ..limits })?;
     assert!(matches!(
         CheckedTrigAllocation::new(
             sine,
@@ -215,9 +240,10 @@ fn trig_allocation_original_pairing() -> TestResult {
             1,
             1,
             claim,
-            &mut Budget::new(limits)?,
+            &mut revision_budget,
         ),
         Err(TrigAllocationError::RevisionMismatch)
     ));
+    assert_eq!(revision_budget.usage().work, 8);
     Ok(())
 }

@@ -424,8 +424,8 @@ fn trig_prepared_allocation_composition() -> TestResult {
         }
         let work_used = proof_budget.usage().work;
         let expected_work = match P::PRECISION {
-            Precision::F32 => 13_845_129,
-            Precision::F64 => 1_010_474_179,
+            Precision::F32 => 13_845_213,
+            Precision::F64 => 1_010_474_263,
         };
         assert_eq!(work_used, expected_work);
         assert_eq!(
@@ -467,8 +467,8 @@ fn trig_prepared_allocation_composition() -> TestResult {
                 })
         ));
         let refused_prefix = match P::PRECISION {
-            Precision::F32 => 13_845_097,
-            Precision::F64 => 1_010_474_147,
+            Precision::F32 => 13_845_181,
+            Precision::F64 => 1_010_474_231,
         };
         assert_eq!(one_below_budget.usage().work, refused_prefix);
         for (row, value) in [(0, P::ONE), (1, P::from_u8(16))] {

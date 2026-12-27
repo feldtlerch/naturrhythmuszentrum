@@ -70,7 +70,7 @@ fn sincos_named_point_receiver() -> TestResult {
         &[(0, 0)],
         &mut budget,
     )?;
-    assert_eq!(budget.usage().work, 15_804);
+    assert_eq!(budget.usage().work, 15_846);
     assert_eq!(point.retained_bytes(), 8_580);
     assert_eq!(point.outputs().len(), 5);
     for (symbol, role) in point.outputs().iter().zip([
@@ -131,17 +131,17 @@ fn sincos_named_point_receiver() -> TestResult {
         true,
         &mut interval_budget,
     )?;
-    assert_eq!(interval_budget.usage().work, 15_989);
+    assert_eq!(interval_budget.usage().work, 16_031);
     assert_eq!(interval.point().retained_bytes(), 8_604);
     let mut interval_work_limit = limits();
-    interval_work_limit.work = 15_988;
+    interval_work_limit.work = 16_030;
     assert!(matches!(
         CheckedSincosInterval::new(
             &owner, Rc::clone(&source), &original, &bindings, &functions,
             [1, 1], &[(0, 0)], lower.clone(), upper.clone(), true, true,
             &mut Budget::new(interval_work_limit)?,
         ),
-        Err(NamedPointError::Admission(nrz_bindings::AdmissionError::Algebra(fault))) if matches!(fault.kind, FaultKind::Exhausted { budget: BudgetKind::Work, limit: 15_988, needed: 15_989, .. })
+        Err(NamedPointError::Admission(nrz_bindings::AdmissionError::Algebra(fault))) if matches!(fault.kind, FaultKind::Exhausted { budget: BudgetKind::Work, limit: 16_030, needed: 16_031, .. })
     ));
     let mut interval_byte_limit = limits();
     interval_byte_limit.output_bytes = 8_603;
@@ -380,7 +380,7 @@ fn sincos_named_point_receiver() -> TestResult {
         ));
     }
     let mut short_work = limits();
-    short_work.work = 15_803;
+    short_work.work = 15_845;
     let error = CheckedSincosNamedPoint::new(
         &owner,
         Rc::clone(&source),
@@ -395,7 +395,7 @@ fn sincos_named_point_receiver() -> TestResult {
     .ok_or("one-below Work accepted")?;
     assert!(
         matches!(&error, NamedPointError::Admission(nrz_bindings::AdmissionError::Algebra(fault))
-        if matches!(fault.kind, FaultKind::Exhausted { budget: BudgetKind::Work, limit: 15_803, needed: 15_804, .. })),
+        if matches!(fault.kind, FaultKind::Exhausted { budget: BudgetKind::Work, limit: 15_845, needed: 15_846, .. })),
         "{error:?}"
     );
     let mut short_bytes = limits();

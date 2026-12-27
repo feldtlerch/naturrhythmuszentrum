@@ -19,6 +19,29 @@ const AT: Location = Location::new("bindings trig lowering");
 /// The closed mathematical operators consume and return a scalar Real coordinate.
 const REAL: Sort = Sort::Value(AtomicSort::Scalar(Field::Real));
 
+/// Charge one supplied local inventory and mirror its admission outcome.
+fn charge_local(budget: &mut Budget, operation: &'static str, amount: u64) -> Result<(), Fault> {
+    budget.with_work_phase("trig lowering", operation, |budget| {
+        let admitted = budget.work(amount, AT);
+        tracing::event!(
+            name: "nrz.layout",
+            target: "nrz::work",
+            tracing::Level::TRACE,
+            family = "bindings.trig-lowering",
+            operation,
+            tariff_revision = 1_u64,
+            phase = "admission",
+            action = "request-extent",
+            count = 0_u64,
+            unit = "comparisons",
+            outcome = if admitted.is_ok() { "completed" } else { "refused" },
+            complete = true,
+            loss = false
+        );
+        admitted
+    })
+}
+
 /// A compiled mathematical operation, selected independently of a function name.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TrigBuiltin {
@@ -185,9 +208,8 @@ impl CheckedTrigAllocation {
         claim: SincosWidthClaim,
         budget: &mut Budget,
     ) -> Result<Self, TrigAllocationError> {
-        budget.work(1, AT)?;
-        // Four metadata records and two retained original-law edges.
-        budget.work(8, AT)?;
+        charge_local(budget, "allocation entry", 1)?;
+        charge_local(budget, "allocation remainder", 7)?;
         if arithmetic_revision != 1 || schedule_revision != 2 {
             return Err(TrigAllocationError::RevisionMismatch);
         }
@@ -259,10 +281,7 @@ impl CheckedTrigLowering {
         application: TrigApplication<'_>,
         budget: &mut Budget,
     ) -> Result<Self, TrigLoweringError> {
-        budget.work(1, AT)?;
-        // Selector, snapshot, source descriptor, conversion endpoints, original root,
-        // context/header, coherent coordinate and result descriptor are eight records.
-        budget.work(8, AT)?;
+        charge_local(budget, "admission entry", 1)?;
         let checked = application.operand.as_ref();
         let root_node_index = checked
             .nodes()
@@ -270,7 +289,13 @@ impl CheckedTrigLowering {
             .checked_sub(1)
             .ok_or(TrigLoweringError::UnsupportedOperandShape)?;
         let root = &checked.nodes()[root_node_index];
-        wrapper_charge(checked, &root.conversion, 0, 7, 3, true, budget)?;
+        let extent = request_extent(
+            checked.descriptor(),
+            &root.descriptor,
+            Some(&root.conversion),
+        )?;
+        charge_local(budget, "admission remainder", local_remainder(extent)?)?;
+        wrapper_output_bytes(checked, &root.conversion, budget)?;
         owner.validate_checked(checked)?;
         if checked.descriptor().kind() != &application.builtin.input_kind() {
             return Err(TrigLoweringError::KindMismatch);
@@ -349,15 +374,14 @@ impl CheckedTrigLowering {
         checked_call: &CheckedExpression,
         budget: &mut Budget,
     ) -> Result<Infallible, TrigLoweringError> {
-        budget.work(1, AT)?;
-        budget.work(1, AT)?;
+        charge_local(budget, "opaque entry", 1)?;
+        charge_local(budget, "opaque remainder", 3)?;
         owner.validate_checked(checked_call)?;
         let cas = owner.cas()?;
         let (operator, _) = cas.expression(&checked_call.original.syntax, budget)?;
         if !matches!(operator, Operator::Call(_)) {
             return Err(TrigLoweringError::UnsupportedOperandShape);
         }
-        budget.work(2, AT)?;
         Err(TrigLoweringError::UntrustedCall {
             original: checked_call.original.root.clone(),
         })
@@ -374,8 +398,13 @@ impl CheckedTrigLowering {
         result: &Descriptor,
         budget: &mut Budget,
     ) -> Result<(), TrigLoweringError> {
-        budget.work(1, AT)?;
-        wrapper_charge(expected, self.source_conversion(), 8, 0, 0, false, budget)?;
+        charge_local(budget, "comparison entry", 1)?;
+        let extent = request_extent(
+            expected.descriptor(),
+            result,
+            expected.nodes().last().map(|node| &node.conversion),
+        )?;
+        charge_local(budget, "comparison remainder", local_remainder(extent)?)?;
         owner.validate_checked(expected)?;
         if owner.id() != self.owner.id()
             || builtin != self.builtin
@@ -472,41 +501,226 @@ impl CheckedTrigLowering {
     }
 }
 
-/// Charge one wrapper record and each visited or retained logical payload byte before copying.
-fn wrapper_charge(
+/// Checked request extent shared by admission and comparison.
+fn request_extent(
+    first: &Descriptor,
+    second: &Descriptor,
+    conversion: Option<&Conversion>,
+) -> Result<u64, Fault> {
+    let overflow = || Fault::capacity(BudgetKind::Work, AT);
+    let mut total = first.logical_extent().ok_or_else(overflow)?;
+    total = total
+        .checked_add(second.logical_extent().ok_or_else(overflow)?)
+        .ok_or_else(overflow)?;
+    if let Some(conversion) = conversion {
+        total = total
+            .checked_add(conversion.scale.structural_key_bytes())
+            .and_then(|value| value.checked_add(conversion.shift.structural_key_bytes()))
+            .ok_or_else(overflow)?;
+    }
+    Ok(total)
+}
+
+/// Keep the fixed fields and request extent in one checked debit.
+fn local_remainder(extent: u64) -> Result<u64, Fault> {
+    6_u64
+        .checked_add(extent)
+        .ok_or_else(|| Fault::capacity(BudgetKind::Work, AT))
+}
+
+/// Check concrete retained output bytes separately from symbolic Work.
+fn wrapper_output_bytes(
     checked: &CheckedExpression,
     map: &Conversion,
-    records: u64,
-    edges: u64,
-    allocations: u64,
-    checks_output: bool,
-    budget: &mut Budget,
+    budget: &Budget,
 ) -> Result<(), Fault> {
-    budget.work(records, AT)?;
+    let overflow = || Fault::capacity(BudgetKind::OutputBytes, AT);
     let bytes = u64::try_from(checked.descriptor().measure().name().len())
-        .unwrap_or(u64::MAX)
-        .saturating_add(map.scale.structural_key_bytes())
-        .saturating_add(map.shift.structural_key_bytes())
-        .saturating_add(4);
-    let work = bytes
-        .saturating_add(2 * edges)
-        .saturating_add(2 * allocations);
-    budget.work(work, AT)?;
-    if checks_output {
-        budget.check(
-            BudgetKind::OutputBytes,
-            u64::try_from(size_of::<CheckedTrigLowering>())
-                .unwrap_or(u64::MAX)
-                .saturating_add(u64::try_from(size_of::<Reference>()).unwrap_or(u64::MAX))
-                .saturating_add(u64::try_from(size_of::<ExpressionDraft>()).unwrap_or(u64::MAX))
-                .saturating_add(bytes),
-            AT,
-        )?;
-    }
-    Ok(())
+        .ok()
+        .and_then(|value| value.checked_add(map.scale.structural_key_bytes()))
+        .and_then(|value| value.checked_add(map.shift.structural_key_bytes()))
+        .and_then(|value| value.checked_add(4))
+        .ok_or_else(overflow)?;
+    let total = u64::try_from(size_of::<CheckedTrigLowering>())
+        .ok()
+        .and_then(|value| value.checked_add(u64::try_from(size_of::<Reference>()).ok()?))
+        .and_then(|value| value.checked_add(u64::try_from(size_of::<ExpressionDraft>()).ok()?))
+        .and_then(|value| value.checked_add(bytes))
+        .ok_or_else(overflow)?;
+    budget.check(BudgetKind::OutputBytes, total, AT)
 }
 mod named_point;
 pub use named_point::{
     CheckedSincosInterval, CheckedSincosNamedPoint, CheckedSincosNamedPointEntries,
     NamedPointError, SincosEntryRow,
 };
+
+#[cfg(test)]
+mod tariff_tests {
+    use super::*;
+
+    use crate::{Context, Declaration, Evidence, ExponentPolicy, Measure, Registry, Scale};
+    use nrz_cas::Rational;
+    use nrz_cas::limits::Limits;
+
+    type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+    type Fixture = (
+        Rc<CheckedDeclarations>,
+        Rc<CheckedExpression>,
+        Rc<CheckedExpression>,
+    );
+
+    fn fixture() -> TestResult<Fixture> {
+        let mut context = Context::with_real_symbols(
+            Registry::new(ExponentPolicy::Rational),
+            Limits::default(),
+            &["large", "small"],
+        )?;
+        let large_scale = Rational::parse(
+            "340282366920938463463374607431768211457",
+            &mut Budget::new(Limits::default())?,
+        )?;
+        for (name, measure) in [
+            (
+                "large",
+                Measure::new("large", Scale::Exact(large_scale), Rational::zero())?,
+            ),
+            ("small", Measure::coherent()),
+        ] {
+            context.declare(
+                name.into(),
+                Declaration::Input {
+                    descriptor: Descriptor::new(Kind::Angle, measure, Role::Difference)?,
+                    nonzero: false,
+                    evidence: Evidence {
+                        source: format!("source:{name}"),
+                        assurance: "declared".into(),
+                    },
+                },
+            )?;
+        }
+        let large = Rc::new(context.check(&context.parse("trig:large", "large")?)?);
+        let small = Rc::new(context.check(&context.parse("trig:small", "small")?)?);
+        Ok((Rc::new(context.freeze()?), large, small))
+    }
+
+    /// An empty checked node inventory spends entry before shape refusal.
+    /// ´test:unit:trig-lowering-empty-nodes´
+    #[test]
+    fn empty_nodes_keep_entry_and_comparison_remainder() -> TestResult {
+        let (owner, large, _) = fixture()?;
+        let mut empty = (*large).clone();
+        empty.nodes.clear();
+        let empty = Rc::new(empty);
+        for (limit, spent) in [(0, 0), (1, 1)] {
+            let mut budget = Budget::new(Limits {
+                work: limit,
+                ..Limits::default()
+            })?;
+            let result = CheckedTrigLowering::new(
+                &owner,
+                TrigApplication::builtin(TrigBuiltin::Sine, &empty),
+                &mut budget,
+            );
+            assert_eq!(budget.usage().work, spent);
+            if limit == 1 {
+                assert!(matches!(
+                    result,
+                    Err(TrigLoweringError::UnsupportedOperandShape)
+                ));
+            } else {
+                assert!(result.is_err());
+            }
+        }
+        let lowered = CheckedTrigLowering::new(
+            &owner,
+            TrigApplication::builtin(TrigBuiltin::Sine, &large),
+            &mut Budget::new(Limits::default())?,
+        )?;
+        let result = Descriptor::ratio();
+        let local = 1 + local_remainder(request_extent(empty.descriptor(), &result, None)?)?;
+        assert_eq!(local, 76);
+        let mut short = Budget::new(Limits {
+            work: local - 1,
+            ..Limits::default()
+        })?;
+        assert!(
+            lowered
+                .check_expected(&owner, TrigBuiltin::Sine, &empty, &result, &mut short)
+                .is_err()
+        );
+        assert_eq!(short.usage().work, 1);
+        let mut exact = Budget::new(Limits {
+            work: local,
+            ..Limits::default()
+        })?;
+        assert!(
+            lowered
+                .check_expected(&owner, TrigBuiltin::Sine, &empty, &result, &mut exact)
+                .is_err()
+        );
+        assert_eq!(exact.usage().work, local);
+        Ok(())
+    }
+
+    /// Comparison prices the supplied coherent operand, not retained large conversion.
+    /// ´test:unit:trig-lowering-supplied-conversion-extent´
+    #[test]
+    fn supplied_conversion_extent_only() -> TestResult {
+        let (owner, large, small) = fixture()?;
+        let lowered = CheckedTrigLowering::new(
+            &owner,
+            TrigApplication::builtin(TrigBuiltin::Sine, &large),
+            &mut Budget::new(Limits::default())?,
+        )?;
+        let result = Descriptor::ratio();
+        let self_extent = request_extent(
+            large.descriptor(),
+            &large.nodes().last().ok_or("large node")?.descriptor,
+            Some(&large.nodes().last().ok_or("large node")?.conversion),
+        )?;
+        let small_extent = request_extent(
+            small.descriptor(),
+            &result,
+            small.nodes().last().map(|node| &node.conversion),
+        )?;
+        assert!(self_extent > small_extent + 16);
+        let local = 1 + local_remainder(small_extent)?;
+        assert_eq!((self_extent, small_extent, local), (107, 53, 60));
+        assert_eq!(lowered.context(), &owner.context().semantic);
+        for (limit, spent) in [(local - 1, 1), (local, local)] {
+            let mut budget = Budget::new(Limits {
+                work: limit,
+                ..Limits::default()
+            })?;
+            let result =
+                lowered.check_expected(&owner, TrigBuiltin::Sine, &small, &result, &mut budget);
+            assert_eq!(budget.usage().work, spent);
+            if limit == local {
+                assert!(matches!(result, Err(TrigLoweringError::SourceMismatch)));
+            } else {
+                assert!(result.is_err());
+            }
+        }
+        Ok(())
+    }
+
+    /// The fixed-field remainder refuses when a supplied extent cannot fit Work.
+    /// ´test:unit:trig-lowering-checked-remainder´
+    #[test]
+    fn checked_remainder() -> Result<(), Fault> {
+        assert_eq!(local_remainder(0)?, 6);
+        assert!(matches!(
+            local_remainder(u64::MAX),
+            Err(Fault {
+                kind: nrz_cas::FaultKind::Exhausted {
+                    budget: BudgetKind::Work,
+                    needed: u64::MAX,
+                    ..
+                },
+                ..
+            })
+        ));
+        Ok(())
+    }
+}

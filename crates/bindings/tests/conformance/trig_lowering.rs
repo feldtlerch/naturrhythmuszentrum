@@ -86,6 +86,190 @@ fn trig_lowering_closed_selector_kinds() -> TestResult {
     Ok(())
 }
 
+/// Unrelated checked graph growth leaves the lowering price unchanged.
+/// ´test:integration:trig-lowering-unrelated-graph-growth´
+#[test]
+fn trig_lowering_unrelated_graph_growth() -> TestResult {
+    let measure = |grow| -> Result<u64, Box<dyn std::error::Error>> {
+        let mut context = Context::with_real_symbols(
+            Registry::new(ExponentPolicy::Rational),
+            Limits::default(),
+            &["angle", "ratio", "unused"],
+        )?;
+        input(&mut context, "angle", &angle()?)?;
+        input(&mut context, "ratio", &Descriptor::ratio())?;
+        if grow {
+            input(&mut context, "unused", &Descriptor::ratio())?;
+            context.check(&context.parse("trig:unused", "unused")?)?;
+        }
+        let operand = Rc::new(context.check(&context.parse("trig:angle", "angle")?)?);
+        let owner = Rc::new(context.freeze()?);
+        let mut ledger = budget()?;
+        CheckedTrigLowering::new(
+            &owner,
+            TrigApplication::builtin(TrigBuiltin::Sine, &operand),
+            &mut ledger,
+        )?;
+        Ok(ledger.usage().work)
+    };
+    assert_eq!(measure(false)?, measure(true)?);
+    Ok(())
+}
+
+/// Observation keeps admitted and refused Work unchanged.
+/// ´test:integration:trig-lowering-observation-equivalence´
+#[test]
+fn trig_lowering_observation_equivalence() -> TestResult {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct Enabled(Arc<AtomicUsize>);
+    impl tracing::Subscriber for Enabled {
+        fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+            true
+        }
+        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+        fn event(&self, event: &tracing::Event<'_>) {
+            if event.metadata().name() == "nrz.layout" {
+                self.0.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        fn enter(&self, _: &tracing::span::Id) {}
+        fn exit(&self, _: &tracing::span::Id) {}
+    }
+    let run = || -> Result<[u64; 2], Box<dyn std::error::Error>> {
+        let (owner, angle, _) = fixture()?;
+        let mut accepted = budget()?;
+        let lowered = CheckedTrigLowering::new(
+            &owner,
+            TrigApplication::builtin(TrigBuiltin::Sine, &angle),
+            &mut accepted,
+        )?;
+        let mut refused = Budget::new(Limits {
+            work: 1,
+            ..Limits::default()
+        })?;
+        assert!(
+            lowered
+                .check_expected(
+                    &owner,
+                    TrigBuiltin::Sine,
+                    &angle,
+                    &Descriptor::ratio(),
+                    &mut refused,
+                )
+                .is_err()
+        );
+        Ok([accepted.usage().work, refused.usage().work])
+    };
+    let events = Arc::new(AtomicUsize::new(0));
+    let observed = tracing::subscriber::with_default(Enabled(Arc::clone(&events)), || {
+        tracing::callsite::rebuild_interest_cache();
+        run()
+    })?;
+    let silent = tracing::subscriber::with_default(tracing::subscriber::NoSubscriber::new(), run)?;
+    assert_eq!(observed, silent);
+    assert!(events.load(Ordering::Relaxed) > 0);
+    Ok(())
+}
+
+/// Constructor and comparison keep exact caller Work across a prior spend.
+/// ´test:integration:trig-lowering-request-work-boundaries´
+#[test]
+fn trig_lowering_request_work_boundaries() -> TestResult {
+    let (owner, angle, _) = fixture()?;
+    let construct = |budget: &mut Budget| {
+        CheckedTrigLowering::new(
+            &owner,
+            TrigApplication::builtin(TrigBuiltin::Sine, &angle),
+            budget,
+        )
+    };
+    let mut measured = budget()?;
+    let lowered = construct(&mut measured)?;
+    let exact = measured.usage().work;
+    for short in [0, 1] {
+        let mut bounded = Budget::new(Limits {
+            work: 17 + exact - short,
+            ..Limits::default()
+        })?;
+        bounded.work(17, nrz_cas::Location::new("trig prior spend"))?;
+        let (fresh_owner, fresh_angle, _) = fixture()?;
+        let result = CheckedTrigLowering::new(
+            &fresh_owner,
+            TrigApplication::builtin(TrigBuiltin::Sine, &fresh_angle),
+            &mut bounded,
+        );
+        assert_eq!(result.is_ok(), short == 0);
+        if short == 0 {
+            assert_eq!(bounded.usage().work, 17 + exact);
+        }
+    }
+    for (limit, spent) in [(0, 0), (1, 1), (59, 1), (60, 60)] {
+        let mut bounded = Budget::new(Limits {
+            work: limit,
+            ..Limits::default()
+        })?;
+        let (fresh_owner, fresh_angle, _) = fixture()?;
+        assert!(
+            CheckedTrigLowering::new(
+                &fresh_owner,
+                TrigApplication::builtin(TrigBuiltin::Sine, &fresh_angle),
+                &mut bounded,
+            )
+            .is_err()
+        );
+        assert_eq!(bounded.usage().work, spent);
+    }
+    for (work, kind) in [(1, BudgetKind::Work), (u64::MAX, BudgetKind::OutputBytes)] {
+        let (fresh_owner, fresh_angle, _) = fixture()?;
+        let mut bounded = Budget::new(Limits {
+            work,
+            output_bytes: 0,
+            ..Limits::default()
+        })?;
+        let result = CheckedTrigLowering::new(
+            &fresh_owner,
+            TrigApplication::builtin(TrigBuiltin::Sine, &fresh_angle),
+            &mut bounded,
+        );
+        assert!(matches!(
+            result,
+            Err(TrigLoweringError::Algebra(Fault {
+                kind: FaultKind::Exhausted { budget, .. },
+                ..
+            })) if budget == kind
+        ));
+    }
+    let compare = |budget: &mut Budget| {
+        lowered.check_expected(
+            &owner,
+            TrigBuiltin::Sine,
+            &angle,
+            &Descriptor::ratio(),
+            budget,
+        )
+    };
+    let mut measured = budget()?;
+    compare(&mut measured)?;
+    let exact = measured.usage().work;
+    for short in [0, 1] {
+        let mut bounded = Budget::new(Limits {
+            work: exact - short,
+            ..Limits::default()
+        })?;
+        assert_eq!(compare(&mut bounded).is_ok(), short == 0);
+        if short == 0 {
+            assert_eq!(bounded.usage().work, exact);
+        }
+    }
+    Ok(())
+}
+
 /// Same-sort angle and ratio substitutions refuse without changing either accepted twin.
 /// ´test:integration:trig-lowering-kind-refusals´
 #[test]
@@ -261,6 +445,7 @@ fn trig_lowering_opaque_call_refusals() -> TestResult {
     context.declare_function("project".into(), signature)?;
     let same_spelling = context.check(&context.parse("trig:sin", "sin(angle)")?)?;
     let other_name = context.check(&context.parse("trig:project", "project(angle)")?)?;
+    let non_call = context.check(&context.parse("trig:angle", "angle")?)?;
     let owner = context.freeze()?;
     for (checked, name) in [(&same_spelling, "sin"), (&other_name, "project")] {
         assert_eq!(
@@ -275,6 +460,28 @@ fn trig_lowering_opaque_call_refusals() -> TestResult {
             Err(TrigLoweringError::UntrustedCall { original })
                 if original == checked.original().root
         ));
+        for (limit, spent) in [(0, 0), (1, 1), (3, 1), (4, 4)] {
+            let mut bounded = Budget::new(Limits {
+                work: limit,
+                ..Limits::default()
+            })?;
+            let result = CheckedTrigLowering::from_opaque_call(&owner, checked, &mut bounded);
+            assert_eq!(bounded.usage().work, spent);
+            assert_eq!(
+                matches!(result, Err(TrigLoweringError::UntrustedCall { .. })),
+                limit == 4
+            );
+        }
     }
+    assert!(matches!(
+        CheckedTrigLowering::from_opaque_call(&owner, &non_call, &mut budget()?),
+        Err(TrigLoweringError::UnsupportedOperandShape)
+    ));
+    let mut bounded = Budget::new(Limits {
+        work: 4,
+        ..Limits::default()
+    })?;
+    assert!(CheckedTrigLowering::from_opaque_call(&owner, &non_call, &mut bounded).is_err());
+    assert_eq!(bounded.usage().work, 4);
     Ok(())
 }

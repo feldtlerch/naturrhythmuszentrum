@@ -135,7 +135,7 @@ fn numerical_input_entry_table_shape() -> TestResult {
         assert!(target.lowering(0, 0).is_none());
     }
     assert!(receiver.input().component_original(1).is_some());
-    assert_eq!(required, 15_498);
+    assert_eq!(required, 15_582);
     let attempt = |allowance: u64| {
         let mut bounded = Budget::new(Limits {
             work: allowance,
@@ -182,12 +182,12 @@ fn numerical_input_entry_table_shape() -> TestResult {
         fault.kind,
         FaultKind::Exhausted {
             budget: BudgetKind::Work,
-            limit: 15_504,
-            needed: 15_505,
+            limit: 15_588,
+            needed: 15_589,
             ..
         }
     ));
-    assert_eq!(spent, 15_503);
+    assert_eq!(spent, 15_587);
     assert!(
         CheckedNumericalInputEntries::new(
             [1, 2],
@@ -972,7 +972,7 @@ fn numerical_input_entry_roles() -> TestResult {
     assert_eq!(measured_role.retained_bytes(), 16_584);
     let role_work = measured_roles.usage().work;
     let component_count = component_lowerings().len();
-    let expected_role_work = 31_203 + component_count as u64;
+    let expected_role_work = 31_371 + component_count as u64;
     let role_peak = 17_720
         + component_count * std::mem::size_of::<Rc<[Rc<CheckedTrigLowering>]>>()
         + (component_count + 1) * 2 * std::mem::size_of::<usize>();
@@ -1009,12 +1009,12 @@ fn numerical_input_entry_roles() -> TestResult {
         work_fault.kind,
         FaultKind::Exhausted {
             budget: BudgetKind::Work,
-            limit: 31_211,
-            needed: 31_212,
+            limit: 31_379,
+            needed: 31_380,
             ..
         }
     ));
-    assert_eq!(spent, 31_210);
+    assert_eq!(spent, 31_378);
     let (Err(nrz_bindings::NamedPointError::Algebra(byte_fault)), spent) =
         role_trial(expected_role_work + 7, role_peak as u64 - 1)
     else {
