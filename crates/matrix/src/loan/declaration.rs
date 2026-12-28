@@ -203,6 +203,8 @@ pub struct GeneralNativeRequest {
     pub(super) selections: Vec<ExternalPinSelection>,
     /// Optional closed masked member, inventoried by the same general admission.
     pub(super) sincos: Option<super::retained_sincos::payload::MemberRequest>,
+    /// Original phase requests remain owned until native admission returns or installs them.
+    pub(super) phase: Vec<super::retained_phase::PhaseApplicationRequest>,
 }
 impl GeneralNativeRequest {
     /// The request takes all authority by move; native admission performs the checks.
@@ -223,6 +225,7 @@ impl GeneralNativeRequest {
             external,
             selections,
             sincos: None,
+            phase: Vec::new(),
         }
     }
 
@@ -240,6 +243,20 @@ impl GeneralNativeRequest {
     ) -> Self {
         self.sincos = Some(member);
         self
+    }
+
+    /// Retain the funded phase request for native preflight.
+    ///
+    /// Multiple attachments remain owned by the request and are refused by
+    /// admission without discarding either noncloneable law use.
+    /// # Errors
+    /// The current builder has no fallible step; admission checks ownership.
+    pub fn with_phase(
+        mut self,
+        member: super::retained_phase::PhaseApplicationRequest,
+    ) -> Result<Self, LoanError> {
+        self.phase.push(member);
+        Ok(self)
     }
 }
 

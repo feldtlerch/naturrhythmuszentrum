@@ -115,6 +115,10 @@ impl Plan {
 }
 
 /// Check and freeze one ordered two-coordinate source before owner allocation.
+#[expect(
+    clippy::too_many_lines,
+    reason = "the source variants retain one shared admission envelope"
+)]
 fn prepared<P: Scalar + 'static>(
     authority: Rc<CheckedPhasePreparationAuthority>,
     request: PhasePreparationRequest<'_, P>,
@@ -182,6 +186,21 @@ fn prepared<P: Scalar + 'static>(
             authority.check_expected_complex_reading(reading, budget)?;
             (OriginalSource::ComplexReading(Rc::clone(reading)), None)
         }
+        PhaseSourceSpec::ComplexComponents {
+            reading,
+            components,
+            envelopes,
+        } => {
+            components.check_expected(&authority, reading, budget)?;
+            (
+                OriginalSource::ComplexComponents {
+                    reading: Rc::clone(reading),
+                    components: Rc::clone(components),
+                    envelopes: Box::new(*envelopes),
+                },
+                None,
+            )
+        }
     };
     authority.check_expected(authority.input().meaning(), budget)?;
     let preparation = CheckedPhasePreparation::new(authority, request, context, budget)?;
@@ -194,6 +213,10 @@ fn prepared<P: Scalar + 'static>(
                     .all(|(source, map)| Rc::ptr_eq(source, map.source()))
             })
         }),
+        OriginalSource::ComplexComponents { reading, .. } => row
+            .support
+            .complex_source()
+            .is_some_and(|source| Rc::ptr_eq(source, reading)),
         OriginalSource::ComplexReading(reading) => row
             .support
             .complex_source()

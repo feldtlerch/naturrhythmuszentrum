@@ -40,7 +40,56 @@ pub struct PreparedPhaseOperation {
     angle: Descriptor,
 }
 
+/// Recheck the retained source in its original producing authority.
+fn check_original<P: nrz_scalar::Scalar>(
+    original: &OriginalSource<P>,
+    source: PhaseOperationSource<'_>,
+    authority: &nrz_bindings::CheckedPhasePreparationAuthority,
+    budget: &mut Budget,
+) -> Result<(), RetainedPhaseError> {
+    match (original, source) {
+        (
+            OriginalSource::RealPair {
+                owner: retained,
+                coordinates: old,
+            },
+            PhaseOperationSource::RealPair { owner, coordinates },
+        ) if Rc::ptr_eq(retained, owner)
+            && old.iter().zip(coordinates).all(|(a, b)| Rc::ptr_eq(a, b)) =>
+        {
+            authority
+                .input()
+                .meaning()
+                .correspondence()
+                .check_expected_real(owner, coordinates[0], coordinates[1], budget)?;
+        }
+        (
+            OriginalSource::ComplexComponents {
+                reading: retained,
+                components,
+                ..
+            },
+            PhaseOperationSource::ComplexReading(reading),
+        ) if Rc::ptr_eq(retained, reading) => {
+            components.check_expected(authority, reading, budget)?;
+        }
+        (
+            OriginalSource::ComplexReading(retained),
+            PhaseOperationSource::ComplexReading(reading),
+        ) if Rc::ptr_eq(retained, reading) => {
+            authority.check_expected_complex_reading(reading, budget)?;
+        }
+        _ => return Err(LoanError::TargetMismatch.into()),
+    }
+    Ok(())
+}
+
 impl PreparedPhaseOperation {
+    /// Return the sealed consumer angle descriptor.
+    pub(super) const fn angle(&self) -> &Descriptor {
+        &self.angle
+    }
+
     /// Reauthenticate the original source and requested angle before sealing a use.
     ///
     /// # Errors
@@ -58,29 +107,13 @@ impl PreparedPhaseOperation {
         if angle != authority.input().meaning().angle() {
             return Err(LoanError::TargetMismatch.into());
         }
-        match (frozen.original(), source) {
-            (
-                OriginalSource::RealPair {
-                    owner: retained,
-                    coordinates: old,
-                },
-                PhaseOperationSource::RealPair { owner, coordinates },
-            ) if Rc::ptr_eq(retained, owner)
-                && old.iter().zip(coordinates).all(|(a, b)| Rc::ptr_eq(a, b)) =>
-            {
-                authority
-                    .input()
-                    .meaning()
-                    .correspondence()
-                    .check_expected_real(owner, coordinates[0], coordinates[1], budget)?;
+        match frozen {
+            super::FrozenLaw::Binary32(law) => {
+                check_original(&law.original, source, authority, budget)?;
             }
-            (
-                OriginalSource::ComplexReading(retained),
-                PhaseOperationSource::ComplexReading(reading),
-            ) if Rc::ptr_eq(retained, reading) => {
-                authority.check_expected_complex_reading(reading, budget)?;
+            super::FrozenLaw::Binary64(law) => {
+                check_original(&law.original, source, authority, budget)?;
             }
-            _ => return Err(LoanError::TargetMismatch.into()),
         }
         match frozen {
             super::FrozenLaw::Binary32(law) => law.preparation.check_expected(

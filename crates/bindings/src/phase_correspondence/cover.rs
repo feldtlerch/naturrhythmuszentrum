@@ -294,6 +294,14 @@ impl CheckedPhasePreparationAuthority {
         }
     }
 
+    /// Exact immutable store for a Complex target.
+    pub(super) const fn complex_store(&self) -> Option<&Rc<Cas>> {
+        match &self.store {
+            PhaseAuthorityStore::Complex(cas) => Some(cas),
+            PhaseAuthorityStore::RealPair(_) => None,
+        }
+    }
+
     /// Original physical source, consumer and principal statement.
     #[must_use]
     pub const fn input(&self) -> &CheckedPhaseInputCorrespondence {

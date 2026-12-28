@@ -75,6 +75,9 @@ pub(in crate::loan) fn validate_named_point_publication(
             );
         }
         payload::NativeRecords::Binary32(_) | payload::NativeRecords::Binary64(_) => {}
+        payload::NativeRecords::Phase32(_) | payload::NativeRecords::Phase64(_) => {
+            return Err(LoanError::WrongLoan);
+        }
     }
     drop(records);
     let operation = payload.operation.as_ref().ok_or(LoanError::WrongLoan)?;
@@ -118,7 +121,10 @@ pub(in crate::loan) fn validate_named_point_publication(
                     .zip(expected_points)
                     .all(|(point, expected)| point.matches_selection(&expected))
         }
-        payload::NativeRecords::Entry32(_) | payload::NativeRecords::Entry64(_) => false,
+        payload::NativeRecords::Entry32(_)
+        | payload::NativeRecords::Entry64(_)
+        | payload::NativeRecords::Phase32(_)
+        | payload::NativeRecords::Phase64(_) => false,
     };
     if !completed {
         return Err(LoanError::CoverageMismatch);

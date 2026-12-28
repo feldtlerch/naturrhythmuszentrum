@@ -7,7 +7,9 @@
 )]
 
 mod admission;
+pub(in crate::loan) mod application;
 pub(crate) mod operation;
+pub(super) mod payload;
 mod retention;
 #[cfg(test)]
 mod tests;
@@ -15,9 +17,9 @@ mod tests;
 use std::rc::Rc;
 
 use nrz_bindings::{
-    CheckedDeclarations, CheckedExpression, CheckedNumericalInputSources, CheckedPhasePreparation,
-    CheckedPhasePreparationAuthority, LcWaveformBinding, PhasePreparationRequest,
-    readings::PhysicalReading,
+    CheckedComplexPhaseComponents, CheckedDeclarations, CheckedExpression,
+    CheckedNumericalInputSources, CheckedPhasePreparation, CheckedPhasePreparationAuthority,
+    LcWaveformBinding, PhasePreparationRequest, readings::PhysicalReading,
 };
 use nrz_scalar::Scalar;
 
@@ -27,6 +29,7 @@ use super::{
 };
 use crate::{NumericalInputEnvelope, PreparedPublishedNumericalInput};
 
+pub use application::{PhaseApplicationRequest, PhasePublishedDependency};
 pub use operation::PreparedPhaseOperation;
 
 /// One ordered preparation-time source, without live pin selections.
@@ -44,6 +47,15 @@ pub enum PhaseSourceSpec<'a, P: Scalar> {
         bindings: [&'a [LcWaveformBinding]; 2],
         /// Each component's preparation-time physical envelope.
         envelopes: [&'a [NumericalInputEnvelope<P>]; 2],
+    },
+    /// A Complex target with two checked numerical component readings.
+    ComplexComponents {
+        /// Original Complex target reading.
+        reading: &'a Rc<PhysicalReading>,
+        /// Checked Real and Imag numerical declarations.
+        components: &'a Rc<CheckedComplexPhaseComponents>,
+        /// Preparation-time numerical ranges in component order.
+        envelopes: [NumericalInputEnvelope<P>; 2],
     },
     /// A Complex target and its checked projections.
     ComplexReading {
@@ -87,7 +99,7 @@ pub enum RetainedPhaseError {
 
 /// Frozen original source association, without a sampled publication version.
 #[derive(Debug)]
-enum OriginalSource {
+enum OriginalSource<P: Scalar> {
     /// Ordered physical pair and owner identity.
     RealPair {
         owner: Rc<CheckedDeclarations>,
@@ -95,6 +107,13 @@ enum OriginalSource {
     },
     /// Producing Complex reading identity.
     ComplexReading(Rc<PhysicalReading>),
+    /// Original Complex target and checked ordered numerical components.
+    ComplexComponents {
+        reading: Rc<PhysicalReading>,
+        components: Rc<CheckedComplexPhaseComponents>,
+        /// The two checked component envelopes only exist for this source.
+        envelopes: Box<[NumericalInputEnvelope<P>; 2]>,
+    },
 }
 
 /// Frozen checked program and optional pair of immutable source schedules.
@@ -102,7 +121,7 @@ enum OriginalSource {
 struct FrozenPhase<P: Scalar> {
     preparation: CheckedPhasePreparation<P>,
     maps: Option<[PreparedPublishedNumericalInput<P>; 2]>,
-    original: OriginalSource,
+    original: OriginalSource<P>,
 }
 
 /// Only the admitted scalar formats can be retained.
@@ -124,13 +143,6 @@ impl FrozenLaw {
         }
     }
 
-    const fn original(&self) -> &OriginalSource {
-        match self {
-            Self::Binary32(law) => &law.original,
-            Self::Binary64(law) => &law.original,
-        }
-    }
-
     fn seal(&self) -> Seal {
         match self {
             Self::Binary32(law) => Seal::new(32, &law.preparation),
@@ -147,6 +159,20 @@ impl FrozenLaw {
                         .ok_or(LoanError::ByteOverflow)
                 })
             })?;
+            let components = match &law.original {
+                OriginalSource::ComplexComponents {
+                    components,
+                    envelopes,
+                    ..
+                } => components
+                    .direct_bytes()
+                    .checked_add(
+                        u64::try_from(std::mem::size_of_val(envelopes.as_ref()))
+                            .map_err(|_| LoanError::ByteOverflow)?,
+                    )
+                    .ok_or(LoanError::ByteOverflow)?,
+                OriginalSource::RealPair { .. } | OriginalSource::ComplexReading(_) => 0,
+            };
             let inline = u64::try_from(std::mem::size_of::<CheckedPhasePreparation<P>>())
                 .map_err(|_| LoanError::ByteOverflow)?;
             let map_inline = u64::try_from(
@@ -158,6 +184,7 @@ impl FrozenLaw {
                 .preparation
                 .direct_bytes()
                 .checked_add(maps)
+                .and_then(|bytes| bytes.checked_add(components))
                 .and_then(|bytes| bytes.checked_sub(inline))
                 .and_then(|bytes| bytes.checked_sub(map_inline))
                 .ok_or(LoanError::ByteOverflow)?;
@@ -241,6 +268,23 @@ impl RetainedPhase {
 
     fn frozen(&self) -> Result<&FrozenLaw, LoanError> {
         self.owner()?.payload.as_ref().ok_or(LoanError::WrongLoan)
+    }
+
+    /// Match the exact original account without borrowing its mutable ledger.
+    pub(in crate::loan) fn authenticate_account_id(&self, account: u64) -> Result<(), LoanError> {
+        if self.owner()?.identity.account == account {
+            Ok(())
+        } else {
+            Err(LoanError::ForeignAccount)
+        }
+    }
+
+    /// Recheck the retained funded use and owner registry.
+    pub(in crate::loan) fn authenticate_current(
+        &self,
+        heap: &crate::Heap,
+    ) -> Result<(), LoanError> {
+        retention::authenticate(heap, self)
     }
 
     /// The admitted scalar format.

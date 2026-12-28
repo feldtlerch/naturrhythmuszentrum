@@ -802,6 +802,12 @@ impl<P: Scalar + 'static> PreparedPublishedNumericalInput<P> {
         self.schedule.retained_bytes
     }
 
+    /// One frozen direct source schedule's ordered original leaf bindings.
+    #[must_use]
+    pub(crate) fn leaves(&self) -> &[LcWaveformBinding] {
+        &self.schedule.leaves
+    }
+
     /// Authenticate all ordered selected values and companions before native reservation.
     ///
     /// The caller already paid the general metadata visit. This phase prepays U+X
@@ -1005,7 +1011,7 @@ impl<P: Scalar + 'static> PreparedPublishedNumericalInput<P> {
     /// Check the exact source, selected channel and format of one incidence.
     /// # Errors
     /// Refuses a substituted published reading; a missing cell remains unfilled.
-    fn check_incidence(
+    pub(crate) fn check_incidence(
         inventory: &ManagedInventory,
         sources: &[ExternalSource],
         uses: &[GeneralInputUse],

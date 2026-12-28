@@ -845,7 +845,583 @@ fn selected_reading_symbols(
     Ok(symbols.with_reading_companions(&[&companions[0], &companions[1]], &mut budget)?)
 }
 
-/// A varying Real source retains checked phase evidence in both signs.
+/// Publish one qualified value and error source without a parameter channel.
+fn publish_phase_pin(
+    heap: &mut Heap,
+    account: &mut ExecutionAccount,
+    symbols: &BindingSymbols,
+    format: u8,
+) -> TestResult<crate::loan::GeneralBundlePin> {
+    use crate::loan::{
+        GeneralHandbackOutcome, GeneralLoanRequest, GeneralNativeRequest, GeneralTileDeclaration,
+        ManagedMembershipOutcome, ManagedMembershipRequest,
+        declaration::{GeneralChannelGeometry, GeneralScalarFormat},
+    };
+    use crate::{Extent as MatrixExtent, Layout};
+    use nrz_bindings::{
+        ManagedChannel, ManagedInventory, ManagedRole, ManagedSymbol, ManagedTarget,
+    };
+    let mut budget = native_budget()?;
+    let value = ManagedSymbol::Quantity(symbols.value().clone());
+    let error = ManagedSymbol::Quantity(symbols.error().ok_or("source error")?.clone());
+    let selected = vec![value.clone(), error.clone()];
+    let inventory = ManagedInventory::check(
+        vec![
+            ManagedChannel::new(value, ManagedRole::Value, vec![vec![]]),
+            ManagedChannel::new(
+                error,
+                ManagedRole::NumericalError,
+                vec![vec![ManagedTarget::Local {
+                    channel: 0,
+                    entry: 0,
+                }]],
+            ),
+        ],
+        &mut budget,
+    )?;
+    let membership = match heap.prepare_managed_membership(
+        ManagedMembershipRequest::new(selected.clone(), inventory),
+        account,
+    ) {
+        ManagedMembershipOutcome::Prepared(membership) => membership,
+        ManagedMembershipOutcome::Refused(error, _) => return Err(error.into()),
+    };
+    let axis = heap.create_cell_axis(1, &mut budget)?;
+    let geometry = (0..2)
+        .map(|_| {
+            GeneralChannelGeometry::new(
+                axis,
+                Layout::contiguous(MatrixExtent::new(1, 1).expect("fixed extent"))
+                    .expect("fixed layout"),
+                if format == 32 {
+                    GeneralScalarFormat::Binary32
+                } else {
+                    GeneralScalarFormat::Binary64
+                },
+            )
+        })
+        .collect();
+    let request = GeneralNativeRequest::new(
+        GeneralTileDeclaration::from_membership(membership),
+        selected,
+        geometry,
+        vec![true; 2],
+        Vec::new(),
+        Vec::new(),
+    );
+    let mut loan = match heap.request_general_loan(request, account) {
+        GeneralLoanRequest::Granted(loan) => loan,
+        GeneralLoanRequest::Refused(error, _) => return Err(error.into()),
+    };
+    if format == 32 {
+        loan.write_f32(0, 0, 0, 1.0, account)?;
+        loan.write_f32(1, 0, 0, 0.0, account)?;
+    } else {
+        loan.write_f64(0, 0, 0, 1.0, account)?;
+        loan.write_f64(1, 0, 0, 0.0, account)?;
+    }
+    match heap.handback_general_loan(loan, account) {
+        GeneralHandbackOutcome::Published(tile) => Ok(tile.into_pin()),
+        other @ GeneralHandbackOutcome::Repair(..) => {
+            Err(format!("phase source publication: {other:?}").into())
+        }
+    }
+}
+
+/// Probe native output, staging and Work ceilings on the same returned request.
+#[expect(
+    clippy::too_many_lines,
+    reason = "the three adjacent boundaries share one owned request"
+)]
+fn phase_boundary_admission(
+    heap: &mut Heap,
+    account: &mut ExecutionAccount,
+    mut request: crate::loan::GeneralNativeRequest,
+) -> TestResult<crate::loan::OwnedGeneralLoan> {
+    use crate::loan::{GeneralLoanRequest, LoanError};
+    let prior = nrz_cas::Location::new("phase application prior Work");
+    let mut limits = native_budget()?.limits().clone();
+    limits.output_bytes = 1;
+    account.ledger = Budget::new(limits.clone())?;
+    account.ledger.work(7, prior)?;
+    let output = match heap.request_general_loan(request, account) {
+        GeneralLoanRequest::Refused(
+            LoanError::Heap(crate::HeapError::ResourceBytes {
+                staged: false,
+                used,
+                ..
+            }),
+            returned,
+        ) => {
+            request = returned;
+            used
+        }
+        GeneralLoanRequest::Refused(error, _) => {
+            return Err(format!("phase output refusal: {error:?}").into());
+        }
+        GeneralLoanRequest::Granted(_) => return Err("output probe admitted too early".into()),
+    };
+    assert_eq!(output, 25_682);
+    limits.output_bytes = output - 1;
+    account.ledger = Budget::new(limits.clone())?;
+    account.ledger.work(7, prior)?;
+    request = match heap.request_general_loan(request, account) {
+        GeneralLoanRequest::Refused(
+            LoanError::Heap(crate::HeapError::ResourceBytes {
+                staged: false,
+                used,
+                limit,
+            }),
+            returned,
+        ) if used == output && limit == output - 1 => returned,
+        GeneralLoanRequest::Refused(error, _) => {
+            return Err(format!("phase adjacent output refusal: {error:?}").into());
+        }
+        GeneralLoanRequest::Granted(_) => return Err("adjacent output probe admitted".into()),
+    };
+    limits.output_bytes = output;
+    limits.staged_payload_bytes = 1;
+    let mut staged = None;
+    for _ in 0..16 {
+        account.ledger = Budget::new(limits.clone())?;
+        account.ledger.work(7, prior)?;
+        match heap.request_general_loan(request, account) {
+            GeneralLoanRequest::Refused(LoanError::Budget(fault), returned)
+                if matches!(
+                    fault.kind,
+                    nrz_cas::FaultKind::Exhausted {
+                        budget: nrz_cas::limits::BudgetKind::StagedPayloadBytes,
+                        ..
+                    }
+                ) =>
+            {
+                let nrz_cas::FaultKind::Exhausted { needed, .. } = fault.kind else {
+                    unreachable!()
+                };
+                limits.staged_payload_bytes = needed;
+                request = returned;
+            }
+            GeneralLoanRequest::Refused(
+                LoanError::Heap(crate::HeapError::ResourceBytes {
+                    staged: true, used, ..
+                }),
+                returned,
+            ) => {
+                request = returned;
+                staged = Some(used);
+                break;
+            }
+            GeneralLoanRequest::Refused(error, _) => {
+                return Err(format!("phase staged refusal: {error:?}").into());
+            }
+            GeneralLoanRequest::Granted(_) => return Err("stage probe admitted too early".into()),
+        }
+    }
+    let staged = staged.ok_or("stage probe did not reach resource plan")?;
+    assert_eq!(staged, 83_174);
+    limits.staged_payload_bytes = staged - 1;
+    account.ledger = Budget::new(limits.clone())?;
+    account.ledger.work(7, prior)?;
+    request = match heap.request_general_loan(request, account) {
+        GeneralLoanRequest::Refused(
+            LoanError::Heap(crate::HeapError::ResourceBytes {
+                staged: true,
+                used,
+                limit,
+            }),
+            returned,
+        ) if used == staged && limit == staged - 1 => returned,
+        GeneralLoanRequest::Refused(error, _) => {
+            return Err(format!("phase adjacent staged refusal: {error:?}").into());
+        }
+        GeneralLoanRequest::Granted(_) => return Err("adjacent staged probe admitted".into()),
+    };
+    limits.staged_payload_bytes = staged;
+    limits.work = 44;
+    account.ledger = Budget::new(limits.clone())?;
+    account.ledger.work(7, prior)?;
+    request = match heap.request_general_loan(request, account) {
+        GeneralLoanRequest::Refused(LoanError::Budget(fault), returned)
+            if matches!(
+                fault.kind,
+                nrz_cas::FaultKind::Exhausted {
+                    budget: nrz_cas::limits::BudgetKind::Work,
+                    ..
+                }
+            ) =>
+        {
+            returned
+        }
+        GeneralLoanRequest::Refused(error, _) => {
+            return Err(format!("phase Work refusal: {error:?}").into());
+        }
+        GeneralLoanRequest::Granted(_) => return Err("short Work admitted".into()),
+    };
+    assert!(account.usage().work > 7);
+    limits.work = 45;
+    account.ledger = Budget::new(limits)?;
+    account.ledger.work(7, prior)?;
+    let loan = match heap.request_general_loan(request, account) {
+        GeneralLoanRequest::Granted(loan) => loan,
+        GeneralLoanRequest::Refused(error, _) => {
+            return Err(format!("phase exact admission: {error:?}").into());
+        }
+    };
+    assert_eq!(account.usage().work, 45);
+    Ok(loan)
+}
+
+/// Refuse every allocation prefix and reconcile the granted phase member.
+fn phase_allocation_prefix(
+    heap: &mut Heap,
+    account: &mut ExecutionAccount,
+    mut request: crate::loan::GeneralNativeRequest,
+) -> TestResult {
+    use crate::loan::{GeneralHandbackOutcome, GeneralLoanRequest};
+    account.ledger = native_budget()?;
+    let mut after = 0;
+    let loan = loop {
+        assert!(after < 128);
+        let injection = crate::loan::fault::Injection::after(after);
+        let outcome = heap.request_general_loan(request, account);
+        let [acquired, retained, destroyed] = crate::loan::fault::Injection::prefix();
+        drop(injection);
+        match outcome {
+            GeneralLoanRequest::Refused(
+                crate::loan::LoanError::AllocationRefused
+                | crate::loan::LoanError::Heap(crate::HeapError::Capacity),
+                returned,
+            ) => {
+                assert_eq!(acquired, retained + destroyed);
+                assert_eq!(returned.phase.len(), 1);
+                assert_eq!(returned.external.len(), 2);
+                request = returned;
+                after += 1;
+            }
+            GeneralLoanRequest::Granted(loan) => break loan,
+            GeneralLoanRequest::Refused(error, _) => {
+                return Err(format!("phase prefix refusal: {error:?}").into());
+            }
+        }
+    };
+    assert!(after > 0);
+    let returned = match heap.handback_general_loan(loan, account) {
+        GeneralHandbackOutcome::Repair(crate::loan::LoanError::UnsupportedContract, returned) => {
+            returned
+        }
+        other => return Err(format!("phase repair handback: {other:?}").into()),
+    };
+    assert!(matches!(
+        heap.cancel_general_loan(returned, account),
+        crate::loan::GeneralCancelOutcome::Cancelled(_)
+    ));
+    Ok(())
+}
+
+/// Mutate the ordered source pair and zero-capacity execution ceiling before admission.
+fn phase_request_refusals(
+    request: &mut crate::loan::GeneralNativeRequest,
+    account: u64,
+) -> TestResult {
+    use super::super::application::Application;
+    use crate::loan::LoanError;
+    let member = request.phase.first_mut().ok_or("phase member")?;
+    let Application::Binary32(inner) = &mut member.inner else {
+        return Err("wrong phase format".into());
+    };
+    inner.dependencies.swap(0, 1);
+    assert!(matches!(
+        member.authenticate_sources(&request.external, account, &mut native_budget()?, &mut 0),
+        Err(LoanError::TargetMismatch)
+    ));
+    let Application::Binary32(inner) = &mut member.inner else {
+        unreachable!()
+    };
+    inner.dependencies.swap(0, 1);
+    assert!(matches!(
+        member.authenticate_sources(
+            &request.external,
+            account + 1,
+            &mut native_budget()?,
+            &mut 0
+        ),
+        Err(LoanError::ForeignAccount)
+    ));
+    let Application::Binary32(inner) = &mut member.inner else {
+        unreachable!()
+    };
+    let declared_ready = std::mem::replace(&mut inner.declared_ready, 0);
+    assert!(matches!(
+        member.validate_roots(&[true; 4], true),
+        Err(LoanError::LayoutMismatch)
+    ));
+    let Application::Binary32(inner) = &mut member.inner else {
+        unreachable!()
+    };
+    inner.declared_ready = declared_ready;
+    let capacity = std::mem::replace(&mut inner.capacity, 0);
+    let ready = std::mem::replace(&mut inner.declared_ready, 0);
+    let rows = std::mem::take(&mut inner.rows);
+    let limits = std::mem::replace(&mut inner.limits, crate::ExecutionLimits::new(1, 0, 0));
+    assert!(matches!(member.plan(), Err(LoanError::UnsupportedContract)));
+    let Application::Binary32(inner) = &mut member.inner else {
+        unreachable!()
+    };
+    inner.capacity = capacity;
+    inner.declared_ready = ready;
+    inner.rows = rows;
+    inner.limits = limits;
+    assert!(member.plan().is_ok());
+    Ok(())
+}
+
+/// Build exactly four fresh phase destination channels.
+fn phase_channels(selected: &[nrz_bindings::ManagedSymbol]) -> Vec<nrz_bindings::ManagedChannel> {
+    use nrz_bindings::{ManagedChannel, ManagedRole, ManagedTarget};
+    selected
+        .iter()
+        .cloned()
+        .enumerate()
+        .map(|(index, symbol)| {
+            let role = if index < 2 {
+                ManagedRole::Value
+            } else {
+                ManagedRole::NumericalError
+            };
+            let targets = if index < 2 {
+                vec![vec![]]
+            } else {
+                vec![vec![ManagedTarget::Local {
+                    channel: index - 2,
+                    entry: 0,
+                }]]
+            };
+            ManagedChannel::new(symbol, role, targets)
+        })
+        .collect()
+}
+
+/// Exercise the sealed destination identity independently of heap allocation.
+fn assert_phase_destinations(
+    member: &crate::loan::PhaseApplicationRequest,
+    selected: &[nrz_bindings::ManagedSymbol],
+    inventory: &nrz_bindings::ManagedInventory,
+    sources: [&BindingSymbols; 2],
+    format: u8,
+) -> TestResult {
+    use nrz_bindings::ManagedSymbol;
+    if format == 32 {
+        let member_inventory = member.inventory()?;
+        assert_eq!(member_inventory.core_bytes, 88);
+        assert_eq!(member_inventory.bundle_bytes, 1_354);
+        assert_eq!(member_inventory.initialization, 4);
+        assert_eq!(member_inventory.allocations, 10);
+        assert_eq!(member_inventory.edges, 1);
+    }
+    let mut aliased = selected.to_vec();
+    aliased[0] = ManagedSymbol::Quantity(sources[0].value().clone());
+    assert!(matches!(
+        member.check_fresh(&aliased, inventory),
+        Err(crate::loan::LoanError::TargetMismatch)
+    ));
+    let mut reordered = selected.to_vec();
+    reordered.swap(0, 1);
+    assert!(matches!(
+        member.check_fresh(&reordered, inventory),
+        Err(crate::loan::LoanError::TargetMismatch)
+    ));
+    let mut swapped_errors = selected.to_vec();
+    swapped_errors.swap(2, 3);
+    assert!(matches!(
+        member.check_fresh(&swapped_errors, inventory),
+        Err(crate::loan::LoanError::TargetMismatch)
+    ));
+    let non_angle = selected_reading_symbols(sources[0].value().descriptor(), 0)?;
+    let mut wrong_angle = selected.to_vec();
+    wrong_angle[0] = ManagedSymbol::Quantity(non_angle.value().clone());
+    assert!(matches!(
+        member.check_fresh(&wrong_angle, inventory),
+        Err(crate::loan::LoanError::TargetMismatch)
+    ));
+    Ok(())
+}
+
+/// Build the phase request and its four-channel destination declaration.
+fn build_phase_request(
+    heap: &mut Heap,
+    account: &mut ExecutionAccount,
+    law: &super::super::RetainedPhase,
+    source: PhaseOperationSource<'_>,
+    angle: &Descriptor,
+    arithmetic: &ArithmeticContext,
+    sources: [&BindingSymbols; 2],
+) -> TestResult<crate::loan::GeneralNativeRequest> {
+    use crate::loan::{
+        ExternalPinSelection, GeneralInputUse, GeneralNativeRequest, GeneralTargetChannel,
+        GeneralTileDeclaration, ManagedMembershipOutcome, ManagedMembershipRequest,
+        PhaseApplicationRequest, PhasePublishedDependency,
+        declaration::{GeneralChannelGeometry, GeneralScalarFormat},
+    };
+    use crate::{Extent as MatrixExtent, Layout};
+    use nrz_bindings::{ManagedInventory, ManagedSymbol};
+    let format = law.format()?;
+    let source_pins = [
+        publish_phase_pin(heap, account, sources[0], format)?,
+        publish_phase_pin(heap, account, sources[1], format)?,
+    ];
+    let retained = heap.retain_retained_phase(law, account)?;
+    let operation =
+        PreparedPhaseOperation::new(&retained, source, angle, arithmetic, &mut native_budget()?)?;
+    let lower = selected_reading_symbols(angle, 0)?;
+    let upper = selected_reading_symbols(angle, 0)?;
+    let selected = [
+        lower.value(),
+        upper.value(),
+        lower.error().ok_or("lower error")?,
+        upper.error().ok_or("upper error")?,
+    ]
+    .map(|symbol| ManagedSymbol::Quantity(symbol.clone()))
+    .to_vec();
+    let channels = phase_channels(&selected);
+    let mut budget = native_budget()?;
+    let inventory = ManagedInventory::check(channels, &mut budget)?;
+    let test_inventory = inventory.clone();
+    let membership = match heap.prepare_managed_membership(
+        ManagedMembershipRequest::new(selected.clone(), inventory),
+        account,
+    ) {
+        ManagedMembershipOutcome::Prepared(membership) => membership,
+        ManagedMembershipOutcome::Refused(error, _) => return Err(error.into()),
+    };
+    let axis = heap.create_cell_axis(1, &mut budget)?;
+    let layout = Layout::contiguous(MatrixExtent::new(1, 1)?)?;
+    let scalar_format = if format == 32 {
+        GeneralScalarFormat::Binary32
+    } else {
+        GeneralScalarFormat::Binary64
+    };
+    let geometry = (0..4)
+        .map(|_| GeneralChannelGeometry::new(axis, layout.clone(), scalar_format))
+        .collect();
+    let dependency = |ordinal| PhasePublishedDependency {
+        value: ExternalPinSelection::new(ordinal, GeneralTargetChannel::General(0)),
+        error: ExternalPinSelection::new(ordinal, GeneralTargetChannel::General(1)),
+    };
+    let member = if format == 32 {
+        PhaseApplicationRequest::binary32(
+            operation,
+            retained,
+            1,
+            1,
+            1,
+            1,
+            vec![Some(0)],
+            [dependency(0), dependency(1)],
+            0.01,
+            crate::ExecutionLimits::new(1, 1_000_000, 1_000_000),
+        )
+    } else {
+        PhaseApplicationRequest::binary64(
+            operation,
+            retained,
+            1,
+            1,
+            1,
+            1,
+            vec![Some(0)],
+            [dependency(0), dependency(1)],
+            0.01,
+            crate::ExecutionLimits::new(1, 1_000_000, 1_000_000),
+        )
+    };
+    assert_phase_destinations(&member, &selected, &test_inventory, sources, format)?;
+    let request = GeneralNativeRequest::new(
+        GeneralTileDeclaration::from_membership(membership),
+        selected,
+        geometry,
+        vec![true; 4],
+        source_pins
+            .into_iter()
+            .map(GeneralInputUse::General)
+            .collect(),
+        Vec::new(),
+    )
+    .with_phase(member)?;
+    Ok(request)
+}
+
+/// Admit one phase member with direct source dependencies and four fresh targets.
+pub(super) fn admit_phase_member(
+    heap: &mut Heap,
+    account: &mut ExecutionAccount,
+    law: &super::super::RetainedPhase,
+    source: PhaseOperationSource<'_>,
+    angle: &Descriptor,
+    arithmetic: &ArithmeticContext,
+    sources: [&BindingSymbols; 2],
+) -> TestResult {
+    let exact_boundaries = matches!(&source, PhaseOperationSource::RealPair { .. });
+    let mut request = build_phase_request(heap, account, law, source, angle, arithmetic, sources)?;
+    phase_request_refusals(&mut request, account.identity)?;
+    let observer = super::layout_events::LayoutObserver::new(
+        "general phase source preflight",
+        "identity-comparison",
+    );
+    if exact_boundaries {
+        request.external.swap(0, 1);
+        let refused = crate::observer_dispatch::with_observer(observer.clone(), || {
+            tracing::callsite::rebuild_interest_cache();
+            heap.request_general_loan(request, account)
+        });
+        request = match refused {
+            crate::loan::GeneralLoanRequest::Refused(
+                crate::loan::LoanError::TargetMismatch,
+                returned,
+            ) => returned,
+            other => return Err(format!("phase source refusal: {other:?}").into()),
+        };
+        request.external.swap(0, 1);
+    }
+    let loan = if exact_boundaries {
+        let prior_ledger = std::mem::replace(
+            &mut account.ledger,
+            Budget::new(native_budget()?.limits().clone())?,
+        );
+        let admitted = crate::observer_dispatch::with_observer(observer.clone(), || {
+            tracing::callsite::rebuild_interest_cache();
+            phase_boundary_admission(heap, account, request)
+        });
+        account.ledger = prior_ledger;
+        account
+            .ledger
+            .work(38, nrz_cas::Location::new("phase native admission"))?;
+        admitted?
+    } else {
+        match heap.request_general_loan(request, account) {
+            crate::loan::GeneralLoanRequest::Granted(loan) => loan,
+            crate::loan::GeneralLoanRequest::Refused(error, _) => {
+                return Err(format!("complex phase admission: {error:?}").into());
+            }
+        }
+    };
+    if exact_boundaries {
+        observer.assert_both();
+    }
+    let returned = match heap.handback_general_loan(loan, account) {
+        crate::loan::GeneralHandbackOutcome::Repair(
+            crate::loan::LoanError::UnsupportedContract,
+            returned,
+        ) => returned,
+        other => return Err(format!("phase repair-only handback: {other:?}").into()),
+    };
+    assert!(matches!(
+        heap.cancel_general_loan(returned, account),
+        crate::loan::GeneralCancelOutcome::Cancelled(_)
+    ));
+    Ok(())
+}
+
+/// A varying Real source retains checked phase evidence and reports source exits.
 /// ´test:unit:retained-phase-real-pair-authority´
 #[test]
 fn retained_phase_real_pair_authority() -> TestResult {
@@ -1450,6 +2026,33 @@ fn exercise_real_pair(chart_kind: PhaseChart, use_b_ratio: bool, axis: bool) -> 
         &mut native_budget()?,
     )?;
     operation.authenticate(&law, meaning.angle(), &mut native_budget()?)?;
+    if chart_kind == PhaseChart::PositiveReal && !axis && !use_b_ratio {
+        admit_phase_member(
+            &mut heap,
+            &mut account,
+            &law,
+            PhaseOperationSource::RealPair {
+                owner: &owner,
+                coordinates: [&a, &b],
+            },
+            meaning.angle(),
+            &arithmetic,
+            [&binding_a.symbols, &binding_i.symbols],
+        )?;
+        let request = build_phase_request(
+            &mut heap,
+            &mut account,
+            &law,
+            PhaseOperationSource::RealPair {
+                owner: &owner,
+                coordinates: [&a, &b],
+            },
+            meaning.angle(),
+            &arithmetic,
+            [&binding_a.symbols, &binding_i.symbols],
+        )?;
+        phase_allocation_prefix(&mut heap, &mut account, request)?;
+    }
     assert!(matches!(
         PreparedPhaseOperation::new(
             &law,
@@ -1630,7 +2233,9 @@ fn exercise_real_pair(chart_kind: PhaseChart, use_b_ratio: bool, axis: bool) -> 
         },
     }];
     let goals64 = [0.001_f64];
-    let law64 = heap.prepare_retained_phase(
+    let mut heap64 = Heap::new(HeapLimits::default())?;
+    let mut account64 = ExecutionAccount::new(native_budget()?)?;
+    let law64 = heap64.prepare_retained_phase(
         &authority,
         PhasePreparationSpec::Binary64 {
             request: PhasePreparationRequest {
@@ -1684,7 +2289,7 @@ fn exercise_real_pair(chart_kind: PhaseChart, use_b_ratio: bool, axis: bool) -> 
             },
         },
         &arithmetic,
-        &mut account,
+        &mut account64,
     )?;
     assert_eq!(law64.format()?, 64);
     let operation64 = PreparedPhaseOperation::new(
@@ -1703,8 +2308,28 @@ fn exercise_real_pair(chart_kind: PhaseChart, use_b_ratio: bool, axis: bool) -> 
             .authenticate(&law64, meaning.angle(), &mut native_budget()?)
             .is_err()
     );
-    heap.release_retained_phase(law64, &mut account)
+    if chart_kind == PhaseChart::PositiveReal && !axis && !use_b_ratio {
+        let request = build_phase_request(
+            &mut heap64,
+            &mut account64,
+            &law64,
+            PhaseOperationSource::RealPair {
+                owner: &owner,
+                coordinates: [&a, &b],
+            },
+            meaning.angle(),
+            &arithmetic,
+            [&binding_a.symbols, &binding_i.symbols],
+        )?;
+        phase_allocation_prefix(&mut heap64, &mut account64, request)?;
+    }
+    heap64
+        .release_retained_phase(law64, &mut account64)
         .map_err(|(error, _)| error)?;
+    assert!(matches!(
+        heap64.reconcile_detached(&mut account64, 100_000, None),
+        crate::loan::ScanOutcome::Complete
+    ));
     assert!(matches!(
         heap.reconcile_detached(&mut account, 100_000, None),
         crate::loan::ScanOutcome::Complete

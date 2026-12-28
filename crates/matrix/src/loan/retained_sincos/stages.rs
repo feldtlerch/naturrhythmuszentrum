@@ -30,6 +30,21 @@ pub(in crate::loan) struct StagePlan {
     pub(super) critical: usize,
 }
 
+impl StagePlan {
+    /// Empty native sine/cosine stages for a separately planned phase member.
+    pub(in crate::loan) const fn phase_shell() -> Self {
+        Self {
+            j_point: 0,
+            j_component: 0,
+            invocation: 0,
+            evaluation: 0,
+            points: 0,
+            alternatives: 0,
+            critical: 0,
+        }
+    }
+}
+
 /// One logical entry's frozen map costs and active point-call count.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(in crate::loan) struct EntryRowStage {

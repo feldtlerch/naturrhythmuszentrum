@@ -439,6 +439,18 @@ pub(in crate::loan) enum NativeRecords {
     Entry32(Box<EntryTileRetained<f32>>),
     /// Boxed binary64 tile tables and sidecars.
     Entry64(Box<EntryTileRetained<f64>>),
+    /// Boxed binary32 phase rows preserve the native-record shell width.
+    #[expect(
+        dead_code,
+        reason = "the next application step consumes retained phase payloads"
+    )]
+    Phase32(Box<crate::loan::retained_phase::payload::PhaseRetained<f32>>),
+    /// Boxed binary64 phase rows preserve the native-record shell width.
+    #[expect(
+        dead_code,
+        reason = "the next application step consumes retained phase payloads"
+    )]
+    Phase64(Box<crate::loan::retained_phase::payload::PhaseRetained<f64>>),
 }
 
 /// Boxed tile metadata keeps the singleton native-record shell size stable.
@@ -1048,6 +1060,18 @@ pub(in crate::loan) enum NativeScratch {
     Binary32(Vec<Enclosure<f32>>),
     /// Binary64 leaf and node slots.
     Binary64(Vec<Enclosure<f64>>),
+    /// Boxed binary32 phase scratch shares the existing detached shell.
+    #[expect(
+        dead_code,
+        reason = "the next application step consumes retained phase payloads"
+    )]
+    Phase32(Box<crate::loan::retained_phase::payload::PhaseScratch<f32>>),
+    /// Boxed binary64 phase scratch shares the existing detached shell.
+    #[expect(
+        dead_code,
+        reason = "the next application step consumes retained phase payloads"
+    )]
+    Phase64(Box<crate::loan::retained_phase::payload::PhaseScratch<f64>>),
 }
 
 impl<P: Scalar> Retained<P> {

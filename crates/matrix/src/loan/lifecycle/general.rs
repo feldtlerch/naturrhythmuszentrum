@@ -212,6 +212,9 @@ impl OwnedGeneralLoan {
                 NativeRecords::Entry32(_) | NativeRecords::Entry64(_) => {
                     return Err(LoanError::UnsupportedContract);
                 }
+                NativeRecords::Phase32(_) | NativeRecords::Phase64(_) => {
+                    return Err(LoanError::WrongLoan);
+                }
             };
             records[0] = CellOutcome::MissingInput;
             return Ok(());
@@ -982,7 +985,10 @@ impl OwnedGeneralLoan {
         let outcomes = match &*records {
             NativeRecords::Entry32(tile) => &tile.native.outcomes,
             NativeRecords::Entry64(tile) => &tile.native.outcomes,
-            NativeRecords::Binary32(_) | NativeRecords::Binary64(_) => return Ok(()),
+            NativeRecords::Binary32(_)
+            | NativeRecords::Binary64(_)
+            | NativeRecords::Phase32(_)
+            | NativeRecords::Phase64(_) => return Ok(()),
         };
         account.authenticate(self.core.identity.account)?;
         let cells = outcomes.len();
@@ -1245,6 +1251,22 @@ impl Heap {
         loan: OwnedGeneralLoan,
         account: &mut ExecutionAccount,
     ) -> GeneralHandbackOutcome {
+        let phase = loan.core.bundle.sincos.get().map(|payload| {
+            payload.records.try_borrow().map(|records| {
+                matches!(
+                    &*records,
+                    crate::loan::retained_sincos::payload::NativeRecords::Phase32(_)
+                        | crate::loan::retained_sincos::payload::NativeRecords::Phase64(_)
+                )
+            })
+        });
+        match phase {
+            Some(Err(_)) => return GeneralHandbackOutcome::Repair(LoanError::WrongLoan, loan),
+            Some(Ok(true)) => {
+                return GeneralHandbackOutcome::Repair(LoanError::UnsupportedContract, loan);
+            }
+            Some(Ok(false)) | None => {}
+        }
         if let Err(error) = loan.validate_entry_cells(account) {
             return GeneralHandbackOutcome::Repair(error, loan);
         }

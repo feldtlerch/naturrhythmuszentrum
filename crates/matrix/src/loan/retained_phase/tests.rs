@@ -2,6 +2,7 @@
 //! Layout controls keep the new member within existing owner and use strides.
 
 mod complex;
+mod layout_events;
 mod real_pair;
 
 use super::{Attachment, RetainedPhase};
@@ -21,6 +22,18 @@ fn retained_phase_pointer_layout() {
     assert_eq!(size_of::<Option<super::super::registry::Debit>>(), 264);
     assert_eq!(size_of::<super::super::registry::GeneralBundleOwner>(), 352);
     assert_eq!(size_of::<super::super::registry::GeneralBundle>(), 344);
+    assert_eq!(
+        size_of::<super::super::retained_sincos::payload::NativeRecords>(),
+        104
+    );
+    assert_eq!(
+        size_of::<super::super::retained_sincos::payload::RetainedPayload>(),
+        352,
+    );
+    assert_eq!(
+        size_of::<super::super::retained_sincos::payload::Detached>(),
+        80,
+    );
 }
 
 // Wrapper budgets are request-local; the owner has no live pin selection here.

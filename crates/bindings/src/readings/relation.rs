@@ -88,6 +88,15 @@ impl ReadingRelation {
         &self.witness
     }
 
+    /// Reconstruct the expected whole-family claim for a checked adapter.
+    pub(crate) fn expected_judgment(
+        &self,
+        cas: &Cas,
+        budget: &mut Budget,
+    ) -> Result<Judgment, ReadingError> {
+        expected(cas, &self.left, &self.right, budget)
+    }
+
     /// Match the exact ordered claim before consuming the evidence in an adapter.
     /// # Errors
     /// Refuses substituted definitions, projections, kinds, references or origins.

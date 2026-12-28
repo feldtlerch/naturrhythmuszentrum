@@ -57,6 +57,140 @@ struct Prepared {
     revision: u64,
 }
 
+/// Member arrays allocated before the noncloneable law is moved from the request.
+enum PhasePrepared {
+    /// Binary32 status and detached scratch.
+    Binary32(
+        Detached,
+        Vec<crate::loan::retained_phase::payload::PhaseCellOutcome>,
+        Vec<crate::loan::retained_phase::payload::PhaseRowStatus>,
+    ),
+    /// Binary64 status and detached scratch.
+    Binary64(
+        Detached,
+        Vec<crate::loan::retained_phase::payload::PhaseCellOutcome>,
+        Vec<crate::loan::retained_phase::payload::PhaseRowStatus>,
+    ),
+}
+
+/// Reserve the phase member's fixed six-enclosure Core scratch.
+fn phase_detached32(
+    capacity: usize,
+    guard: &mut crate::loan::preparation::Preparation,
+) -> Result<Detached, LoanError> {
+    use crate::loan::retained_sincos::payload::NativeScratch;
+    let mut detached = Detached::new(capacity, 0, Format::Binary32, guard)?;
+    let values = vector::<nrz_scalar::Enclosure<f32>>(6)?;
+    guard.acquired(false)?;
+    detached.scratch = NativeScratch::Phase32(Box::new(
+        crate::loan::retained_phase::payload::PhaseScratch { values },
+    ));
+    guard.acquired(false)?;
+    Ok(detached)
+}
+
+/// Reserve the binary64 phase scratch with the same fixed logical capacity.
+fn phase_detached64(
+    capacity: usize,
+    guard: &mut crate::loan::preparation::Preparation,
+) -> Result<Detached, LoanError> {
+    use crate::loan::retained_sincos::payload::NativeScratch;
+    let mut detached = Detached::new(capacity, 0, Format::Binary64, guard)?;
+    let values = vector::<nrz_scalar::Enclosure<f64>>(6)?;
+    guard.acquired(false)?;
+    detached.scratch = NativeScratch::Phase64(Box::new(
+        crate::loan::retained_phase::payload::PhaseScratch { values },
+    ));
+    guard.acquired(false)?;
+    Ok(detached)
+}
+
+/// Initialize parent outcomes inside the common prepaid owner scope.
+fn phase_outcomes(
+    capacity: usize,
+    guard: &mut crate::loan::preparation::Preparation,
+) -> Result<Vec<crate::loan::retained_phase::payload::PhaseCellOutcome>, LoanError> {
+    use crate::loan::retained_phase::payload::PhaseCellOutcome;
+    let mut outcomes = vector(capacity)?;
+    if capacity != 0 {
+        guard.acquired(false)?;
+    }
+    outcomes.resize(capacity, PhaseCellOutcome::NotRequested);
+    Ok(outcomes)
+}
+
+/// Initialize one status for each alternative, including inactive holes.
+fn phase_status(
+    alternatives: usize,
+    guard: &mut crate::loan::preparation::Preparation,
+) -> Result<Vec<crate::loan::retained_phase::payload::PhaseRowStatus>, LoanError> {
+    use crate::loan::retained_phase::payload::PhaseRowStatus;
+    let mut status = vector(alternatives)?;
+    if alternatives != 0 {
+        guard.acquired(false)?;
+    }
+    status.resize(alternatives, PhaseRowStatus::Inactive);
+    Ok(status)
+}
+
+/// Capture demand and qualified source readiness in parent-cell order.
+fn phase_initialize(
+    prepared: &mut PhasePrepared,
+    member: &crate::loan::retained_phase::PhaseApplicationRequest,
+    roots: &[bool],
+    sources_ready: bool,
+) -> Result<(), LoanError> {
+    use crate::loan::retained_phase::payload::{PhaseCellOutcome, PhaseRowStatus};
+    let plan = member.plan()?;
+    let (detached, outcomes, status) = match prepared {
+        PhasePrepared::Binary32(detached, outcomes, status)
+        | PhasePrepared::Binary64(detached, outcomes, status) => (detached, outcomes, status),
+    };
+    let per_parent = plan
+        .alternatives
+        .checked_div(plan.capacity.max(1))
+        .ok_or(LoanError::CountOverflow)?;
+    for (index, row_status) in status.iter_mut().enumerate() {
+        let active = member.active_at(index);
+        let selected = roots.get(index).copied().ok_or(LoanError::LayoutMismatch)?;
+        if (1..4).any(|channel| roots.get(channel * plan.alternatives + index) != Some(&selected))
+            || (!active && selected)
+        {
+            return Err(LoanError::LayoutMismatch);
+        }
+        *row_status = if active && selected {
+            PhaseRowStatus::Pending
+        } else {
+            PhaseRowStatus::Inactive
+        };
+    }
+    let mut actual_ready = 0_usize;
+    for (cell, outcome) in outcomes.iter_mut().enumerate() {
+        let span = &status[cell * per_parent..][..per_parent];
+        let demanded = span.contains(&PhaseRowStatus::Pending);
+        if demanded {
+            detached.demand[cell / 64] |= 1_u64 << (cell % 64);
+            if sources_ready {
+                actual_ready = actual_ready
+                    .checked_add(1)
+                    .ok_or(LoanError::CountOverflow)?;
+                detached.ready[cell / 64] |= 1_u64 << (cell % 64);
+            }
+        }
+        *outcome = if !demanded {
+            PhaseCellOutcome::NotRequested
+        } else if sources_ready {
+            PhaseCellOutcome::Pending
+        } else {
+            PhaseCellOutcome::MissingInput
+        };
+    }
+    if actual_ready > plan.declared_ready {
+        return Err(LoanError::LayoutMismatch);
+    }
+    Ok(())
+}
+
 /// Reserve one non-owning debit for an allocation already included in the resource plan.
 fn debit(
     identity: GeneralIdentity,
@@ -92,6 +226,8 @@ pub(in crate::loan) struct Checked {
     pub(in crate::loan) sources: Vec<ExternalSource>,
     /// Covered named-point dependency conjunction, absent on target-derived routes.
     pub(in crate::loan) named_ready: Option<NamedReady>,
+    /// Direct phase coordinate coverage outside destination channels.
+    pub(in crate::loan) phase_ready: Option<bool>,
 }
 
 /// Authenticated named-point coverage before mask initialization.
@@ -295,6 +431,7 @@ fn rows_and_external_on_budget<U: super::super::publication::closure::QualifiedE
         rows,
         sources,
         named_ready: None,
+        phase_ready: None,
     })
 }
 
@@ -331,11 +468,15 @@ impl Plan {
             .and_then(|total| total.checked_add(1))
             .ok_or(LoanError::CountOverflow)?;
         let debit_count = GeneralHeaderDebit::total(channels)?;
-        let member = request
-            .sincos
-            .as_ref()
-            .map(crate::loan::retained_sincos::payload::MemberRequest::inventory)
-            .transpose()?;
+        let member = if let Some(sincos) = request.sincos.as_ref() {
+            Some(sincos.inventory()?)
+        } else {
+            request
+                .phase
+                .first()
+                .map(crate::loan::retained_phase::PhaseApplicationRequest::inventory)
+                .transpose()?
+        };
         let general_allocations = channels
             .checked_mul(7)
             .and_then(|total| total.checked_add(23))
@@ -447,10 +588,13 @@ impl Plan {
                     .ok_or(LoanError::ByteOverflow)?,
             )?;
         }
-        if let (Some(member), Some(requested)) = (self.member, request.sincos.as_ref()) {
+        if let Some(member) = self.member {
             retained = add(retained, member.core_bytes)?;
             retained = add(retained, member.bundle_bytes)?;
-            let index = requested.format.index();
+            let index = request.sincos.as_ref().map_or_else(
+                || request.phase[0].format().index(),
+                |requested| requested.format.index(),
+            );
             elements[index] = add(elements[index], member.elements)?;
         }
         let headers = [
@@ -612,6 +756,18 @@ fn try_request(
 ) -> Result<Prepared, LoanError> {
     let borrowed = request.as_ref().ok_or(LoanError::WrongLoan)?;
     let counts = native_metadata(borrowed, account)?;
+    if borrowed.phase.len() > 1 || (borrowed.sincos.is_some() && !borrowed.phase.is_empty()) {
+        return Err(LoanError::WrongLoan);
+    }
+    let phase_plan = if let Some(member) = borrowed.phase.first() {
+        Some(account.ledger.with_work_phase(
+            crate::loan::FAMILY,
+            "general phase law authentication",
+            |budget| member.authenticate_ownership(heap, account.identity, budget),
+        )?)
+    } else {
+        None
+    };
     let geometry_result = borrowed.declaration.authenticate_geometry(
         heap,
         account,
@@ -627,6 +783,25 @@ fn try_request(
     geometry_result?;
     if borrowed.roots.len() != counts[0] || borrowed.selections.len() != counts[3] {
         return Err(LoanError::LayoutMismatch);
+    }
+    if let Some(phase) = phase_plan {
+        borrowed.phase[0].check_fresh(&borrowed.selected, borrowed.declaration.inventory())?;
+        let expected = borrowed.geometry.len() == 4
+            && borrowed.geometry.iter().all(|geometry| {
+                geometry.format == borrowed.phase[0].format()
+                    && geometry.layout.extent().rows() == phase.alternatives
+                    && geometry.layout.extent().columns() == 1
+                    && geometry.layout.region_entries() == phase.alternatives
+            });
+        if !expected
+            || borrowed.roots.len()
+                != phase
+                    .alternatives
+                    .checked_mul(4)
+                    .ok_or(LoanError::CountOverflow)?
+        {
+            return Err(LoanError::LayoutMismatch);
+        }
     }
     if let Some(member) = &borrowed.sincos {
         member.law.authenticate_account(account)?;
@@ -671,16 +846,17 @@ fn try_request(
             },
         )?;
     }
-    let requires_published = borrowed
-        .sincos
-        .as_ref()
-        .map(|member| {
-            member.law.has_published_map().map(|published| {
-                published || !member.dependencies.is_empty() || member.tile.is_some()
+    let requires_published = !borrowed.phase.is_empty()
+        || borrowed
+            .sincos
+            .as_ref()
+            .map(|member| {
+                member.law.has_published_map().map(|published| {
+                    published || !member.dependencies.is_empty() || member.tile.is_some()
+                })
             })
-        })
-        .transpose()?
-        .unwrap_or(false);
+            .transpose()?
+            .unwrap_or(false);
     let checked = if requires_published {
         Some(account.ledger.with_work_phase(
             crate::loan::FAMILY,
@@ -691,6 +867,27 @@ fn try_request(
                     counts,
                     budget,
                 )?;
+                let phase_ready = if let Some(member) = borrowed.phase.first() {
+                    if !borrowed.selections.is_empty() || counts[3] != 0 {
+                        return Err(LoanError::LayoutMismatch);
+                    }
+                    let mut inspected = 0_u64;
+                    let result = member.authenticate_sources(
+                        &borrowed.external,
+                        account.identity,
+                        budget,
+                        &mut inspected,
+                    );
+                    tracing::event!(name: "nrz.layout", target: "nrz::work", tracing::Level::TRACE,
+                        family = "matrix.loan", operation = "general phase source preflight",
+                        tariff_revision = 1_u64, phase = "admission", action = "identity-comparison",
+                        count = inspected, unit = "records",
+                        outcome = if result.is_ok() { "completed" } else { "refused" },
+                        complete = true, loss = false);
+                    Some(result?)
+                } else {
+                    None
+                };
                 let named_ready = if let Some(member) = &borrowed.sincos {
                     if member.tile.is_some() {
                         if !member.mapped.is_empty()
@@ -789,6 +986,7 @@ fn try_request(
                     rows,
                     sources,
                     named_ready,
+                    phase_ready,
                 })
             },
         )?)
@@ -812,6 +1010,9 @@ fn try_request(
         }
         None
     };
+    if let (Some(member), Some(checked)) = (borrowed.phase.first(), checked.as_ref()) {
+        member.validate_roots(&borrowed.roots, checked.phase_ready.unwrap_or(false))?;
+    }
     let plan =
         account
             .ledger
@@ -1178,6 +1379,9 @@ fn prepare(
                     NativeRecords::Entry32(_) | NativeRecords::Entry64(_) => {
                         return Err(LoanError::UnsupportedContract);
                     }
+                    NativeRecords::Phase32(_) | NativeRecords::Phase64(_) => {
+                        return Err(LoanError::WrongLoan);
+                    }
                 };
                 points.copy_from_slice(&member.point_selections);
             }
@@ -1232,6 +1436,40 @@ fn prepare(
     } else {
         None
     };
+    let mut phase = if let (Some(member), Some(inventory)) = (request.phase.first(), plan.member) {
+        crate::loan::charge(budget, inventory.initialization)?;
+        let phase_plan = member.plan()?;
+        let prepared = match member.format() {
+            Format::Binary32 => PhasePrepared::Binary32(
+                phase_detached32(phase_plan.capacity, &mut guard)?,
+                phase_outcomes(phase_plan.capacity, &mut guard)?,
+                phase_status(phase_plan.alternatives, &mut guard)?,
+            ),
+            Format::Binary64 => PhasePrepared::Binary64(
+                phase_detached64(phase_plan.capacity, &mut guard)?,
+                phase_outcomes(phase_plan.capacity, &mut guard)?,
+                phase_status(phase_plan.alternatives, &mut guard)?,
+            ),
+        };
+        let mut prepared = prepared;
+        phase_initialize(
+            &mut prepared,
+            member,
+            &request.roots,
+            checked.phase_ready.unwrap_or(false),
+        )?;
+        guard.acquired(false)?;
+        guard.acquired(false)?;
+        guard.acquired(false)?;
+        if let Some(member) = request.phase.first()
+            && member.row_capacity() != 0
+        {
+            guard.acquired(false)?;
+        }
+        Some(prepared)
+    } else {
+        None
+    };
     let bundle = Rc::new(GeneralBundleOwner {
         payload: std::cell::OnceCell::new(),
         sincos: std::cell::OnceCell::new(),
@@ -1257,7 +1495,15 @@ fn prepare(
     let _bundle_token = debit(
         identity,
         AllocationKind::Owner,
-        request.sincos.as_ref().map(|member| member.format),
+        request.sincos.as_ref().map_or_else(
+            || {
+                request
+                    .phase
+                    .first()
+                    .map(crate::loan::retained_phase::PhaseApplicationRequest::format)
+            },
+            |member| Some(member.format),
+        ),
         plan.member.map_or(0, |item| item.elements),
         add(
             rc_bytes::<GeneralBundleOwner>(),
@@ -1520,6 +1766,77 @@ fn prepare(
         Some(detached)
     } else {
         None
+    };
+    let sincos = if let Some(member) = request.phase.into_iter().next() {
+        use crate::loan::retained_phase::{
+            application::{Application, MemberRequest},
+            payload::PhaseRetained,
+        };
+        let prepared = phase.take().expect("checked phase member preflight");
+        let (detached, records, law) = match (member.inner, prepared) {
+            (
+                Application::Binary32(member),
+                PhasePrepared::Binary32(detached, outcomes, status),
+            ) => {
+                let MemberRequest {
+                    operation,
+                    law,
+                    rows,
+                    dependencies,
+                    epsilon,
+                    ..
+                } = *member;
+                let records = NativeRecords::Phase32(Box::new(PhaseRetained {
+                    operation,
+                    rows,
+                    outcomes,
+                    status,
+                    dependencies,
+                    epsilon,
+                }));
+                (detached, records, law)
+            }
+            (
+                Application::Binary64(member),
+                PhasePrepared::Binary64(detached, outcomes, status),
+            ) => {
+                let MemberRequest {
+                    operation,
+                    law,
+                    rows,
+                    dependencies,
+                    epsilon,
+                    ..
+                } = *member;
+                let records = NativeRecords::Phase64(Box::new(PhaseRetained {
+                    operation,
+                    rows,
+                    outcomes,
+                    status,
+                    dependencies,
+                    epsilon,
+                }));
+                (detached, records, law)
+            }
+            _ => unreachable!("checked phase format agrees with its native shell"),
+        };
+        let mut attachment = crate::loan::retained_law::RetainedLawAttachment::empty();
+        attachment.install_phase(law);
+        let retained = Box::new(RetainedPayload {
+            plan: crate::loan::retained_sincos::stages::StagePlan::phase_shell(),
+            operation: None,
+            law: Box::new(attachment),
+            records: std::cell::RefCell::new(records),
+            mapped: Vec::new(),
+            dependencies: Vec::new(),
+        });
+        bundle
+            .sincos
+            .set(retained)
+            .expect("private member destination is empty");
+        Some(detached)
+    } else {
+        sincos
     };
     external.extend(
         request

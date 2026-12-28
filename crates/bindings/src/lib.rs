@@ -161,12 +161,12 @@ pub use pairing::{
     PairingWitness,
 };
 pub use phase_correspondence::{
-    CheckedPhaseCorrespondence, CheckedPhaseEndpointPair, CheckedPhaseInputCorrespondence,
-    CheckedPhaseMeaning, CheckedPhaseNativeRow, CheckedPhasePreparation,
-    CheckedPhasePreparationAuthority, CheckedPhaseSupport, PhaseAuthorityRequest,
-    PhaseAuthorityStore, PhaseConsumer, PhaseCorrespondenceError, PhaseEndpointRequest,
-    PhaseNativeRequest, PhaseOriginalMap, PhasePreparationRequest, PhasePreparationRow,
-    PhaseSupportRequest,
+    CheckedComplexPhaseComponents, CheckedPhaseCorrespondence, CheckedPhaseEndpointPair,
+    CheckedPhaseInputCorrespondence, CheckedPhaseMeaning, CheckedPhaseNativeRow,
+    CheckedPhasePreparation, CheckedPhasePreparationAuthority, CheckedPhaseSupport,
+    ComplexPhaseComponent, PhaseAuthorityRequest, PhaseAuthorityStore, PhaseConsumer,
+    PhaseCorrespondenceError, PhaseEndpointRequest, PhaseNativeRequest, PhaseOriginalMap,
+    PhasePreparationRequest, PhasePreparationRow, PhaseSupportRequest,
 };
 pub use registry::{
     BinaryOp, FrequencyDirection, FrequencyRelation, Registry, RegistryLimit, RegistryLimits,

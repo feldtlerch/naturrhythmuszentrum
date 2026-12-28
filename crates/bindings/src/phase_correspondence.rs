@@ -18,6 +18,8 @@ use crate::{
     LcWaveformDeclaration, LcWaveformDeclarationToken, Role, SnapshotError, UnitError,
 };
 
+mod complex_components;
+pub use complex_components::{CheckedComplexPhaseComponents, ComplexPhaseComponent};
 mod native;
 mod real_source;
 pub use native::{CheckedPhaseNativeRow, PhaseNativeRequest};

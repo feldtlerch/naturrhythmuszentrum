@@ -111,6 +111,12 @@ impl QuantitySymbol {
         self.0.reading.as_ref()
     }
 
+    /// Whether this symbol belongs to the exact immutable reading store.
+    #[must_use]
+    pub(crate) fn reading_store_is(&self, cas: &Rc<Cas>) -> bool {
+        matches!(&self.0.graph, graph::Authority::Reading(store) if Rc::ptr_eq(store, cas))
+    }
+
     /// Whether two symbols retain the same exact graph authority.
     ///
     /// Equal local handles from separately constructed graphs are not one source.
