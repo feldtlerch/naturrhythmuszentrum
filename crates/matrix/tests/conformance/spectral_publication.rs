@@ -156,9 +156,9 @@ fn attempt(
 fn lc_spectral_construction_phase_boundaries() -> TestResult {
     use crate::spectral_testing::construction;
     let expected = [
-        [102_986, 95_458, 122_122, 335_855, 0, 4_945, 656_421],
-        [33_439, 91_512, 118_176, 247_070, 54_245, 2_972, 544_442],
-        [33_439, 91_512, 118_176, 247_070, 54_245, 2_972, 544_442],
+        [102_986, 95_458, 122_122, 335_352, 0, 4_945, 655_918],
+        [33_439, 91_512, 118_176, 246_567, 54_245, 2_972, 543_939],
+        [33_439, 91_512, 118_176, 246_567, 54_245, 2_972, 543_939],
     ];
     for (mode, row) in expected.into_iter().enumerate() {
         assert_eq!(construction(mode, [Limits::default().work; 5])?, row);
@@ -228,7 +228,7 @@ fn lc_spectral_result_definition_boundaries() -> TestResult {
 /// ´test:integration:lc-spectral-complete-construction-work-boundaries´
 #[test]
 fn lc_spectral_complete_construction_work_boundaries() {
-    for (phase, required) in [490_197, 502_688].into_iter().enumerate() {
+    for (phase, required) in [489_694, 502_688].into_iter().enumerate() {
         for work in [required, required - 1] {
             let mut limits = [Limits::default().work; 2];
             limits[phase] = work;

@@ -30,7 +30,7 @@ fn lc_spectral_original_transport() -> TestResult {
             law.retained_payload_bytes(),
             fixture.construction_work
         ),
-        (19_441, 832, 432_355)
+        (19_441, 832, 431_852)
     );
     Ok(())
 }

@@ -125,40 +125,113 @@ fn coordinates(
     fixed: &[String],
     budget: &mut Budget,
 ) -> Result<(SourceCoordinates, Vec<usize>), ReadingError> {
-    let mut names = support::reserve(definition.inputs().len(), budget)?;
-    for input in definition.inputs() {
-        let (_, operator, _, _) = support::inspect(cas, input, budget)?;
-        let Operator::Free(name) = operator else {
-            return Err(ReadingError::Definition);
-        };
-        names.push(name);
-    }
-    for (index, name) in fixed.iter().enumerate() {
-        budget.work(
-            u64::try_from(names.len() + index).map_err(|_| ReadingError::Shape)?,
-            support::AT,
-        )?;
-        if !names.contains(name) || fixed[..index].contains(name) {
-            return Err(ReadingError::Definition);
+    let mut visits = 0_u64;
+    let result = (|| {
+        let tariff = coordinate_tariff(definition.inputs().len(), fixed.len(), budget)?;
+        budget.work(tariff, support::AT)?;
+        let mut names = support::reserve(definition.inputs().len(), budget)?;
+        for input in definition.inputs() {
+            visits = visits.saturating_add(1);
+            let (_, operator, _, _) = support::inspect(cas, input, budget)?;
+            let Operator::Free(name) = operator else {
+                return Err(ReadingError::Definition);
+            };
+            names.push(name);
         }
-    }
-    let mut sources = support::reserve(names.len(), budget)?;
-    let mut positions = support::reserve(names.len(), budget)?;
-    for (index, name) in names.into_iter().enumerate() {
-        budget.work(
-            u64::try_from(fixed.len()).map_err(|_| ReadingError::Shape)?,
-            support::AT,
-        )?;
-        if !fixed.contains(&name) {
-            sources.push(name);
-            positions.push(index);
+        for (index, name) in fixed.iter().enumerate() {
+            let present = names.iter().any(|known| {
+                visits = visits.saturating_add(1);
+                known == name
+            });
+            let repeated = fixed[..index].iter().any(|previous| {
+                visits = visits.saturating_add(1);
+                previous == name
+            });
+            if !present || repeated {
+                return Err(ReadingError::Definition);
+            }
         }
+        let mut sources = support::reserve(names.len(), budget)?;
+        let mut positions = support::reserve(names.len(), budget)?;
+        for (index, name) in names.into_iter().enumerate() {
+            visits = visits.saturating_add(1);
+            let fixed_name = fixed.iter().any(|known| {
+                visits = visits.saturating_add(1);
+                known == &name
+            });
+            if !fixed_name {
+                sources.push(name);
+                positions.push(index);
+            }
+        }
+        Ok((
+            SourceCoordinates {
+                sources,
+                fixed: fixed.to_vec(),
+            },
+            positions,
+        ))
+    })();
+    tracing::event!(name: "nrz.layout", target: "nrz::work", tracing::Level::TRACE,
+        family = "bindings.readings.reciprocal", operation = "jacobian coordinates",
+        tariff_revision = 1_u64, phase = "selection", action = "name-visit",
+        count = visits, unit = "names",
+        outcome = if result.is_ok() { "completed" } else { "refused" },
+        complete = true, loss = false);
+    result
+}
+
+/// Compute a fixed coordinate price from supplied input and fixed-name counts.
+fn coordinate_tariff(inputs: usize, fixed: usize, budget: &Budget) -> Result<u64, ReadingError> {
+    u64::try_from(inputs)
+        .ok()
+        .zip(u64::try_from(fixed).ok())
+        .and_then(|(inputs, fixed)| inputs.checked_add(fixed))
+        .and_then(|sum| sum.checked_add(1))
+        .ok_or_else(|| coordinate_overflow(budget).into())
+}
+
+/// Report an unrepresentable coordinate tariff on the Work ledger.
+const fn coordinate_overflow(budget: &Budget) -> nrz_cas::Fault {
+    nrz_cas::Fault::exhausted(
+        BudgetKind::Work,
+        budget.limits().work,
+        u64::MAX,
+        support::AT,
+    )
+}
+#[cfg(test)]
+mod tariff_tests {
+    use super::{ReadingError, coordinate_tariff};
+    use nrz_cas::{
+        FaultKind,
+        limits::{Budget, BudgetKind, Limits},
+    };
+
+    /// Coordinate prices include empty fixed-name lists and refuse atomically.
+    /// ´test:unit:reciprocal-coordinate-atomic-tariff´
+    #[test]
+    fn reciprocal_coordinate_atomic_tariff() -> Result<(), ReadingError> {
+        let unrestricted = Budget::new(Limits::default())?;
+        assert_eq!(coordinate_tariff(2, 0, &unrestricted)?, 3);
+        assert_eq!(coordinate_tariff(2, 1, &unrestricted)?, 4);
+        assert_eq!(coordinate_tariff(2, 2, &unrestricted)?, 5);
+        for (limit, expected) in [(21, 17), (22, 22)] {
+            let mut budget = Budget::new(Limits {
+                work: limit,
+                ..Limits::default()
+            })?;
+            budget.work(17, super::support::AT)?;
+            let tariff = coordinate_tariff(2, 2, &budget)?;
+            let result = budget.work(tariff, super::support::AT);
+            assert_eq!(result.is_ok(), limit == 22);
+            assert_eq!(budget.usage().work, expected);
+        }
+        assert!(matches!(
+            coordinate_tariff(usize::MAX, 1, &unrestricted),
+            Err(ReadingError::Algebra(fault))
+                if matches!(fault.kind, FaultKind::Exhausted { budget: BudgetKind::Work, .. })
+        ));
+        Ok(())
     }
-    Ok((
-        SourceCoordinates {
-            sources,
-            fixed: fixed.to_vec(),
-        },
-        positions,
-    ))
 }

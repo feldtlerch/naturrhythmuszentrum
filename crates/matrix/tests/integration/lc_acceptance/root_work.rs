@@ -16,7 +16,7 @@ use std::rc::Rc;
 /// ´test:integration:lc-root-preparation-cumulative-work-boundary´
 #[test]
 fn lc_root_preparation_cumulative_work_boundary() -> TestResult {
-    const REQUIRED: u64 = 2_990_863;
+    const REQUIRED: u64 = 2_990_866;
     for (available, prior, success) in [
         (REQUIRED, 0, true),
         (REQUIRED - 1, 0, false),
@@ -40,7 +40,7 @@ fn preparation(budget: &mut Budget) -> TestResult {
     let mut fixture = Fixture::with_store_limits(["5", "1/10", "1/2000"], budget.limits().clone())?;
     let graph = Rc::get_mut(&mut fixture.graph).ok_or("original graph")?;
     let key = ReciprocalJacobianKey::new(graph, fixture.law.operator(), &[], budget)?;
-    assert_eq!(key.usage().after.work - key.usage().before.work, 295_398);
+    assert_eq!(key.usage().after.work - key.usage().before.work, 295_401);
     let mut cache = ReciprocalJacobianCache::new();
     let exact = cache.get_or_derive(graph, &key, budget)?;
     assert_eq!(
@@ -148,7 +148,7 @@ pub(super) fn policy(kind: usize, available: u64, prior: u64) -> TestResult<Budg
 /// ´test:integration:lc-root-publication-cumulative-work-boundary´
 #[test]
 fn lc_root_publication_cumulative_work_boundary() -> TestResult {
-    const REQUIRED: u64 = 3_115_173;
+    const REQUIRED: u64 = 3_115_176;
     for (available, prior, success) in [
         (REQUIRED, 0, true),
         (REQUIRED - 1, 0, false),

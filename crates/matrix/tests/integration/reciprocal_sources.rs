@@ -295,7 +295,7 @@ fn reciprocal_source_jacobian_reuses_original_graph() -> TestResult {
             budget.usage().work - first.usage().after.work,
             first.retained_payload_bytes()
         ),
-        (206_959, 233_127, 2_584_006, 4_098, 99_458)
+        (206_456, 233_130, 2_584_006, 4_098, 99_458)
     );
     Ok(())
 }
@@ -305,9 +305,9 @@ fn reciprocal_source_jacobian_reuses_original_graph() -> TestResult {
 /// ´test:integration:reciprocal-source-jacobian-keeps-fixed-input-domains´
 #[test]
 fn reciprocal_source_jacobian_keeps_fixed_input_domains() -> TestResult {
-    fixed_input_domains_with_limit(4_055_340)?;
+    fixed_input_domains_with_limit(4_054_838)?;
     assert!(matches!(
-        fixed_input_domains_with_limit(4_055_339),
+        fixed_input_domains_with_limit(4_054_837),
         Err(error) if format!("{error:?}").contains("Exhausted")
             && format!("{error:?}").contains("Work")
     ));
@@ -363,7 +363,7 @@ fn fixed_input_domains_with_limit(work: u64) -> TestResult {
     assert_eq!(cache.len(), 2);
     assert_eq!(
         (costs, budget.usage().work),
-        (vec![1_967_330, 1_450_178], 4_055_340)
+        (vec![1_967_330, 1_450_174], 4_054_838)
     );
     Ok(())
 }
@@ -376,7 +376,7 @@ fn reciprocal_source_jacobian_cumulative_boundary() -> TestResult {
     let mut measured = Budget::new(policy())?;
     pipeline(&mut measured)?;
     let required = measured.usage().work;
-    assert_eq!(required, 3_028_190);
+    assert_eq!(required, 3_027_690);
     for ceiling in [required, required - 1] {
         let mut budget = Budget::new(Limits {
             work: ceiling,
@@ -413,8 +413,8 @@ fn pipeline(budget: &mut Budget) -> TestResult {
 /// Exact measured recipe, key, native derivative and one cache hit, including 17 prior Work.
 fn policy() -> Limits {
     Limits {
-        work: 3_028_190,
-        replay_work: 3_028_190,
+        work: 3_027_690,
+        replay_work: 3_027_690,
         ..Limits::default()
     }
 }
@@ -457,5 +457,149 @@ fn reciprocal_source_jacobian_fresh_witness_costs() -> TestResult {
         costs.push((bytes.len(), cost));
     }
     assert_eq!(costs, vec![(1_981, 1_981), (3_796, 3_796)]);
+    Ok(())
+}
+
+/// Coordinate admission keeps prior and reuse-key Work when its next debit refuses.
+/// ´test:integration:reciprocal-coordinate-refusal-prefixes´
+#[test]
+fn reciprocal_coordinate_refusal_prefixes() -> TestResult {
+    let mut prepared = plan_with_policy(policy(), false)?;
+    let recipe = PositiveReciprocalMap::prove(
+        &mut prepared.case.cas,
+        &prepared.frame,
+        prepared.definition,
+        &mut Budget::new(policy())?,
+    )?;
+    let mut child = Budget::new(policy())?;
+    prepared
+        .case
+        .cas
+        .validate_reuse_key(recipe.reuse_key(), &mut child)?;
+    let entry = 17 + child.usage().work;
+    for fixed in [
+        Vec::new(),
+        vec!["C".to_owned()],
+        vec!["L".to_owned(), "C".to_owned()],
+    ] {
+        let tariff = 3 + u64::try_from(fixed.len())?;
+        for (limit, spent) in [
+            (entry + tariff - 1, entry),
+            (entry + tariff, entry + tariff),
+        ] {
+            let mut budget = Budget::new(Limits {
+                work: limit,
+                ..policy()
+            })?;
+            budget.work(17, Location::new("prior reciprocal coordinates"))?;
+            assert!(
+                ReciprocalJacobianKey::new(&mut prepared.case.cas, &recipe, &fixed, &mut budget)
+                    .is_err()
+            );
+            assert_eq!(budget.usage().work, spent);
+        }
+    }
+    Ok(())
+}
+
+/// Unrelated graph growth and observation preserve both reciprocal owner receipts.
+/// ´test:integration:reciprocal-owner-growth-observation´
+#[test]
+fn reciprocal_owner_growth_observation() -> TestResult {
+    use nrz_bindings::readings::algebra::{
+        Reference,
+        syntax::{Draft, PredicateKind},
+    };
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    struct Enabled(Arc<AtomicUsize>);
+    impl tracing::Subscriber for Enabled {
+        fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+            true
+        }
+        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+        fn event(&self, event: &tracing::Event<'_>) {
+            if event.metadata().name() == "nrz.layout" {
+                self.0.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        fn enter(&self, _: &tracing::span::Id) {}
+        fn exit(&self, _: &tracing::span::Id) {}
+    }
+    let run = |grow: bool| -> TestResult<[u64; 4]> {
+        let mut prepared = plan_with_policy(policy(), false)?;
+        if grow {
+            let header = prepared
+                .case
+                .cas
+                .context_header(&prepared.case.context, &mut Budget::new(policy())?)?;
+            let symbol = prepared.case.symbol("L")?;
+            prepared.case.cas.admit(
+                &[Draft::Condition {
+                    kind: PredicateKind::NonZero,
+                    header: Reference::Existing(header),
+                    scope: Vec::new(),
+                    arguments: vec![Reference::Existing(symbol)],
+                }],
+                &mut Budget::new(policy())?,
+            )?;
+        }
+        let mut recipe_budget = Budget::new(policy())?;
+        let recipe = PositiveReciprocalMap::prove(
+            &mut prepared.case.cas,
+            &prepared.frame,
+            prepared.definition.clone(),
+            &mut recipe_budget,
+        )?;
+        let mut key_budget = Budget::new(policy())?;
+        ReciprocalJacobianKey::new(&mut prepared.case.cas, &recipe, &[], &mut key_budget)?;
+        let mut short_recipe = Budget::new(Limits {
+            work: 17,
+            ..policy()
+        })?;
+        short_recipe.work(17, Location::new("reciprocal prior"))?;
+        assert!(
+            PositiveReciprocalMap::prove(
+                &mut prepared.case.cas,
+                &prepared.frame,
+                prepared.definition.clone(),
+                &mut short_recipe
+            )
+            .is_err()
+        );
+        let mut short_key = Budget::new(Limits {
+            work: 17,
+            ..policy()
+        })?;
+        short_key.work(17, Location::new("reciprocal prior"))?;
+        assert!(
+            ReciprocalJacobianKey::new(&mut prepared.case.cas, &recipe, &[], &mut short_key)
+                .is_err()
+        );
+        Ok([
+            recipe_budget.usage().work,
+            key_budget.usage().work,
+            short_recipe.usage().work,
+            short_key.usage().work,
+        ])
+    };
+    let events = Arc::new(AtomicUsize::new(0));
+    let observed = crate::observer_dispatch::with_observer(Enabled(Arc::clone(&events)), || {
+        tracing::callsite::rebuild_interest_cache();
+        run(true)
+    })?;
+    assert!(events.load(Ordering::Relaxed) > 0);
+    let unobserved =
+        crate::observer_dispatch::with_observer(tracing::subscriber::NoSubscriber::new(), || {
+            run(false)
+        })?;
+    assert_eq!(observed, unobserved);
+    assert_eq!(observed[2..], [17, 17]);
     Ok(())
 }
