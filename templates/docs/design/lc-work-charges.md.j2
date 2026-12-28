@@ -715,7 +715,7 @@ One common resource inventory event pays one Work, irrespective of the four comm
 |Retained-law attachment; owner inventory; further use|37; 4; 12|Attachment pays one fixed vacancy event and its requested owner events; owner inventory pays two common events; further use pays requested debit events.|
 |Five-row bridge capture join|95|Three entry, two fixed planning and ninety owned row/edge events cover the join.|
 |Pending admission; planning; bulk|708; 40; 668|Planning pays fixed requested mask/debit events; bulk pays its own cells, words, rows and cleanup events.|
-|Five-row prepared capture, replay, join and use|292,914; 313,894; 400; 170|Capture and replay each include the 400-Work join; the join charges requested sources, positions and owned rows/edges. Use charges its selected owner and output events.|
+|Five-row prepared capture, replay, join and use|292,917; 313,898; 537; 170|Capture and replay each include the 537-Work join; the expected-original comparison prepays supplied headers and fixed registry extents, while the other join phases retain their requested sources, positions and owned rows/edges. Use charges its selected owner and output events.|
 |Exact graph overlap, one source; two source copies|6; 10|Each requested source and selected position pays once; foreign debit slots, holes and repeated CAS refreshes add no Work.|
 
 The scope and byte checks still inspect their full bounded inventories. Cleanup and residence retain bounded physical scans and charge one event per reached phase, independent of vacant slots. The graph source count includes explicit prior-owner sources as request inputs. These totals describe the fixtures named above, not a universal call cost.

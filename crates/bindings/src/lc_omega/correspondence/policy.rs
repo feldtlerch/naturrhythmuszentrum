@@ -2,6 +2,7 @@
 //! Receiving-policy meet and bounded original-store identity inventory.
 
 use super::{AT, Result, accounting};
+use crate::lc_omega::observe_layout;
 use crate::lc_omega::owner::Originals;
 use crate::{BindingSymbols, QuantitySymbol};
 use nrz_cas::limits::{Budget, Limits};
@@ -9,8 +10,27 @@ use nrz_cas::limits::{Budget, Limits};
 /// Visit complete input policies, but include the output only in the residence inventory.
 pub(super) fn receiving(
     originals: &Originals,
+    policy: Limits,
+    budget: &mut Budget,
+) -> Result<Limits> {
+    let mut visited = 0_u64;
+    let result = receiving_inner(originals, policy, budget, &mut visited);
+    observe_layout(
+        "correspondence",
+        "policy",
+        "receive",
+        visited,
+        "input-pairs",
+        result,
+    )
+}
+
+/// Meet each supplied input policy while retaining unique store identities.
+fn receiving_inner(
+    originals: &Originals,
     mut policy: Limits,
     budget: &mut Budget,
+    visited: &mut u64,
 ) -> Result<Limits> {
     let capacity = originals
         .inputs
@@ -21,11 +41,10 @@ pub(super) fn receiving(
     let mut stores = accounting::allocate::<&QuantitySymbol>(capacity, budget)?;
     let bytes = accounting::vector::<&QuantitySymbol>(stores.capacity())?;
     budget.with_retained_payload(bytes, AT, |budget| {
-        accounting::original(2, budget)?;
         for pair in &originals.inputs {
+            *visited += 1;
             for bundle in pair {
                 for symbol in symbols(bundle)? {
-                    accounting::expression(1, budget)?;
                     policy = policy.meet(symbol.cas()?.limits());
                     inventory(symbol, &mut stores, budget)?;
                 }
@@ -55,12 +74,10 @@ fn symbols(bundle: &BindingSymbols) -> Result<[&QuantitySymbol; 3]> {
 fn inventory<'a>(
     symbol: &'a QuantitySymbol,
     stores: &mut Vec<&'a QuantitySymbol>,
-    budget: &mut Budget,
+    _budget: &mut Budget,
 ) -> Result<()> {
-    accounting::original(1, budget)?;
     let current = symbol.cas()?;
     for previous in stores.iter() {
-        accounting::original(1, budget)?;
         let previous = previous.cas()?;
         if std::ptr::eq(&raw const *current, &raw const *previous) {
             return Ok(());

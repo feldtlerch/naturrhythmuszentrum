@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Owning original declarations; no mathematical or native authority.
 
-use super::{AT, LcOmegaOriginals, LcOmegaOriginalsRequest, same_symbols};
+use super::{
+    AT, LcOmegaOriginals, LcOmegaOriginalsRequest, observe_layout, originals_remainder,
+    same_symbols,
+};
 use crate::readings::EntryMeaning;
 use crate::{AdmissionError, BinaryOp, BindingSymbols, LcForwardCover, LcQuantity, Registry};
 use nrz_cas::limits::{Budget, BudgetKind};
@@ -114,15 +117,18 @@ impl LcOmegaDeclarationToken {
     where
         F: Fn(usize) -> Option<&'a [BindingSymbols; 2]>,
     {
-        budget.with_work_phase("LC omega declaration", "admission", |budget| {
+        let mut visited = 0_u64;
+        let result = budget.with_work_phase("LC omega declaration", "admission", |budget| {
             budget.work(1, AT)?;
             if request.input_len != request.question.relation().inputs().len() {
                 return Err(AdmissionError::ValueMismatch);
             }
-            budget.check(BudgetKind::MatrixEntries, request.input_len as u64, AT)?;
+            let count =
+                u64::try_from(request.input_len).map_err(|_| AdmissionError::ResourceLimit)?;
+            budget.check(BudgetKind::MatrixEntries, count, AT)?;
             let bytes = retained_bytes(request.input_len)?;
             admission_capacity(bytes, budget)?;
-            budget.work(2, AT)?; // Pair allocation and eventual cleanup.
+            budget.work(originals_remainder(request.question, request.radian)?, AT)?;
             let mut inputs = Vec::new();
             inputs
                 .try_reserve_exact(request.input_len)
@@ -130,8 +136,6 @@ impl LcOmegaDeclarationToken {
             let bytes = retained_bytes(inputs.capacity())?;
             admission_capacity(bytes, budget)?;
             budget.with_retained_payload(bytes, AT, |budget| {
-                budget.work(10, AT)?; // Question, radian and three output edges, including release.
-                budget.work(4, AT)?; // Three fixed descriptor tags and their ordered operation.
                 let mut original = Originals {
                     question: request.question.clone(),
                     inputs,
@@ -147,18 +151,29 @@ impl LcOmegaDeclarationToken {
                     operation: BinaryOp::Multiply,
                 };
                 for index in 0..request.input_len {
-                    budget.work(1, AT)?;
+                    visited += 1;
                     let pair = (request.input_at)(index).ok_or(AdmissionError::ValueMismatch)?;
-                    budget.work(12, AT)?; // Six symbol edges and their eventual releases.
                     original.inputs.push(pair.clone());
                 }
-                distinct(&original, budget)?;
-                LcOmegaOriginals::check(original.request(request.registry), budget)?;
-                budget.work(2, AT)?; // Shared allocation and eventual cleanup.
-                budget.work(2, AT)?; // First token edge and its eventual release.
+                distinct(&original)?;
+                let mut validated = 0_u64;
+                LcOmegaOriginals::check_inner(
+                    original.request(request.registry),
+                    budget,
+                    true,
+                    &mut validated,
+                )?;
                 Ok(Self(Rc::new(original)))
             })
-        })
+        });
+        observe_layout(
+            "declaration",
+            "admission",
+            "retain",
+            visited,
+            "input-pairs",
+            result,
+        )
     }
 
     /// Acquire a shared token with its release prepaid on the original ledger.
@@ -251,17 +266,15 @@ fn admission_capacity(bytes: u64, budget: &Budget) -> Result<(), AdmissionError>
 }
 
 /// Repeated physical coordinates may not merge original declaration handles.
-fn distinct(original: &Originals, budget: &mut Budget) -> Result<(), AdmissionError> {
+fn distinct(original: &Originals) -> Result<(), AdmissionError> {
     for (index, value) in original.inputs.iter().flatten().enumerate() {
         for previous in original.inputs.iter().flatten().take(index) {
-            budget.work(1, AT)?;
             if value.value() == previous.value() {
                 return Err(AdmissionError::ValueMismatch);
             }
         }
     }
     for value in original.inputs.iter().flatten() {
-        budget.work(1, AT)?;
         if original.output.value() == value.value() {
             return Err(AdmissionError::ResultMismatch);
         }
@@ -278,7 +291,50 @@ fn compare<'a, F>(
 where
     F: Fn(usize) -> Option<&'a [BindingSymbols; 2]>,
 {
+    let mut visited = 0_u64;
+    let result = compare_inner(original, expected, budget, &mut visited);
+    observe_layout(
+        "declaration",
+        "comparison",
+        "compare",
+        visited,
+        "input-pairs",
+        result,
+    )
+}
+
+/// Compare captured originals after the owner has entered their retained scope.
+fn compare_inner<'a, F>(
+    original: &Originals,
+    expected: &LcOmegaDeclarationRequest<'a, F>,
+    budget: &mut Budget,
+    visited: &mut u64,
+) -> Result<(), AdmissionError>
+where
+    F: Fn(usize) -> Option<&'a [BindingSymbols; 2]>,
+{
     budget.work(1, AT)?;
+    let count = u64::try_from(expected.input_len).map_err(|_| AdmissionError::ResourceLimit)?;
+    budget.check(BudgetKind::MatrixEntries, count, AT)?;
+    let mut remainder = count
+        .checked_mul(7)
+        .and_then(|value| value.checked_add(11))
+        .ok_or(AdmissionError::ResourceLimit)?;
+    for quantity in [
+        LcQuantity::Rate,
+        LcQuantity::InitialPhase,
+        LcQuantity::AngularFrequency,
+    ] {
+        remainder = remainder
+            .checked_add(
+                quantity
+                    .descriptor()?
+                    .logical_extent()
+                    .ok_or(AdmissionError::ResourceLimit)?,
+            )
+            .ok_or(AdmissionError::ResourceLimit)?;
+    }
+    budget.work(remainder, AT)?;
     if !original.question.shares_allocation(expected.question)
         || original.positions != expected.positions
         || original.counts != expected.counts
@@ -288,14 +344,13 @@ where
         return Err(AdmissionError::ValueMismatch);
     }
     for (index, pair) in original.inputs.iter().enumerate() {
-        budget.work(1, AT)?;
+        *visited += 1;
         let other = (expected.input_at)(index).ok_or(AdmissionError::ValueMismatch)?;
         for (value, expected) in pair.iter().zip(other) {
             same_symbols(value, expected, false, budget)?;
         }
     }
     same_symbols(&original.output, expected.output, true, budget)?;
-    budget.work(1, AT)?;
     let [rate, angle, omega] = original.quantities;
     if expected.registry.binary(
         original.operation,

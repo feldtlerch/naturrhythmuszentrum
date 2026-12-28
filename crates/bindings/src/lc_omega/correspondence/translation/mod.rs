@@ -38,7 +38,7 @@ struct Coordinates {
     order: [LcQuantity; 4],
     /// Number of distinct coordinates.
     len: usize,
-    /// Direct lookup by closed quantity tag after the charged first-occurrence scan.
+    /// Direct lookup by closed quantity tag after the prepaid first-occurrence scan.
     indices: [u32; 4],
 }
 
@@ -58,19 +58,18 @@ fn name(quantity: LcQuantity) -> Result<&'static str> {
     Ok(["L", "C", "phase", "E"][tag(quantity)?])
 }
 
-/// Charge each original row and the exact first-occurrence comparison schedule.
-fn coordinates(inputs: &[LcInput], budget: &mut Budget) -> Result<Coordinates> {
+/// Inspect each original row and first occurrence under the enclosing tariff.
+fn coordinates(inputs: &[LcInput], _budget: &mut Budget, visited: &mut u64) -> Result<Coordinates> {
     let mut result = Coordinates {
         order: [LcQuantity::Inductance; 4],
         len: 0,
         indices: [0; 4],
     };
     for input in inputs {
-        accounting::original(1, budget)?;
+        *visited += 1;
         let tag = tag(input.quantity())?;
         let mut found = None;
         for (index, previous) in result.order[..result.len].iter().enumerate() {
-            accounting::original(1, budget)?;
             if *previous == input.quantity() {
                 found = Some(index);
                 break;
@@ -89,7 +88,21 @@ fn coordinates(inputs: &[LcInput], budget: &mut Budget) -> Result<Coordinates> {
 
 /// Assemble only supported original syntax on the caller's cumulative ledger.
 pub(super) fn build(inputs: &[LcInput], budget: &mut Budget) -> Result<Translation> {
-    let coordinates = coordinates(inputs, budget)?;
+    let mut visited = 0_u64;
+    let result = build_inner(inputs, budget, &mut visited);
+    crate::lc_omega::observe_layout(
+        "correspondence",
+        "translation",
+        "build",
+        visited,
+        "input-pairs",
+        result,
+    )
+}
+
+/// Build the translated draft inside the reached aggregate phase.
+fn build_inner(inputs: &[LcInput], budget: &mut Budget, visited: &mut u64) -> Result<Translation> {
+    let coordinates = coordinates(inputs, budget, visited)?;
     let mut pool = budget.with_work_phase("LC omega correspondence", "expression", |budget| {
         pool::build(inputs, budget)
     })?;
@@ -163,9 +176,8 @@ fn predicates_from_originals(
         } else {
             interval(builder, coordinate, lower, upper, budget)?
         };
-        budget.with_retained_payload(builder.bytes()?, AT, |budget| {
-            accounting::expression(2, budget)
-        })?;
+        budget
+            .with_retained_payload(builder.bytes()?, AT, |_budget| Ok::<(), AdmissionError>(()))?;
         pair[0] = coordinate as usize;
         pair[1] = predicate as usize;
     }

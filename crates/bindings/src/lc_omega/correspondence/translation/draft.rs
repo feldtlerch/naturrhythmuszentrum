@@ -48,8 +48,6 @@ impl Builder {
     /// Copy exactly one portable name, including ownership cleanup and its byte visits.
     pub(super) fn name(&self, name: &str, budget: &mut Budget) -> Result<String> {
         budget.with_retained_payload(self.bytes()?, AT, |budget| {
-            accounting::edges(2, budget)?;
-            accounting::expression(name.len() as u64, budget)?;
             budget.check(
                 nrz_cas::limits::BudgetKind::StagedPayloadBytes,
                 name.len() as u64,
@@ -127,9 +125,8 @@ impl Builder {
                 accounting::allocate(operands.len(), budget)
             })?;
             self.heap += (references.capacity() * size_of::<Reference>()) as u64;
-            budget.with_retained_payload(self.bytes()?, AT, |budget| {
-                accounting::expression(operands.len() as u64, budget)
-            })?;
+            budget
+                .with_retained_payload(self.bytes()?, AT, |_budget| Ok::<(), AdmissionError>(()))?;
             references.extend(operands.iter().copied().map(Reference::Local));
         }
         match &operator {
@@ -155,12 +152,10 @@ impl Builder {
         )
     }
 
-    /// One metadata event precedes each local record write.
+    /// Each local record write follows the enclosing metadata allowance.
     fn push(&mut self, draft: Draft, budget: &mut Budget) -> Result<u32> {
         let index = u32::try_from(self.drafts.len()).map_err(|_| AdmissionError::ResourceLimit)?;
-        budget.with_retained_payload(self.bytes()?, AT, |budget| {
-            accounting::expression(1, budget)
-        })?;
+        budget.with_retained_payload(self.bytes()?, AT, |_budget| Ok::<(), AdmissionError>(()))?;
         self.drafts.push(draft);
         Ok(index)
     }

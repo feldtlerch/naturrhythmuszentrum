@@ -13,9 +13,8 @@ impl Translation {
         positions: [usize; 2],
         budget: &mut Budget,
     ) -> Result<lc_root::Request> {
-        let count = self.builder.drafts.len();
-        budget.with_retained_payload(self.builder.bytes()?, AT, |budget| {
-            accounting::edges((2 * count + 2) as u64, budget)
+        budget.with_retained_payload(self.builder.bytes()?, AT, |_budget| {
+            Ok::<(), AdmissionError>(())
         })?;
         let handles = budget.with_retained_payload(
             accounting::vector::<usize>(self.indices.capacity())?,
@@ -44,8 +43,7 @@ impl Translation {
 }
 
 /// One prepaid edge pair for every slot, with no private physical symbol handle involved.
-fn handle(handles: &[Handle], index: usize, budget: &mut Budget) -> Result<Handle> {
-    accounting::edges(2, budget)?;
+fn handle(handles: &[Handle], index: usize, _budget: &mut Budget) -> Result<Handle> {
     handles
         .get(index)
         .cloned()

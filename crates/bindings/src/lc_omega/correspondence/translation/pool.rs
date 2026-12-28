@@ -15,7 +15,7 @@ pub(super) struct Pool {
     pub(super) values: Vec<Rational>,
     /// Lower before upper for every original row.
     pub(super) endpoints: Vec<usize>,
-    /// Predicate nodes counted during the five charged endpoint-index classifications.
+    /// Predicate nodes counted during five prepaid endpoint-index classifications.
     pub(super) predicate_nodes: usize,
 }
 
@@ -51,7 +51,6 @@ pub(super) fn build(inputs: &[LcInput], budget: &mut Budget) -> Result<Pool> {
         let value = budget.with_retained_payload(pool.bytes()?, AT, |budget| {
             let owned = 130_u64.saturating_sub(size_of::<Rational>() as u64);
             budget.with_retained_payload(owned, AT, |budget| {
-                accounting::expression(1, budget)?;
                 Ok::<_, AdmissionError>(Rational::parse(text, budget)?)
             })
         })?;
@@ -63,15 +62,14 @@ pub(super) fn build(inputs: &[LcInput], budget: &mut Budget) -> Result<Pool> {
             .enumerate()
         {
             let mut index = budget.with_retained_payload(pool.bytes()?, AT, |budget| {
-                accounting::original(1, budget)?;
                 let value = endpoint
                     .and_then(nrz_cas::ExactConstant::as_rational)
                     .ok_or(AdmissionError::UnsupportedRecipe)?;
                 index(&mut pool.values, value, budget)
             })?;
             if position == 1 {
-                budget.with_retained_payload(pool.bytes()?, AT, |budget| {
-                    accounting::expression(1, budget)
+                budget.with_retained_payload(pool.bytes()?, AT, |_budget| {
+                    Ok::<(), AdmissionError>(())
                 })?;
                 let exact = pool.endpoints.last() == Some(&index);
                 pool.predicate_nodes = pool
@@ -82,9 +80,8 @@ pub(super) fn build(inputs: &[LcInput], budget: &mut Budget) -> Result<Pool> {
                     index |= super::EXACT;
                 }
             }
-            budget.with_retained_payload(pool.bytes()?, AT, |budget| {
-                accounting::expression(1, budget)
-            })?;
+            budget
+                .with_retained_payload(pool.bytes()?, AT, |_budget| Ok::<(), AdmissionError>(()))?;
             pool.endpoints.push(index);
         }
     }
@@ -108,7 +105,6 @@ fn index(values: &mut Vec<Rational>, value: &Rational, budget: &mut Budget) -> R
         text_bound + size_of::<String>() as u64,
         AT,
     )?;
-    accounting::edges(2, budget)?;
     let text = value.exact_string(budget)?;
     let owned = budget.with_retained_payload(
         text.capacity() as u64 + size_of::<String>() as u64 + accounting::rational(value),
@@ -116,8 +112,8 @@ fn index(values: &mut Vec<Rational>, value: &Rational, budget: &mut Budget) -> R
         |budget| Ok::<_, AdmissionError>(Rational::parse(&text, budget)?),
     )?;
     drop(text);
-    budget.with_retained_payload(accounting::rational(&owned), AT, |budget| {
-        accounting::expression(1, budget)
+    budget.with_retained_payload(accounting::rational(&owned), AT, |_budget| {
+        Ok::<(), AdmissionError>(())
     })?;
     let index = values.len();
     values.push(owned);

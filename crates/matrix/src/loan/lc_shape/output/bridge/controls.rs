@@ -87,7 +87,7 @@ pub(in crate::loan::lc_shape) fn scopes<P: Scalar, const N: usize>(
             assert_eq!(account.usage().work - before, 3);
         } else {
             result?;
-            assert_eq!(account.usage().work - before, 43);
+            assert_eq!(account.usage().work - before, 180);
         }
         assert_eq!(account.limits().staged_payload_bytes, original_limit);
     }
@@ -121,7 +121,7 @@ fn token_scope<P: Scalar, const N: usize>(
             assert_eq!(account.usage().work - before, 1);
         } else {
             assert_eq!(result?.retained_bytes()?, 424);
-            assert_eq!(account.usage().work - before, 1_017);
+            assert_eq!(account.usage().work - before, 1_626);
         }
         assert_eq!(account.limits().staged_payload_bytes, original_limit);
     }

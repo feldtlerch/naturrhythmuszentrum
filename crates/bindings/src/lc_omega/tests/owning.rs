@@ -131,8 +131,8 @@ pub(super) fn failures() -> TestResult {
         LcOmegaDeclarationToken::admit(&proposed, &mut budget),
         Err(AdmissionError::ValueMismatch)
     ));
-    // Preflight1 + allocation2 + edges10 + evidence4 + two rows26 + missing access1.
-    assert_eq!(budget.usage().work, before + 44);
+    // Supplied-header prepayment precedes indexed access to the absent third row.
+    assert_eq!(budget.usage().work, before + 798);
     let wrong_registry = Registry::new(ExponentPolicy::Rational);
     let mut proposed = f.request();
     proposed.registry = &wrong_registry;
@@ -141,30 +141,30 @@ pub(super) fn failures() -> TestResult {
         admit(proposed, &mut budget),
         Err(AdmissionError::Units(_))
     ));
-    // Owning prefix137 followed by physical admission through registry visit873.
-    assert_eq!(budget.usage().work, before + 1010);
+    // The supplied owning remainder and charged physical admission precede registry refusal.
+    assert_eq!(budget.usage().work, before + 1630);
     let token = admit(f.request(), &mut budget)?;
     token.check_originals(&request(f.request()), &mut budget)?;
     Ok(())
 }
 
-/// Paper inventory: 1+2+10+4+65+55+876+2+2 Work; 160+16+8+240 retained bytes.
+/// Supplied original headers admit 798 local units and 832 arithmetic units.
 pub(super) fn boundaries() -> TestResult {
     let mut preparation = Budget::new(Limits::default())?;
     let f = fixture(&mut preparation)?;
-    for ceiling in [1024, 1023] {
+    for ceiling in [1637, 1636] {
         let mut budget = Budget::new(Limits {
             work: ceiling,
             ..Limits::default()
         })?;
         budget.work(7, AT)?;
         let result = admit(f.request(), &mut budget);
-        if ceiling == 1024 {
+        if ceiling == 1637 {
             result?;
-            assert_eq!(budget.usage().work, 1024);
+            assert_eq!(budget.usage().work, 1637);
         } else {
-            exhausted(result, BudgetKind::Work, 1023, 1024)?;
-            assert_eq!(budget.usage().work, 1022);
+            exhausted(result, BudgetKind::Work, 1636, 1637)?;
+            assert_eq!(budget.usage().work, 1605);
         }
     }
     admission_bytes(&f)?;
@@ -191,7 +191,7 @@ fn admission_bytes(f: &Fixture) -> TestResult {
             let result = budget.with_retained_payload(37, AT, |budget| admit(f.request(), budget));
             if ceiling == exact {
                 result?;
-                assert_eq!(budget.usage().work, 1024);
+                assert_eq!(budget.usage().work, 1637);
             } else {
                 let (limit, needed) = if kind == BudgetKind::OutputBytes {
                     (423, 424)
@@ -209,21 +209,21 @@ fn admission_bytes(f: &Fixture) -> TestResult {
     Ok(())
 }
 
-/// Indexed comparison costs 1+5+33+1 and reserves the owner increment once.
+/// Indexed comparison pays the supplied original inventory before access.
 fn comparison(f: &Fixture, token: &LcOmegaDeclarationToken) -> TestResult {
-    for ceiling in [47, 46] {
+    for ceiling in [184, 183] {
         let mut budget = Budget::new(Limits {
             work: ceiling,
             ..Limits::default()
         })?;
         budget.work(7, AT)?;
         let result = token.check_originals(&request(f.request()), &mut budget);
-        if ceiling == 47 {
+        if ceiling == 184 {
             result?;
-            assert_eq!(budget.usage().work, 47);
+            assert_eq!(budget.usage().work, 184);
         } else {
-            exhausted(result, BudgetKind::Work, 46, 47)?;
-            assert_eq!(budget.usage().work, 46);
+            exhausted(result, BudgetKind::Work, 183, 184)?;
+            assert_eq!(budget.usage().work, 8);
         }
     }
     for ceiling in [461, 460] {

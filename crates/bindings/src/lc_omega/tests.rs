@@ -423,7 +423,7 @@ fn lc_omega_originals_failure_ownership() -> TestResult {
         LcOmegaOriginals::check(request, &mut budget),
         Err(AdmissionError::Units(_))
     ));
-    assert_eq!(budget.usage().work, baseline + 874);
+    assert_eq!(budget.usage().work, baseline + 1631);
     assert!(f.question.shares_allocation(&question));
     assert_eq!(f.output.value(), output.value());
     assert_eq!(f.output.bound(), output.bound());
@@ -432,7 +432,7 @@ fn lc_omega_originals_failure_ownership() -> TestResult {
     Ok(())
 }
 
-/// Literal event inventory: 44 physical visits and 26 one-limb arithmetic tariffs.
+/// Supplied original headers admit 798 local units and 26 one-limb arithmetic tariffs.
 /// The view retains ten machine words, with no new graph or owning edge.
 /// ´test:unit:lc-omega-originals-resource-boundaries´
 #[test]
@@ -440,43 +440,39 @@ fn lc_omega_originals_resource_boundaries() -> TestResult {
     owning::boundaries()?;
     let mut preparation = Budget::new(Limits::default())?;
     let f = fixture(&mut preparation)?;
-    // Preflight, branch visit, selected positions, ordered rows, symbols, radian,
-    // registry relation and the three requested output channels are disjoint.
-    let visits = 1 + 1 + 2 + 5 + 5 * 2 * 3 + 1 + 1 + 3;
     // Zero-minus-zero costs 13 tariffs, plus one costs 12, component read costs one.
     let arithmetic = (13 + 12 + 1) * 32;
-    assert_eq!(visits + arithmetic, 876);
-    assert_eq!(1 + 5 * 2 * 3 + 3, 34);
-    assert_eq!(std::mem::size_of::<LcOmegaOriginals<'_>>(), 80);
-    for ceiling in [883, 882] {
+    assert_eq!(798 + arithmetic, 1630);
+    assert_eq!(7 * 5 + 11, 46);
+    for ceiling in [1637, 1636] {
         let mut budget = Budget::new(Limits {
             work: ceiling,
             ..Limits::default()
         })?;
         budget.work(7, AT)?;
         let result = LcOmegaOriginals::check(f.request(), &mut budget);
-        if ceiling == 883 {
+        if ceiling == 1637 {
             result?;
-            assert_eq!(budget.usage().work, 883);
+            assert_eq!(budget.usage().work, 1637);
         } else {
-            exhausted(result, BudgetKind::Work, 882, 883)?;
-            assert_eq!(budget.usage().work, 880);
+            exhausted(result, BudgetKind::Work, 1636, 1637)?;
+            assert_eq!(budget.usage().work, 1605);
         }
     }
     let checked = LcOmegaOriginals::check(f.request(), &mut preparation)?;
-    for ceiling in [41, 40] {
+    for ceiling in [53, 52] {
         let mut budget = Budget::new(Limits {
             work: ceiling,
             ..Limits::default()
         })?;
         budget.work(7, AT)?;
         let result = checked.check_same(&checked, &mut budget);
-        if ceiling == 41 {
+        if ceiling == 53 {
             result?;
-            assert_eq!(budget.usage().work, 41);
+            assert_eq!(budget.usage().work, 53);
         } else {
-            exhausted(result, BudgetKind::Work, 40, 41)?;
-            assert_eq!(budget.usage().work, 39);
+            exhausted(result, BudgetKind::Work, 52, 53)?;
+            assert_eq!(budget.usage().work, 8);
         }
     }
     byte_boundaries(&f)
@@ -509,7 +505,7 @@ fn byte_boundaries(f: &Fixture) -> TestResult {
         let result = LcOmegaOriginals::check(f.request(), &mut budget);
         if ceiling == 80 {
             result?;
-            assert_eq!(budget.usage().work, 883);
+            assert_eq!(budget.usage().work, 1637);
         } else {
             exhausted(result, BudgetKind::OutputBytes, 79, 80)?;
             assert_eq!(budget.usage().work, 8);
@@ -526,7 +522,7 @@ fn byte_boundaries(f: &Fixture) -> TestResult {
         });
         if ceiling == 117 {
             result?;
-            assert_eq!(budget.usage().work, 883);
+            assert_eq!(budget.usage().work, 1637);
         } else {
             exhausted(result, BudgetKind::StagedPayloadBytes, 79, 80)?;
             assert_eq!(budget.usage().work, 8);

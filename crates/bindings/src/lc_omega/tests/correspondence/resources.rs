@@ -32,16 +32,6 @@ fn run(
 /// ´test:unit:lc-omega-correspondence-resource-boundaries´
 #[test]
 fn lc_omega_correspondence_resource_boundaries() -> TestResult {
-    assert_eq!(
-        (
-            size_of::<nrz_cas::Cas>(),
-            size_of::<nrz_cas::syntax::Draft>(),
-            size_of::<nrz_cas::Reference>(),
-            size_of::<nrz_cas::syntax::Declaration>(),
-            size_of::<nrz_cas::Rational>()
-        ),
-        (1_016, 328, 24, 144, 72)
-    );
     let mut preparation = Budget::new(Limits {
         staged_payload_bytes: 32 * 1024 * 1024,
         ..Limits::default()
@@ -65,7 +55,7 @@ fn lc_omega_correspondence_resource_boundaries() -> TestResult {
     Ok(())
 }
 
-/// The last prepaid frozen-owner edge fails after the private CAS has published its law.
+/// Declaration sharing refuses after the private CAS has published its law.
 fn work(
     token: &LcOmegaDeclarationToken,
     certificate: Option<&nrz_cas::enclosure::lc_root::Certificate>,
@@ -90,7 +80,7 @@ fn work(
             let Err(AdmissionError::Algebra(ref fault)) = result else {
                 return Err("expected post-CAS exhaustion".into());
             };
-            assert_eq!(fault.location.operation, "LC omega correspondence");
+            assert_eq!(fault.location.operation, "LC omega originals");
             exhausted(result, BudgetKind::Work, exact - 1, exact)?;
             assert_eq!(budget.usage().work, exact - 2);
         }
@@ -210,7 +200,7 @@ fn lc_omega_correspondence_failure_ownership() -> TestResult {
         assert_eq!(f.output.error(), output.error());
     }
     let mut late = Budget::new(Limits {
-        work: PRIOR + oracle::work(false) - 1,
+        work: PRIOR + 278_338 - 1,
         ..Limits::default()
     })?;
     late.work(PRIOR, AT)?;
@@ -220,12 +210,102 @@ fn lc_omega_correspondence_failure_ownership() -> TestResult {
     exhausted(
         result,
         BudgetKind::Work,
-        PRIOR + oracle::work(false) - 1,
-        PRIOR + oracle::work(false),
+        PRIOR + 278_338 - 1,
+        PRIOR + 278_338,
     )?;
     let retried = run(&token, None, &mut preparation)?;
     retried.check_declaration(&token, &mut preparation)?;
     // Independent authentication cases do not consume the construction-failure setup ledger.
     authentication::failures(&token, &mut Budget::new(Limits::default())?)?;
+    Ok(())
+}
+
+#[derive(Clone, Default)]
+struct LayoutObserver(
+    std::sync::Arc<std::sync::atomic::AtomicBool>,
+    std::sync::Arc<std::sync::atomic::AtomicBool>,
+);
+
+#[derive(Default)]
+struct LayoutFields {
+    flags: u8,
+}
+
+impl tracing::field::Visit for LayoutFields {
+    fn record_debug(&mut self, _field: &tracing::field::Field, _value: &dyn std::fmt::Debug) {}
+
+    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+        if field.name() == "phase" && value == "run" {
+            self.flags |= 1;
+        } else if field.name() == "outcome" && value == "refused" {
+            self.flags |= 2;
+        }
+    }
+
+    fn record_bool(&mut self, field: &tracing::field::Field, value: bool) {
+        if field.name() == "complete" && value {
+            self.flags |= 4;
+        } else if field.name() == "loss" && !value {
+            self.flags |= 8;
+        }
+    }
+}
+
+impl tracing::Subscriber for LayoutObserver {
+    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+        true
+    }
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn event(&self, event: &tracing::Event<'_>) {
+        if event.metadata().name() == "nrz.layout" {
+            self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+            let mut fields = LayoutFields::default();
+            event.record(&mut fields);
+            if fields.flags == 15 {
+                self.1.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+    }
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
+/// Layout observation leaves the complete ledger and retained result unchanged.
+/// ´test:unit:lc-omega-correspondence-observation-equivalence´
+#[test]
+fn lc_omega_correspondence_observation_equivalence() -> TestResult {
+    let mut preparation = Budget::new(Limits {
+        staged_payload_bytes: 32 * 1024 * 1024,
+        ..Limits::default()
+    })?;
+    let f = fixture(&mut preparation)?;
+    let token = owning::admit(f.request(), &mut preparation)?;
+    let execute = || -> TestResult<_> {
+        let mut budget = Budget::new(Limits::default())?;
+        let value = run(&token, None, &mut budget)?;
+        Ok((budget.usage(), value.retained_bytes()))
+    };
+    let observer = LayoutObserver::default();
+    let enabled = tracing::subscriber::with_default(observer.clone(), || {
+        tracing::callsite::rebuild_interest_cache();
+        execute()
+    })?;
+    let disabled =
+        tracing::subscriber::with_default(tracing::subscriber::NoSubscriber::new(), execute)?;
+    assert_eq!(enabled, disabled);
+    assert!(observer.0.load(std::sync::atomic::Ordering::Relaxed));
+    tracing::subscriber::with_default(observer.clone(), || -> TestResult {
+        let mut bounded = Budget::new(Limits {
+            work: 0,
+            ..Limits::default()
+        })?;
+        assert!(run(&token, None, &mut bounded).is_err());
+        Ok(())
+    })?;
+    assert!(observer.1.load(std::sync::atomic::Ordering::Relaxed));
     Ok(())
 }

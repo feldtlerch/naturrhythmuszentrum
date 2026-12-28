@@ -49,6 +49,20 @@ pub(in crate::lc_omega) fn source_map(
         owner.source_substitution(&changed, budget),
         Err(AdmissionError::ValueMismatch)
     ));
+    for (work, spent) in [(0, 0), (1, 1), (36, 1), (37, 37)] {
+        let mut bounded = Budget::new(nrz_cas::limits::Limits {
+            work,
+            ..nrz_cas::limits::Limits::default()
+        })?;
+        assert!(owner.source_substitution(&changed, &mut bounded).is_err());
+        assert_eq!(bounded.usage().work, spent);
+    }
+    let mut bounded = Budget::new(nrz_cas::limits::Limits {
+        matrix_entries: 4,
+        ..nrz_cas::limits::Limits::default()
+    })?;
+    assert!(owner.source_substitution(&request, &mut bounded).is_err());
+    assert_eq!(bounded.usage().work, 1);
     for sources in [
         original.inputs[..original.inputs.len() - 1].to_vec(),
         original.inputs.iter().rev().cloned().collect(),
@@ -138,17 +152,13 @@ pub(in crate::lc_omega) fn source_tariffs(
     let original = declaration.originals();
     let before = budget.usage().work;
     let policy = policy::receiving(original, budget.limits().clone(), budget)?;
-    assert_eq!(
-        budget.usage().work - before,
-        2 + 30 + 33 + 187 + 2,
-        "original policy inventory"
-    );
+    assert_eq!(budget.usage().work - before, 0, "original policy inventory");
     let mut cas = Cas::new(policy)?;
     let before = budget.usage().work;
     let translated = translation::build(original.question.relation().inputs(), budget)?;
     assert_eq!(
         budget.usage().work - before,
-        398 + 1383 + 4160,
+        5543,
         "rational pool and draft assembly"
     );
     let before = budget.usage().work;
@@ -156,7 +166,7 @@ pub(in crate::lc_omega) fn source_tariffs(
     assert_eq!(
         budget.usage().work - before,
         // Five vertex kinds enter this fresh receiving store.
-        44_827 + 128 + 70 + 80 + 5 + 80 + 5,
+        45_067,
         "batch admission and expected request"
     );
     let before = budget.usage().work;
@@ -168,7 +178,7 @@ pub(in crate::lc_omega) fn source_tariffs(
     );
     let before = budget.usage().work;
     let _sealed = seal(cas, receipt, declaration, &expected, budget)?;
-    assert_eq!(budget.usage().work - before, 32, "typed seal and freeze");
+    assert_eq!(budget.usage().work - before, 2, "typed seal and freeze");
     Ok(())
 }
 

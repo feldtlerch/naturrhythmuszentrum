@@ -126,21 +126,45 @@ impl LcOmegaCorrespondence {
         request: &lc_source_substitution::Request,
         budget: &mut Budget,
     ) -> Result<lc_source_substitution::Receipt> {
-        let original = self.receipt.request(&self.cas, budget)?;
-        accounting::original(1, budget)?;
-        if request.root != *original
-            || request.context != original.context
-            || request.constraints != original.constraints
-        {
-            return Err(AdmissionError::ValueMismatch);
-        }
-        accounting::original(request.sources.len() as u64, budget)?;
-        if request.sources != original.inputs {
-            return Err(AdmissionError::ValueMismatch);
-        }
-        Ok(self
-            .cas
-            .construct_lc_source_substitution(request, &self.receipt, budget)?)
+        let result: Result<_> = (|| {
+            budget.work(1, AT)?;
+            let lengths = [
+                request.root.inputs.len(),
+                request.root.constraints.len(),
+                request.sources.len(),
+                request.constraints.len(),
+            ];
+            let mut total = 16_u64;
+            for length in lengths {
+                let length = u64::try_from(length).map_err(|_| AdmissionError::ResourceLimit)?;
+                budget.check(BudgetKind::MatrixEntries, length, AT)?;
+                total = total
+                    .checked_add(length)
+                    .ok_or(AdmissionError::ResourceLimit)?;
+            }
+            budget.work(total, AT)?;
+            let original = self.receipt.request(&self.cas, budget)?;
+            if request.root != *original
+                || request.context != original.context
+                || request.constraints != original.constraints
+            {
+                return Err(AdmissionError::ValueMismatch);
+            }
+            if request.sources != original.inputs {
+                return Err(AdmissionError::ValueMismatch);
+            }
+            Ok(self
+                .cas
+                .construct_lc_source_substitution(request, &self.receipt, budget)?)
+        })();
+        crate::lc_omega::observe_layout(
+            "correspondence",
+            "substitution",
+            "source",
+            u64::from(result.is_ok()),
+            "substitutions",
+            result,
+        )
     }
 
     /// Construct the registered conditional law from independently translated originals.
@@ -210,17 +234,27 @@ impl LcOmegaCorrespondence {
         expected_arithmetic: u32,
         budget: &mut Budget,
     ) -> Result<()> {
-        let live = self.declaration.retained_bytes()? + self.retained_bytes();
-        budget.with_retained_payload(live, AT, |budget| {
-            accounting::original(1, budget)?;
-            let request = self.receipt.request(&self.cas, budget)?;
-            self.declaration.check_same(expected, budget)?;
-            accounting::original(1, budget)?;
-            if request.arithmetic != expected_arithmetic {
-                return Err(AdmissionError::ValueMismatch);
-            }
-            Ok(())
-        })
+        let result: Result<_> = (|| {
+            let live = self.declaration.retained_bytes()? + self.retained_bytes();
+            budget.with_retained_payload(live, AT, |budget| {
+                budget.work(1, AT)?;
+                let request = self.receipt.request(&self.cas, budget)?;
+                self.declaration.check_same(expected, budget)?;
+                budget.work(1, AT)?;
+                if request.arithmetic != expected_arithmetic {
+                    return Err(AdmissionError::ValueMismatch);
+                }
+                Ok(())
+            })
+        })();
+        crate::lc_omega::observe_layout(
+            "correspondence",
+            "join",
+            "authenticate",
+            u64::from(result.is_ok()),
+            "joins",
+            result,
+        )
     }
 
     /// Whether both correspondences own the same immutable receiving-store allocation.
@@ -390,15 +424,57 @@ fn run(
     certificate: Option<&lc_root::Certificate>,
     budget: &mut Budget,
 ) -> Result<LcOmegaCorrespondence> {
-    let (cas, request, receipt) =
-        budget.with_retained_payload(declaration.retained_bytes()?, AT, |budget| {
-            prepare(declaration, certificate, budget)
-        })?;
-    budget.with_retained_payload(
-        certificate.map_or(0, lc_root::Certificate::retained_bytes),
-        AT,
-        |budget| seal(cas, receipt, declaration, &request, budget),
+    let result: Result<_> = (|| {
+        let (cas, request, receipt) =
+            budget.with_retained_payload(declaration.retained_bytes()?, AT, |budget| {
+                budget.work(1, AT)?;
+                let originals = declaration.originals();
+                let inputs = originals.question.relation().inputs();
+                let count =
+                    u64::try_from(inputs.len()).map_err(|_| AdmissionError::ResourceLimit)?;
+                budget.check(BudgetKind::MatrixEntries, count, AT)?;
+                budget.work(correspondence_remainder(inputs, certificate.is_some())?, AT)?;
+                prepare(declaration, certificate, budget)
+            })?;
+        budget.with_retained_payload(
+            certificate.map_or(0, lc_root::Certificate::retained_bytes),
+            AT,
+            |budget| seal(cas, receipt, declaration, &request, budget),
+        )
+    })();
+    crate::lc_omega::observe_layout(
+        "correspondence",
+        "run",
+        if certificate.is_some() {
+            "replay"
+        } else {
+            "construct"
+        },
+        u64::from(result.is_ok()),
+        "correspondences",
+        result,
     )
+}
+
+/// Price supplied channels and rational endpoints before translation.
+fn correspondence_remainder(inputs: &[crate::LcInput], replay: bool) -> Result<u64> {
+    let count = u64::try_from(inputs.len()).map_err(|_| AdmissionError::ResourceLimit)?;
+    let mut total = count
+        .checked_mul(15)
+        .and_then(|value| value.checked_add(7 + u64::from(replay)))
+        .ok_or(AdmissionError::ResourceLimit)?;
+    for input in inputs {
+        for endpoint in [input.interval().lower(), input.interval().upper()] {
+            if let Some(value) = endpoint.and_then(nrz_cas::ExactConstant::as_rational) {
+                let (numerator, denominator) = value.component_bits();
+                total = total
+                    .checked_add(numerator.div_ceil(8))
+                    .and_then(|value| value.checked_add(denominator.div_ceil(8)))
+                    .ok_or(AdmissionError::ResourceLimit)?;
+            }
+        }
+    }
+    Ok(total)
 }
 
 /// The complete receiving policy is fixed before the first store allocation.
@@ -431,16 +507,12 @@ fn translate(
     active: nrz_cas::limits::Limits,
     budget: &mut Budget,
 ) -> Result<(Cas, lc_root::Request)> {
-    budget.with_work_phase("LC omega correspondence", "shape", |budget| {
-        budget.work(1, AT)
-    })?;
     let original = declaration.originals();
     if original.question.relation().observations() != 0 {
         return Err(AdmissionError::UnsupportedRecipe);
     }
     let limits = policy::receiving(original, active, budget)?;
     budget.check(BudgetKind::StagedPayloadBytes, accounting::STORE, AT)?;
-    accounting::edges(8, budget)?;
     let mut cas = Cas::new(limits)?;
     let request = budget.with_retained_payload(accounting::STORE, AT, |budget| {
         let translated = translation::build(original.question.relation().inputs(), budget)?;
@@ -457,36 +529,43 @@ fn seal(
     expected: &lc_root::Request,
     budget: &mut Budget,
 ) -> Result<LcOmegaCorrespondence> {
-    let live = accounting::STORE
-        + cas.counts().payload_bytes
-        + request_bytes(expected)
-        + size_of::<lc_root::Receipt>() as u64;
-    budget.with_retained_payload(live, AT, |budget| {
-        budget.with_retained_payload(declaration.retained_bytes()?, AT, |budget| {
-            accounting::original(1, budget)?;
-            compare(receipt.request(&cas, budget)?, expected, budget)
-        })?;
-        let declaration = declaration.share(budget)?;
-        budget.with_retained_payload(declaration.retained_bytes()?, AT, |budget| {
-            let retained = size_of::<LcOmegaCorrespondence>() as u64
-                + accounting::STORE
-                + 16
-                + cas.counts().payload_bytes;
-            budget.check(BudgetKind::OutputBytes, retained, AT)?;
-            budget.check(
-                BudgetKind::StagedPayloadBytes,
-                size_of::<Cas>() as u64 + 32,
-                AT,
-            )?;
-            accounting::edges(2, budget)?;
-            accounting::edges(2, budget)?;
-            Ok(LcOmegaCorrespondence {
-                declaration,
-                cas: Rc::new(cas),
-                receipt,
+    let result: Result<_> = {
+        let live = accounting::STORE
+            + cas.counts().payload_bytes
+            + request_bytes(expected)
+            + size_of::<lc_root::Receipt>() as u64;
+        budget.with_retained_payload(live, AT, |budget| {
+            budget.with_retained_payload(declaration.retained_bytes()?, AT, |budget| {
+                compare(receipt.request(&cas, budget)?, expected, budget)
+            })?;
+            let declaration = declaration.share(budget)?;
+            budget.with_retained_payload(declaration.retained_bytes()?, AT, |budget| {
+                let retained = size_of::<LcOmegaCorrespondence>() as u64
+                    + accounting::STORE
+                    + 16
+                    + cas.counts().payload_bytes;
+                budget.check(BudgetKind::OutputBytes, retained, AT)?;
+                budget.check(
+                    BudgetKind::StagedPayloadBytes,
+                    size_of::<Cas>() as u64 + 32,
+                    AT,
+                )?;
+                Ok(LcOmegaCorrespondence {
+                    declaration,
+                    cas: Rc::new(cas),
+                    receipt,
+                })
             })
         })
-    })
+    };
+    crate::lc_omega::observe_layout(
+        "correspondence",
+        "seal",
+        "publish",
+        u64::from(result.is_ok()),
+        "owners",
+        result,
+    )
 }
 
 /// Expected metadata is released after sealing and is not retained by the result.
@@ -500,27 +579,23 @@ const fn request_bytes(request: &lc_root::Request) -> u64 {
 fn compare(
     actual: &lc_root::Request,
     expected: &lc_root::Request,
-    budget: &mut Budget,
+    _budget: &mut Budget,
 ) -> Result<()> {
-    accounting::original(1, budget)?;
     if actual.inputs.len() != expected.inputs.len()
         || actual.constraints.len() != expected.constraints.len()
     {
         return Err(AdmissionError::ValueMismatch);
     }
     for (actual, expected) in handles(actual).zip(handles(expected)) {
-        accounting::original(1, budget)?;
         if actual != expected {
             return Err(AdmissionError::ValueMismatch);
         }
     }
     for (actual, expected) in actual.positions.iter().zip(expected.positions) {
-        accounting::original(1, budget)?;
         if *actual != expected {
             return Err(AdmissionError::ValueMismatch);
         }
     }
-    accounting::original(1, budget)?;
     if actual.arithmetic != expected.arithmetic {
         return Err(AdmissionError::ValueMismatch);
     }

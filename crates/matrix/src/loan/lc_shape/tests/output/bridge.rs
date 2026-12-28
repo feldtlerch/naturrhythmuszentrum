@@ -36,8 +36,8 @@ fn originals<P: Scalar + 'static>() -> TestResult {
     assert_eq!(oracle::staged(false), 67_008);
     let before = s.account.usage().work;
     root.authenticate(&output, &s.registry, &mut s.account.ledger)?;
-    // Three sealed visits plus fixed 5 and seven visits per original position.
-    assert_eq!(s.account.usage().work - before, 3 + 5 + 7 * 5);
+    // Owning comparison prepays the expected inventory before join authentication.
+    assert_eq!(s.account.usage().work - before, 180);
     let certificate = root.certificate(&mut s.account.ledger)?;
     oracle::wire(&certificate.to_bytes(&mut s.account.ledger)?)?;
     drop(root);
@@ -53,7 +53,7 @@ fn originals<P: Scalar + 'static>() -> TestResult {
     assert_eq!(oracle::staged(true), 77_350);
     let before = s.account.usage().work;
     replay.authenticate(&output, &s.registry, &mut s.account.ledger)?;
-    assert_eq!(s.account.usage().work - before, 43);
+    assert_eq!(s.account.usage().work - before, 180);
     assert_eq!(output.specialization_key(), key);
     let mut foreign = ExecutionAccount::new(Budget::new(Limits::default())?)?;
     let before = foreign.usage().work;
@@ -1003,20 +1003,20 @@ fn work_cases(growing: bool, replay: bool) -> (u64, u64, [(u64, u64); 9]) {
     let slot_work = 1;
     let resource = 1;
     let planning = slot_work + resource;
-    let join = planning + 33 * 5 + 31 + current + 2;
-    assert_eq!(join, 400);
-    let exact = 1_017 + binding + join;
-    assert_eq!(exact, if replay { 313_894 } else { 292_914 });
-    let constructed = 2 + 1_017 + binding;
-    let native = 1_017 + binding + 305;
+    let join = planning + 33 * 5 + 31 + current + 2 + 137;
+    assert_eq!(join, 537);
+    let exact = 1_626 + binding + join;
+    assert_eq!(exact, if replay { 313_898 } else { 292_917 });
+    let constructed = 2 + 1_626 + binding;
+    let native = 1_626 + binding + 442;
     // Ceiling and completed prefix: cheap prepayment, token, CAS, sealed auth,
     // native agreement prepayment, debit scan, resource scan, capture bulk, success.
     let cases = [
         (1, 0),
-        (2 + 1_017 - 1, 2 + 1_017 - 2),
+        (2 + 1_626 - 1, 2 + 1_626 - 32),
         (constructed - 1, constructed - 2),
         (constructed + 2, constructed + 2),
-        (constructed + 43 + 44, constructed + 43),
+        (constructed + 180 + 44, constructed + 180),
         (native + 3 + slot_work - 1, native + 3),
         (
             native + 3 + slot_work + resource - 1,
@@ -1135,7 +1135,7 @@ fn revision_refusal<P: Scalar + 'static>() -> TestResult {
     ));
     assert_eq!(
         s.account.usage().work - before,
-        oracle::token_work() + oracle::work(false) + 305 + 3 + 1
+        oracle::token_work() + oracle::work(false) + 442 + 3 + 1
     );
     assert_eq!(s.heap.loans.debits.len(), 84);
     assert_eq!(crate::loan::fault::Injection::attempts(), 0);

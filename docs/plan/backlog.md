@@ -358,7 +358,7 @@ Implement (`sec:nrz:work-observation-bindings-admission`) across the 15 local si
 
 **Step (Implement LC omega symbolic Work)** · `step:nrz:backlog-work-lc-omega-pilot`
 
-Implement (`sec:nrz:work-observation-lc-omega`) across its 29 direct sites with explicit admission, comparison, correspondence and source-substitution owners. Retire shared micro-debit sinks only after all callers have an owner; preserve charged children, callback and overlap contracts and concrete storage ceilings. Reconcile the named bindings/matrix figures and guides under (`rule:nrz:reviewed-figure-changes`), retire diagnostic layout pins, and verify the three focused control groups with mirrored observations. A shared originals-measure helper keeps borrowed and owning tariffs consistent. Proceed in parallel with LC closing without adding a prerequisite.
+Completed: The 29 direct sites use checked symbolic admission, comparison, correspondence and source-substitution tariffs under (`sec:nrz:work-observation-lc-omega`). Shared micro-debit sinks are retired after all callers acquire direct owners; charged children, callback and overlap contracts and concrete storage ceilings remain. Bindings and matrix figures and guides are reconciled under (`rule:nrz:reviewed-figure-changes`), diagnostic layout pins are retired, and three control groups cover refusal, identity, storage and observation independence. A shared originals-measure helper keeps borrowed and owning tariffs consistent. This adds no LC closing prerequisite.
 
 **Step (Implement trigonometric lowering symbolic Work)** · `step:nrz:backlog-work-trig-lowering-pilot`
 

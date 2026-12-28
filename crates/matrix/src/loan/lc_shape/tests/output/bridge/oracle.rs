@@ -47,9 +47,12 @@ const EDGES: [u64; 44] = [
 pub(super) fn token_work() -> u64 {
     // One-minus-zero, plus one, and small components use the same 26 one-limb
     // tariffs as the separate zero-cycle fixture; all integers fit one limb.
-    let physical = 1 + 1 + 2 + 5 + 5 * 2 * 3 + 1 + 1 + 3 + (13 + 12 + 1) * 32;
-    let total = 1 + 2 + 10 + 4 + 5 * (1 + 12) + 45 + 10 + physical + 2 + 2;
-    assert_eq!(total, 1_017);
+    let pairs = 5;
+    let descriptor_extent = 747;
+    let physical = 1 + 7 * pairs + 11 + descriptor_extent;
+    let exact_cycle = 26 * 32;
+    let total = physical + exact_cycle;
+    assert_eq!(total, 1_626);
     total
 }
 
@@ -88,11 +91,12 @@ pub(super) fn work(replay: bool) -> u64 {
     assert_eq!((n, i, b), (44, 141, 16));
     let registered =
         1 + n + i + b + u64::from(replay) * (2 * wire + 296) + syntax + (wire + 3) + 256 + 5 + 1;
-    // Adapter: four extra nodes, six operand visits, eight allocation/cleanup
-    // visits and eight returned-handle edge visits add 26 to the source inventory821.
-    // Three ledger owner registration visits replace absent-owner scans.
-    let total = 847 + rational_pool + rational_match + admission() + registered + 3;
-    assert_eq!(total, if replay { 312_477 } else { 291_497 });
+    // The supplied-header charge is 102 for construction and 103 for replay.
+    // Charged rational, CAS admission and registered-service children remain separate.
+    // Three ledger owner registration visits complete this bridge boundary.
+    let total =
+        104 + u64::from(replay) + rational_pool + rational_match + admission() + registered + 3;
+    assert_eq!(total, if replay { 311_735 } else { 290_754 });
     total
 }
 

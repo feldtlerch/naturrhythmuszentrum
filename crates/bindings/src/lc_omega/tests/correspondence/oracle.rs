@@ -74,8 +74,9 @@ pub(super) fn work(replay: bool) -> u64 {
     let registered =
         root_tariff + u64::from(replay) * (2 * wire + 296) + syntax + (wire + 3) + 256 + 5 + 1;
     // Five owner registration visits replace the prior absent-owner scans.
-    let total = 821 + rational_pool + rational_match + admission() + registered + 3;
-    assert_eq!(total, if replay { 299_691 } else { 279_157 });
+    let total =
+        102 + u64::from(replay) + rational_pool + rational_match + admission() + registered + 3;
+    assert_eq!(total, if replay { 298_973 } else { 278_438 });
     total
 }
 
