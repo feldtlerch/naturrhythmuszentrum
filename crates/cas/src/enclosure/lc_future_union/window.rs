@@ -89,6 +89,23 @@ pub(crate) fn check_outer_full_window(
     pi: &CheckedPiBounds,
     budget: &mut Budget,
 ) -> Result<PendingOuterWindow, Fault> {
+    let mut copies = super::faces::FaceCopyCounts::default();
+    let result =
+        budget.with_work_phase("future union faces", "check outer full window", |budget| {
+            check_outer_full_window_owned(cas, input, pi, budget, &mut copies)
+        });
+    super::faces::emit_copy_observations("check outer full window", &copies, &result, true, false);
+    result
+}
+
+/// Execute the direct copies accounted by this phase owner.
+fn check_outer_full_window_owned(
+    cas: &Cas,
+    input: &RayPieceInput<'_>,
+    pi: &CheckedPiBounds,
+    budget: &mut Budget,
+    copies: &mut super::faces::FaceCopyCounts,
+) -> Result<PendingOuterWindow, Fault> {
     budget.work(1, AT)?;
     if input.children.len() != 1 || input.expected.len() != 1 {
         return Err(invalid());
@@ -96,8 +113,8 @@ pub(crate) fn check_outer_full_window(
     let faces = check_ray_piece(cas, input, pi, budget)?;
     check_all_faces_full(&faces, budget)?;
     Ok(PendingOuterWindow {
-        start: copy_endpoint(input.start, budget)?,
-        end: copy_endpoint(input.end, budget)?,
+        start: copy_endpoint(input.start, budget, &mut copies.endpoints)?,
+        end: copy_endpoint(input.end, budget, &mut copies.endpoints)?,
         child: input.children[0].clone(),
         faces,
     })

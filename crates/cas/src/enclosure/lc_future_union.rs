@@ -121,6 +121,25 @@ pub(crate) fn authenticated_ray_lines(
     pi: &CheckedPiBounds,
     budget: &mut Budget,
 ) -> Result<Vec<[EndpointLine; 2]>, Fault> {
+    let mut copies = faces::FaceCopyCounts::default();
+    let result =
+        budget.with_work_phase("future union faces", "authenticated ray lines", |budget| {
+            authenticated_ray_lines_owned(cas, expected, children, start, pi, budget, &mut copies)
+        });
+    faces::emit_copy_observations("authenticated ray lines", &copies, &result, true, true);
+    result
+}
+
+/// Execute the direct copies accounted by this phase owner.
+fn authenticated_ray_lines_owned(
+    cas: &Cas,
+    expected: &[FutureRayRequest],
+    children: &[CheckedFutureRay],
+    start: &PiAffine,
+    pi: &CheckedPiBounds,
+    budget: &mut Budget,
+    copies: &mut faces::FaceCopyCounts,
+) -> Result<Vec<[EndpointLine; 2]>, Fault> {
     budget.work(1, AT)?;
     if expected.is_empty() || expected.len() != children.len() {
         return Err(invalid());
@@ -152,7 +171,11 @@ pub(crate) fn authenticated_ray_lines(
         if !question.same_charged(child_original, budget)? {
             return Err(invalid());
         }
-        let reference = PiAffine::rational(copy_coefficient(&question.reference, budget)?);
+        let reference = PiAffine::rational(copy_coefficient(
+            &question.reference,
+            budget,
+            &mut copies.coefficients,
+        )?);
         if reference.compare(start, pi, budget)? == Ordering::Greater {
             return Err(invalid());
         }
@@ -169,8 +192,8 @@ pub(crate) fn authenticated_ray_lines(
                 return Err(Fault::invalid(InvalidCode::PendingPremise, AT));
             }
             pair.push(EndpointLine {
-                intercept: copy_endpoint(&vertex.point[1], budget)?,
-                slope: copy_coefficient(&vertex.point[0].base, budget)?,
+                intercept: copy_endpoint(&vertex.point[1], budget, &mut copies.endpoints)?,
+                slope: copy_coefficient(&vertex.point[0].base, budget, &mut copies.coefficients)?,
             });
         }
         lines.push(pair.try_into().map_err(|_| invalid())?);
@@ -245,6 +268,24 @@ pub(super) fn check_source_metadata(
     pi: &CheckedPiBounds,
     budget: &mut Budget,
 ) -> Result<(), Fault> {
+    let mut copies = faces::FaceCopyCounts::default();
+    let result = budget.with_work_phase("future union faces", "check source metadata", |budget| {
+        check_source_metadata_owned(root, expected_child, map, start, pi, budget, &mut copies)
+    });
+    faces::emit_copy_observations("check source metadata", &copies, &result, false, true);
+    result
+}
+
+/// Execute the direct copies accounted by this phase owner.
+fn check_source_metadata_owned(
+    root: &FutureRayRequest,
+    expected_child: &FutureRayRequest,
+    map: IdentitySourceMap,
+    start: &PiAffine,
+    pi: &CheckedPiBounds,
+    budget: &mut Budget,
+    copies: &mut faces::FaceCopyCounts,
+) -> Result<(), Fault> {
     budget.work(1, AT)?;
     let original = root
         .branches
@@ -292,14 +333,22 @@ pub(super) fn check_source_metadata(
     if root.reference.compare(&expected_child.reference, budget)? == Ordering::Less {
         return Err(invalid());
     }
-    let original_reference = PiAffine::rational(copy_coefficient(&root.reference, budget)?);
+    let original_reference = PiAffine::rational(copy_coefficient(
+        &root.reference,
+        budget,
+        &mut copies.coefficients,
+    )?);
     if original_reference.compare(&root.safe_reference, pi, budget)? == Ordering::Greater
         && !root.narrowed
     {
         return Err(invalid());
     }
     for reference in [&root.reference, &expected_child.reference] {
-        let lower = PiAffine::rational(copy_coefficient(reference, budget)?);
+        let lower = PiAffine::rational(copy_coefficient(
+            reference,
+            budget,
+            &mut copies.coefficients,
+        )?);
         if lower.compare(start, pi, budget)? == Ordering::Greater {
             return Err(invalid());
         }

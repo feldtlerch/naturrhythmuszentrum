@@ -169,8 +169,73 @@ pub(super) const fn invalid() -> Fault {
     Fault::invalid(InvalidCode::UnsupportedCertificate, AT)
 }
 
-/// Copy a bounded exact endpoint after charging its logical retained bytes.
-pub(super) fn copy_endpoint(value: &PiAffine, budget: &mut Budget) -> Result<PiAffine, Fault> {
+/// Round one rational component to bytes for the symbolic copy price.
+fn component_bytes(bits: u64) -> Result<u64, Fault> {
+    bits.checked_add(7)
+        .map(|rounded| rounded / 8)
+        .ok_or_else(|| Fault::capacity(BudgetKind::Work, AT))
+}
+
+/// Count the two rational components without a minimum-one adjustment.
+fn rational_copy_bytes(value: &Rational) -> Result<u64, Fault> {
+    let (numerator, denominator) = value.component_bits();
+    component_bytes(numerator)?
+        .checked_add(component_bytes(denominator)?)
+        .ok_or_else(|| Fault::capacity(BudgetKind::Work, AT))
+}
+
+/// Count successful direct face copies in one phase.
+#[derive(Default)]
+pub(super) struct FaceCopyCounts {
+    /// Successfully copied endpoints.
+    pub(super) endpoints: u64,
+    /// Successfully copied coefficients.
+    pub(super) coefficients: u64,
+}
+
+/// Report completed copies and refused prefixes at the phase boundary.
+pub(super) fn emit_copy_observations<T>(
+    operation: &'static str,
+    copies: &FaceCopyCounts,
+    result: &Result<T, Fault>,
+    endpoints: bool,
+    coefficients: bool,
+) {
+    for (enabled, action, count, unit) in [
+        (endpoints, "endpoint-copy", copies.endpoints, "endpoints"),
+        (
+            coefficients,
+            "coefficient-copy",
+            copies.coefficients,
+            "coefficients",
+        ),
+    ] {
+        if enabled {
+            tracing::event!(
+                name: "nrz.layout",
+                target: "nrz::work",
+                tracing::Level::TRACE,
+                family = "cas.future-union-faces",
+                operation,
+                tariff_revision = 1_u64,
+                phase = "copy",
+                action,
+                count,
+                unit,
+                outcome = if result.is_ok() { "completed" } else { "refused" },
+                complete = true,
+                loss = false
+            );
+        }
+    }
+}
+
+/// Copy a bounded exact endpoint after concrete storage admission.
+pub(super) fn copy_endpoint(
+    value: &PiAffine,
+    budget: &mut Budget,
+    copied: &mut u64,
+) -> Result<PiAffine, Fault> {
     let mut bytes = size_of::<PiAffine>() as u64;
     for rational in [&value.base, &value.pi] {
         let (numerator, denominator) = rational.component_bits();
@@ -180,30 +245,35 @@ pub(super) fn copy_endpoint(value: &PiAffine, budget: &mut Budget) -> Result<PiA
             .ok_or_else(|| Fault::capacity(BudgetKind::StagedPayloadBytes, AT))?;
     }
     budget.check(BudgetKind::StagedPayloadBytes, bytes, AT)?;
-    budget.work(
-        bytes
-            .checked_add(2)
-            .ok_or_else(|| Fault::capacity(BudgetKind::Work, AT))?,
-        AT,
-    )?;
-    Ok(value.clone())
+    let work = rational_copy_bytes(&value.base)?
+        .checked_add(rational_copy_bytes(&value.pi)?)
+        .and_then(|bytes| bytes.checked_add(4))
+        .ok_or_else(|| Fault::capacity(BudgetKind::Work, AT))?;
+    budget.work(work, AT)?;
+    let retained = value.clone();
+    *copied += 1;
+    Ok(retained)
 }
 
-/// Copy a bounded rational coefficient with its logical retained bytes.
-pub(super) fn copy_coefficient(value: &Rational, budget: &mut Budget) -> Result<Rational, Fault> {
+/// Copy a bounded rational coefficient after concrete storage admission.
+pub(super) fn copy_coefficient(
+    value: &Rational,
+    budget: &mut Budget,
+    copied: &mut u64,
+) -> Result<Rational, Fault> {
     let (numerator, denominator) = value.component_bits();
     let bytes = (size_of::<Rational>() as u64)
         .checked_add(numerator.div_ceil(8))
         .and_then(|value| value.checked_add(denominator.div_ceil(8)))
         .ok_or_else(|| Fault::capacity(BudgetKind::StagedPayloadBytes, AT))?;
     budget.check(BudgetKind::StagedPayloadBytes, bytes, AT)?;
-    budget.work(
-        bytes
-            .checked_add(2)
-            .ok_or_else(|| Fault::capacity(BudgetKind::Work, AT))?,
-        AT,
-    )?;
-    Ok(value.clone())
+    let work = rational_copy_bytes(value)?
+        .checked_add(3)
+        .ok_or_else(|| Fault::capacity(BudgetKind::Work, AT))?;
+    budget.work(work, AT)?;
+    let retained = value.clone();
+    *copied += 1;
+    Ok(retained)
 }
 
 /// Verify an outward finite set of exact wrap bands for one bounded image.
@@ -447,6 +517,22 @@ fn faces_at(
     pi: &CheckedPiBounds,
     budget: &mut Budget,
 ) -> Result<Faces, Fault> {
+    let mut copies = FaceCopyCounts::default();
+    let result = budget.with_work_phase("future union faces", "faces at", |budget| {
+        faces_at_owned(images, time, pi, budget, &mut copies)
+    });
+    emit_copy_observations("faces at", &copies, &result, true, false);
+    result
+}
+
+/// Execute the direct copies accounted by this phase owner.
+fn faces_at_owned(
+    images: &[ImageLine],
+    time: &PiAffine,
+    pi: &CheckedPiBounds,
+    budget: &mut Budget,
+    copies: &mut FaceCopyCounts,
+) -> Result<Faces, Fault> {
     budget.work(1, AT)?;
     let max_endpoints = images
         .len()
@@ -506,7 +592,10 @@ fn faces_at(
                 }
             }
             if slot < endpoints.len() || !endpoints.contains(endpoint) {
-                endpoints.insert(slot, copy_endpoint(endpoint, budget)?);
+                endpoints.insert(
+                    slot,
+                    copy_endpoint(endpoint, budget, &mut copies.endpoints)?,
+                );
             }
         }
     }
@@ -538,6 +627,21 @@ fn raw_lines(
     line_count: usize,
     budget: &mut Budget,
 ) -> Result<Vec<EndpointLine>, Fault> {
+    let mut copies = FaceCopyCounts::default();
+    let result = budget.with_work_phase("future union faces", "raw lines", |budget| {
+        raw_lines_owned(images, line_count, budget, &mut copies)
+    });
+    emit_copy_observations("raw lines", &copies, &result, true, true);
+    result
+}
+
+/// Execute the direct copies accounted by this phase owner.
+fn raw_lines_owned(
+    images: &[ImageLine],
+    line_count: usize,
+    budget: &mut Budget,
+    copies: &mut FaceCopyCounts,
+) -> Result<Vec<EndpointLine>, Fault> {
     let mut lines = Vec::new();
     lines
         .try_reserve_exact(line_count)
@@ -550,7 +654,7 @@ fn raw_lines(
     lines.push(EndpointLine {
         intercept: PiAffine {
             base: Rational::zero(),
-            pi: copy_coefficient(&two, budget)?,
+            pi: copy_coefficient(&two, budget, &mut copies.coefficients)?,
         },
         slope: Rational::zero(),
     });
@@ -560,8 +664,8 @@ fn raw_lines(
         }
         for line in [&image.lower, &image.upper] {
             lines.push(EndpointLine {
-                intercept: copy_endpoint(&line.intercept, budget)?,
-                slope: copy_coefficient(&line.slope, budget)?,
+                intercept: copy_endpoint(&line.intercept, budget, &mut copies.endpoints)?,
+                slope: copy_coefficient(&line.slope, budget, &mut copies.coefficients)?,
             });
         }
         let next_turn = image.k.add(&Rational::one(), budget)?;
@@ -572,7 +676,7 @@ fn raw_lines(
         for line in [&image.lower, &image.upper] {
             lines.push(EndpointLine {
                 intercept: line.intercept.sub(&band_low, budget)?,
-                slope: copy_coefficient(&line.slope, budget)?,
+                slope: copy_coefficient(&line.slope, budget, &mut copies.coefficients)?,
             });
         }
         for turn in [&image.k, &next_turn] {
@@ -687,6 +791,23 @@ fn open_gap_line(
     pi: &CheckedPiBounds,
     budget: &mut Budget,
 ) -> Result<EndpointLine, Fault> {
+    let mut copies = FaceCopyCounts::default();
+    let result = budget.with_work_phase("future union faces", "open gap line", |budget| {
+        open_gap_line_owned(lines, gap, sample, pi, budget, &mut copies)
+    });
+    emit_copy_observations("open gap line", &copies, &result, true, true);
+    result
+}
+
+/// Execute the direct copies accounted by this phase owner.
+fn open_gap_line_owned(
+    lines: &[EndpointLine],
+    gap: &GapWitness,
+    sample: &PiAffine,
+    pi: &CheckedPiBounds,
+    budget: &mut Budget,
+    copies: &mut FaceCopyCounts,
+) -> Result<EndpointLine, Fault> {
     let mut lower: Option<(&EndpointLine, PiAffine)> = None;
     let mut upper: Option<(&EndpointLine, PiAffine)> = None;
     for line in lines {
@@ -694,8 +815,8 @@ fn open_gap_line(
         match value.compare(&gap.phase, pi, budget)? {
             Ordering::Equal if gap.face % 2 == 0 => {
                 return Ok(EndpointLine {
-                    intercept: copy_endpoint(&line.intercept, budget)?,
-                    slope: copy_coefficient(&line.slope, budget)?,
+                    intercept: copy_endpoint(&line.intercept, budget, &mut copies.endpoints)?,
+                    slope: copy_coefficient(&line.slope, budget, &mut copies.coefficients)?,
                 });
             }
             Ordering::Less => {
@@ -731,10 +852,12 @@ fn open_gap_line(
                 .add(&high.intercept, budget)?
                 .div(&two, budget)?,
             budget,
+            &mut copies.endpoints,
         )?,
         slope: copy_coefficient(
             &low.slope.add(&high.slope, budget)?.div(&two, budget)?,
             budget,
+            &mut copies.coefficients,
         )?,
     })
 }
@@ -755,6 +878,24 @@ fn check_piece(
     cuts: &[PiAffine],
     pi: &CheckedPiBounds,
     budget: &mut Budget,
+) -> Result<PieceFaces, Fault> {
+    let mut copies = FaceCopyCounts::default();
+    let result = budget.with_work_phase("future union faces", "check piece", |budget| {
+        check_piece_owned(images, start, end, cuts, pi, budget, &mut copies)
+    });
+    emit_copy_observations("check piece", &copies, &result, true, false);
+    result
+}
+
+/// Execute the direct copies accounted by this phase owner.
+fn check_piece_owned(
+    images: &[ImageLine],
+    start: &PiAffine,
+    end: &PiAffine,
+    cuts: &[PiAffine],
+    pi: &CheckedPiBounds,
+    budget: &mut Budget,
+    copies: &mut FaceCopyCounts,
 ) -> Result<PieceFaces, Fault> {
     budget.work(1, AT)?;
     if cuts.first() != Some(start) || cuts.last() != Some(end) {
@@ -796,10 +937,10 @@ fn check_piece(
             for gap in &faces.gaps {
                 budget.work(1, AT)?;
                 singleton_gaps.push(TimeGapWitness {
-                    at: copy_endpoint(cut, budget)?,
+                    at: copy_endpoint(cut, budget, &mut copies.endpoints)?,
                     gap: GapWitness {
                         face: gap.face,
-                        phase: copy_endpoint(&gap.phase, budget)?,
+                        phase: copy_endpoint(&gap.phase, budget, &mut copies.endpoints)?,
                     },
                 });
             }
@@ -827,8 +968,8 @@ fn check_piece(
                                 Err(fault) => return Err(fault),
                             };
                             open_gaps.push(OpenTimeGapWitness {
-                                start: copy_endpoint(cut, budget)?,
-                                end: copy_endpoint(next, budget)?,
+                                start: copy_endpoint(cut, budget, &mut copies.endpoints)?,
+                                end: copy_endpoint(next, budget, &mut copies.endpoints)?,
                                 phase,
                                 sample_face: gap.face,
                             });
@@ -863,6 +1004,22 @@ pub(super) fn checked_lines_piece(
     window: &PieceWindow<'_>,
     pi: &CheckedPiBounds,
     budget: &mut Budget,
+) -> Result<PieceFaces, Fault> {
+    let mut copies = FaceCopyCounts::default();
+    let result = budget.with_work_phase("future union faces", "checked lines piece", |budget| {
+        checked_lines_piece_owned(lines, window, pi, budget, &mut copies)
+    });
+    emit_copy_observations("checked lines piece", &copies, &result, true, true);
+    result
+}
+
+/// Execute the direct copies accounted by this phase owner.
+fn checked_lines_piece_owned(
+    lines: &[[EndpointLine; 2]],
+    window: &PieceWindow<'_>,
+    pi: &CheckedPiBounds,
+    budget: &mut Budget,
+    copies: &mut FaceCopyCounts,
 ) -> Result<PieceFaces, Fault> {
     let PieceWindow {
         wraps,
@@ -927,18 +1084,18 @@ pub(super) fn checked_lines_piece(
         .try_reserve_exact(usize::try_from(total).map_err(|_| invalid())?)
         .map_err(|_| Fault::allocation(AT))?;
     for ((pair, range), count) in lines.iter().zip(wraps.iter()).zip(counts) {
-        let mut k = copy_coefficient(&range.first, budget)?;
+        let mut k = copy_coefficient(&range.first, budget, &mut copies.coefficients)?;
         for _ in 0..count {
             images.push(ImageLine {
                 lower: EndpointLine {
-                    intercept: copy_endpoint(&pair[0].intercept, budget)?,
-                    slope: copy_coefficient(&pair[0].slope, budget)?,
+                    intercept: copy_endpoint(&pair[0].intercept, budget, &mut copies.endpoints)?,
+                    slope: copy_coefficient(&pair[0].slope, budget, &mut copies.coefficients)?,
                 },
                 upper: EndpointLine {
-                    intercept: copy_endpoint(&pair[1].intercept, budget)?,
-                    slope: copy_coefficient(&pair[1].slope, budget)?,
+                    intercept: copy_endpoint(&pair[1].intercept, budget, &mut copies.endpoints)?,
+                    slope: copy_coefficient(&pair[1].slope, budget, &mut copies.coefficients)?,
                 },
-                k: copy_coefficient(&k, budget)?,
+                k: copy_coefficient(&k, budget, &mut copies.coefficients)?,
                 owns_lower: true,
                 owns_upper: true,
                 // A child Lift reaches its own source. The original source map
@@ -1039,6 +1196,21 @@ fn gap_witnesses(
     statuses: &[FaceStatus],
     budget: &mut Budget,
 ) -> Result<Vec<GapWitness>, Fault> {
+    let mut copies = FaceCopyCounts::default();
+    let result = budget.with_work_phase("future union faces", "gap witnesses", |budget| {
+        gap_witnesses_owned(endpoints, statuses, budget, &mut copies)
+    });
+    emit_copy_observations("gap witnesses", &copies, &result, true, false);
+    result
+}
+
+/// Execute the direct copies accounted by this phase owner.
+fn gap_witnesses_owned(
+    endpoints: &[PiAffine],
+    statuses: &[FaceStatus],
+    budget: &mut Budget,
+    copies: &mut FaceCopyCounts,
+) -> Result<Vec<GapWitness>, Fault> {
     budget.work(
         (statuses.len() as u64)
             .checked_mul(2)
@@ -1084,7 +1256,7 @@ fn gap_witnesses(
         budget.work(2, AT)?;
         let endpoint = &endpoints[face / 2];
         let phase = if face % 2 == 0 {
-            copy_endpoint(endpoint, budget)?
+            copy_endpoint(endpoint, budget, &mut copies.endpoints)?
         } else {
             endpoint
                 .add(&endpoints[face / 2 + 1], budget)?
@@ -1155,6 +1327,235 @@ mod tests {
             pi: Rational::from_ratio(2, 1, b)?,
         });
         Ok(points)
+    }
+
+    /// Exact face-copy tariffs preserve geometry and storage refusal order.
+    /// ´test:unit:lc-future-union-face-copy-boundaries´
+    #[test]
+    fn face_copy_boundaries() -> TestResult {
+        use super::{AT, copy_coefficient, copy_endpoint};
+        use crate::FaultKind;
+        use crate::budget::BudgetKind;
+        use std::mem::size_of;
+
+        let mut construction = budget()?;
+        let zero = Rational::zero();
+        let nonzero = Rational::from_ratio(3, 5, &mut construction)?;
+        let point = PiAffine {
+            base: zero.clone(),
+            pi: nonzero.clone(),
+        };
+        let endpoint_price = 7;
+        let coefficient_price = 5;
+        for (price, copy) in [(endpoint_price, true), (coefficient_price, false)] {
+            let mut exact = Budget::new(Limits {
+                work: 7 + price,
+                ..Limits::blind_cubic()
+            })?;
+            exact.work(7, AT)?;
+            if copy {
+                let retained = copy_endpoint(&point, &mut exact, &mut 0_u64)?;
+                assert_eq!(retained.base, point.base);
+                assert_eq!(retained.pi, point.pi);
+            } else {
+                assert_eq!(copy_coefficient(&nonzero, &mut exact, &mut 0_u64)?, nonzero);
+            }
+            assert_eq!(exact.usage().work, 7 + price);
+
+            let mut short = Budget::new(Limits {
+                work: 6 + price,
+                ..Limits::blind_cubic()
+            })?;
+            short.work(7, AT)?;
+            let refusal = if copy {
+                copy_endpoint(&point, &mut short, &mut 0_u64).map(|_| ())
+            } else {
+                copy_coefficient(&nonzero, &mut short, &mut 0_u64).map(|_| ())
+            };
+            assert!(refusal.is_err_and(|fault| matches!(
+                fault.kind,
+                FaultKind::Exhausted {
+                    budget: BudgetKind::Work,
+                    ..
+                }
+            )));
+            assert_eq!(short.usage().work, 7);
+        }
+
+        let mut endpoint_storage = Budget::new(Limits {
+            staged_payload_bytes: size_of::<PiAffine>() as u64 - 1,
+            ..Limits::blind_cubic()
+        })?;
+        assert!(
+            copy_endpoint(&point, &mut endpoint_storage, &mut 0_u64).is_err_and(|fault| matches!(
+                fault.kind,
+                FaultKind::Exhausted {
+                    budget: BudgetKind::StagedPayloadBytes,
+                    ..
+                }
+            ))
+        );
+        assert_eq!(endpoint_storage.usage().work, 0);
+        let mut coefficient_storage = Budget::new(Limits {
+            staged_payload_bytes: size_of::<Rational>() as u64 - 1,
+            ..Limits::blind_cubic()
+        })?;
+        assert!(copy_coefficient(&nonzero, &mut coefficient_storage, &mut 0_u64).is_err());
+        assert_eq!(coefficient_storage.usage().work, 0);
+
+        let zero_point = PiAffine::rational(zero.clone());
+        let mut zero_endpoint = budget()?;
+        let retained = copy_endpoint(&zero_point, &mut zero_endpoint, &mut 0_u64)?;
+        assert_eq!(retained.base, zero);
+        assert_eq!(retained.pi, zero);
+        assert_eq!(zero_endpoint.usage().work, 6);
+        let mut zero_coefficient = budget()?;
+        assert_eq!(
+            copy_coefficient(&zero, &mut zero_coefficient, &mut 0_u64)?,
+            zero
+        );
+        assert_eq!(zero_coefficient.usage().work, 4);
+
+        Ok(())
+    }
+
+    /// The copy events report completed records and refused prefixes.
+    /// ´test:unit:lc-future-union-face-copy-layout-fields´
+    #[expect(clippy::too_many_lines, reason = "checks the complete event contract")]
+    #[test]
+    fn face_copy_layout_fields() -> TestResult {
+        use std::collections::BTreeMap;
+        use std::sync::{Arc, Mutex};
+        use tracing::field::{Field, Visit};
+        use tracing::span::{Attributes, Id, Record};
+        use tracing::subscriber::Interest;
+        use tracing::{Event, Metadata, Subscriber};
+
+        struct Fields(BTreeMap<String, String>);
+        impl Visit for Fields {
+            fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+                self.0.insert(field.name().to_owned(), format!("{value:?}"));
+            }
+        }
+        struct Recorder(Arc<Mutex<Vec<BTreeMap<String, String>>>>);
+        impl Subscriber for Recorder {
+            fn register_callsite(&self, metadata: &'static Metadata<'static>) -> Interest {
+                if self.enabled(metadata) {
+                    Interest::sometimes()
+                } else {
+                    Interest::never()
+                }
+            }
+            fn enabled(&self, metadata: &Metadata<'_>) -> bool {
+                metadata.target() == "nrz::work" && metadata.name() == "nrz.layout"
+            }
+            fn new_span(&self, _: &Attributes<'_>) -> Id {
+                Id::from_u64(1)
+            }
+            fn record(&self, _: &Id, _: &Record<'_>) {}
+            fn record_follows_from(&self, _: &Id, _: &Id) {}
+            fn event(&self, event: &Event<'_>) {
+                let mut fields = Fields(BTreeMap::new());
+                event.record(&mut fields);
+                self.0
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(fields.0);
+            }
+            fn enter(&self, _: &Id) {}
+            fn exit(&self, _: &Id) {}
+        }
+
+        let guard = crate::testing::work_trace::dispatcher_guard();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        tracing::subscriber::with_default(Recorder(Arc::clone(&seen)), || -> TestResult {
+            tracing::callsite::rebuild_interest_cache();
+            let point = PiAffine::rational(Rational::zero());
+            for limit in [100, 6, 0] {
+                let mut copies = super::FaceCopyCounts::default();
+                let mut ledger = Budget::new(Limits {
+                    work: limit,
+                    ..Limits::blind_cubic()
+                })?;
+                let result =
+                    ledger.with_work_phase("future union faces", "sample phase", |budget| {
+                        for _ in 0..2 {
+                            super::copy_endpoint(&point, budget, &mut copies.endpoints)?;
+                            super::copy_coefficient(
+                                &Rational::zero(),
+                                budget,
+                                &mut copies.coefficients,
+                            )?;
+                        }
+                        Ok(())
+                    });
+                super::emit_copy_observations("sample phase", &copies, &result, true, true);
+            }
+            Ok(())
+        })?;
+        let events = seen
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert_eq!(events.len(), 6);
+        for (fields, (action, unit, count, outcome)) in events.iter().zip([
+            ("endpoint-copy", "endpoints", "2", "completed"),
+            ("coefficient-copy", "coefficients", "2", "completed"),
+            ("endpoint-copy", "endpoints", "1", "refused"),
+            ("coefficient-copy", "coefficients", "0", "refused"),
+            ("endpoint-copy", "endpoints", "0", "refused"),
+            ("coefficient-copy", "coefficients", "0", "refused"),
+        ]) {
+            for (name, value) in [
+                ("family", "cas.future-union-faces"),
+                ("operation", "sample phase"),
+                ("phase", "copy"),
+                ("action", action),
+                ("unit", unit),
+                ("outcome", outcome),
+            ] {
+                assert!(
+                    fields
+                        .get(name)
+                        .is_some_and(|actual| actual.contains(value))
+                );
+            }
+            for (name, value) in [
+                ("tariff_revision", "1"),
+                ("count", count),
+                ("complete", "true"),
+                ("loss", "false"),
+            ] {
+                assert_eq!(fields.get(name).map(String::as_str), Some(value));
+            }
+        }
+        drop(events);
+        drop(guard);
+        for limit in [0, 6, 100] {
+            let run = || -> Result<(bool, u64), Box<dyn std::error::Error>> {
+                let point = PiAffine::rational(Rational::zero());
+                let mut ledger = Budget::new(Limits {
+                    work: limit,
+                    ..Limits::blind_cubic()
+                })?;
+                let mut copies = super::FaceCopyCounts::default();
+                let result =
+                    ledger.with_work_phase("future union faces", "sample phase", |budget| {
+                        for _ in 0..2 {
+                            super::copy_endpoint(&point, budget, &mut copies.endpoints)?;
+                        }
+                        Ok(())
+                    });
+                super::emit_copy_observations("sample phase", &copies, &result, true, false);
+                Ok((result.is_ok(), ledger.usage().work))
+            };
+            let (enabled, report) = crate::testing::work_trace::observed(1024, run);
+            assert_eq!(
+                enabled?,
+                crate::testing::work_trace::without_observation(run)?
+            );
+            assert!(report.complete);
+        }
+        Ok(())
     }
 
     /// ´test:unit:lc-future-union-independent-angular-faces´

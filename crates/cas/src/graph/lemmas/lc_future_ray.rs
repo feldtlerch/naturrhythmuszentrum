@@ -359,7 +359,7 @@ mod tests {
         let begin = PiAffine::rational(crate::Rational::from_ratio(10, 1, &mut budget()?)?);
         let mut measured = budget()?;
         let tail = check_outer_growth_tail(&cas, &request, &checked, &begin, &pi, &mut measured)?;
-        assert_eq!(measured.usage().work, 13_954);
+        assert_eq!(measured.usage().work, 13_457);
         assert_eq!(tail.begin(), &begin);
         assert_eq!(tail.child().handle(), checked.handle());
         crate::enclosure::lc_future_union::growth::check_tail_after_root(
@@ -379,7 +379,7 @@ mod tests {
                 == crate::FaultKind::Invalid(crate::InvalidCode::UnsupportedCertificate))
         );
         let mut one_below = Budget::new(Limits {
-            work: 13_953,
+            work: 13_456,
             ..Limits::blind_cubic()
         })?;
         assert!(matches!(
@@ -388,8 +388,8 @@ mod tests {
                 .kind,
             crate::FaultKind::Exhausted {
                 budget: BudgetKind::Work,
-                limit: 13_953,
-                needed: 13_954,
+                limit: 13_456,
+                needed: 13_457,
                 ..
             }
         ));

@@ -812,6 +812,20 @@ fn copy_source_maps(
     maps: &[SourceCellMap],
     budget: &mut Budget,
 ) -> Result<Vec<SourceCellMap>, Fault> {
+    let mut copies = super::faces::FaceCopyCounts::default();
+    let result = budget.with_work_phase("future union faces", "copy source maps", |budget| {
+        copy_source_maps_owned(maps, budget, &mut copies)
+    });
+    super::faces::emit_copy_observations("copy source maps", &copies, &result, false, true);
+    result
+}
+
+/// Execute the direct copies accounted by this phase owner.
+fn copy_source_maps_owned(
+    maps: &[SourceCellMap],
+    budget: &mut Budget,
+    copies: &mut super::faces::FaceCopyCounts,
+) -> Result<Vec<SourceCellMap>, Fault> {
     let per_map = budget
         .limits()
         .component_bits
@@ -830,19 +844,23 @@ fn copy_source_maps(
             .ok_or_else(|| Fault::capacity(BudgetKind::Work, AT))?,
         AT,
     )?;
-    let mut copied = Vec::new();
-    copied
+    let mut retained_maps = Vec::new();
+    retained_maps
         .try_reserve_exact(maps.len())
         .map_err(|_| Fault::allocation(AT))?;
     for map in maps {
-        copied.push(SourceCellMap {
+        retained_maps.push(SourceCellMap {
             original: map.original,
-            selector_value: copy_coefficient(&map.selector_value, budget)?,
+            selector_value: copy_coefficient(
+                &map.selector_value,
+                budget,
+                &mut copies.coefficients,
+            )?,
             selector_fact: map.selector_fact,
             child_branch: map.child_branch,
         });
     }
-    Ok(copied)
+    Ok(retained_maps)
 }
 
 /// Authenticate every paired source declaration against the full root fibre.
@@ -1966,9 +1984,9 @@ pub(crate) fn check_single_leaf_full_ray(
         routed_gap.forwards.as_slice(),
         std::slice::from_ref(forward)
     );
-    assert_eq!(routed_gap_budget.usage().work, 1_045_385);
+    assert_eq!(routed_gap_budget.usage().work, 1_038_924);
     let mut gap_short = crate::budget::Limits::blind_cubic();
-    gap_short.work = 1_045_384;
+    gap_short.work = 1_038_923;
     assert!(
         check_original_window(
             cas,
@@ -2189,9 +2207,9 @@ pub(super) fn check_two_leaf_full_ray(
     assert_eq!(outer_window.conclusion, WindowConclusion::OuterFull);
     assert_eq!(outer_window.forwards.as_slice(), forwards);
     assert_eq!(outer_window.lifts.len(), 0);
-    assert_eq!(outer_budget.usage().work, 24_127_338);
+    assert_eq!(outer_budget.usage().work, 24_118_321);
     let mut outer_short = crate::budget::Limits::blind_cubic();
-    outer_short.work = 24_127_337;
+    outer_short.work = 24_118_320;
     assert!(
         check_original_window(
             cas,
@@ -2238,9 +2256,9 @@ pub(super) fn check_two_leaf_full_ray(
     assert_eq!(physical_window.conclusion, WindowConclusion::PhysicalFull);
     assert_eq!(physical_window.lifts.as_slice(), lifts);
     assert_eq!(physical_window.piece.inventory.dispositions.future, [1, 2]);
-    assert_eq!(physical_budget.usage().work, 24_127_431);
+    assert_eq!(physical_budget.usage().work, 24_118_414);
     let mut physical_short = crate::budget::Limits::blind_cubic();
-    physical_short.work = 24_127_430;
+    physical_short.work = 24_118_413;
     assert!(
         check_original_window(
             cas,

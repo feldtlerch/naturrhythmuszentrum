@@ -5178,7 +5178,7 @@ mod tests {
         )?;
         let work = measured.usage().work;
         let storage = cas.lc_future_fibre_map_bytes(result.judgment(), &mut budget()?)?;
-        assert_eq!(work, 520_144);
+        assert_eq!(work, 519_931);
         assert_eq!(storage, 20_757);
         assert_eq!(before_storage, 12_614);
         // Keep the logical tariff fixed while the same checked record has
@@ -5338,8 +5338,8 @@ mod tests {
             crate::FaultKind::Exhausted {
                 reason: crate::error::Exhaustion::Limit,
                 budget: BudgetKind::Work,
-                limit: 520_143,
-                needed: 520_144,
+                limit: 519_930,
+                needed: 519_931,
             }
         ));
         assert!(short.usage().work > 0);
@@ -5678,7 +5678,7 @@ mod tests {
             &bytes,
             &mut replay_budget,
         )?;
-        assert_eq!(replay_budget.usage().work, 537_288);
+        assert_eq!(replay_budget.usage().work, 537_075);
         assert_eq!(
             imported.claim(&cas, &mut budget()?)?.1.direction(),
             relation::Conclusion::Forward
@@ -5783,7 +5783,7 @@ mod tests {
         };
         let before = cas.lc_future_fibre_map_prior_bytes();
         let mut short_replay = Budget::new(Limits {
-            work: 537_287,
+            work: 537_074,
             ..Limits::blind_cubic()
         })?;
         let fault = cas
@@ -5801,8 +5801,8 @@ mod tests {
                 fault.kind,
                 crate::FaultKind::Exhausted {
                     budget: BudgetKind::Work,
-                    limit: 537_287,
-                    needed: 537_288,
+                    limit: 537_074,
+                    needed: 537_075,
                     ..
                 }
             ),
@@ -7955,9 +7955,9 @@ mod tests {
             let again = cas.construct_lc_future_union_bridge(&proposal, &mut measured)?;
             let exact_work = measured.usage().work;
             let (work_pin, output_pin, staged_pin) = if index == 0 {
-                (947_146_u64, 28_537_u64, 105_051_u64)
+                (946_933_u64, 28_537_u64, 105_051_u64)
             } else {
-                (984_521_u64, 28_921_u64, 207_811_u64)
+                (984_308_u64, 28_921_u64, 207_811_u64)
             };
             assert_eq!(again.judgment(), forward.judgment());
             assert_eq!(exact_work, work_pin);
@@ -9264,10 +9264,10 @@ mod tests {
             &isomorphism_bytes,
             &mut replay_budget,
         )?;
-        assert_eq!(replay_budget.usage().work, 1_520_507);
+        assert_eq!(replay_budget.usage().work, 1_520_294);
         assert_eq!(imported_isomorphism.judgment(), isomorphism.judgment());
         let mut short_replay = Budget::new(Limits {
-            work: 1_520_506,
+            work: 1_520_293,
             ..Limits::blind_cubic()
         })?;
         let fault = cas
@@ -9287,8 +9287,8 @@ mod tests {
                 fault.kind,
                 crate::FaultKind::Exhausted {
                     budget: BudgetKind::Work,
-                    limit: 1_520_506,
-                    needed: 1_520_507,
+                    limit: 1_520_293,
+                    needed: 1_520_294,
                     ..
                 }
             ),

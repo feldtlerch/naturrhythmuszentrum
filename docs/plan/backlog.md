@@ -414,7 +414,7 @@ Completed: the three in-place logical handle-copy tariffs in (`sec:nrz:work-obse
 
 **Step (Migrate future-union face-copy tariffs)** · `step:nrz:backlog-work-future-union-faces-pilot`
 
-Implement (`sec:nrz:work-observation-future-union-faces`) with logical rational-field and component-byte prices, retaining concrete storage admission. Establish exact reached copy counts, reconcile combined handle/face changes in the shared literal controls and documented figures, and reconcile the further union, growth-tail and bridge controls that reach only face copies. This proceeds in parallel with LC closing without adding a prerequisite.
+Completed: the endpoint and coefficient copy helpers use logical rational-field and component-byte prices under (`sec:nrz:work-observation-future-union-faces`), retaining concrete storage admission and refusal order. Reached copy counts and combined handle/face figures are reconciled across literal, union, growth-tail and bridge controls. This proceeds in parallel with LC closing without adding a prerequisite.
 
 **Step (Verify matrix forward binding schedules)** · `step:nrz:backlog-work-matrix-forward-binding-pilot`
 

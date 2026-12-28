@@ -1013,7 +1013,7 @@ fn branch_bridge_boundaries() -> TestResult {
     };
     let (result, exact_work) = branch_attempt(wide.clone())?;
     result?;
-    assert_eq!(exact_work, 7_043_402);
+    assert_eq!(exact_work, 7_043_189);
     let (result, spent) = branch_attempt(Limits {
         work: exact_work,
         ..wide
@@ -1266,8 +1266,8 @@ fn proved_branch_boundaries() -> TestResult {
         let (result, work) = prove_attempt(direction, wide.clone())?;
         result?;
         let (expected_work, expected_staged, expected_output) = match direction {
-            LcJointBridgeDirection::Forward => (4_494_329, 143_140, 141_703),
-            LcJointBridgeDirection::Lifting => (5_054_975, 146_468, 155_581),
+            LcJointBridgeDirection::Forward => (4_494_116, 143_140, 141_703),
+            LcJointBridgeDirection::Lifting => (5_054_762, 146_468, 155_581),
         };
         assert_eq!(work, expected_work);
         prove_attempt(
@@ -2126,7 +2126,7 @@ fn complete_root_prepare_boundaries() -> TestResult {
     );
     let staged = complete_byte_pin(BudgetKind::StagedPayloadBytes, complete_prepare_attempt)?;
     let output = complete_byte_pin(BudgetKind::OutputBytes, complete_prepare_attempt)?;
-    assert_eq!((work, staged, output), (13_770_068, 163_536, 94_011));
+    assert_eq!((work, staged, output), (13_769_855, 163_536, 94_011));
     Ok(())
 }
 
@@ -2166,8 +2166,8 @@ fn complete_root_proof_boundaries() -> TestResult {
         assert_eq!(
             (work, staged, output),
             match direction {
-                LcJointBridgeDirection::Forward => (1_298_581, 151_852, 175_661),
-                LcJointBridgeDirection::Lifting => (1_595_192, 135_440, 173_557),
+                LcJointBridgeDirection::Forward => (1_298_368, 151_852, 175_661),
+                LcJointBridgeDirection::Lifting => (1_594_979, 135_440, 173_557),
             }
         );
     }
