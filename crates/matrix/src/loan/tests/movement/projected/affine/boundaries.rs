@@ -142,9 +142,7 @@ fn prelude_bytes<P: nrz_scalar::Scalar + 'static>(owned: u64, staged: u64) -> Te
     Ok(())
 }
 
-/// Each exact integer-one spelling costs two C(1)=32 rational-format charges. Native
-/// lowering costs eight scans, two digit operations, one displacement and one coefficient
-/// enclosure unit. Two coefficients plus four owner-admission units total 156, not a measured pin.
+/// Twice the export (64), single digit import (4+p) and enclosure (1), plus four owner units.
 /// ´test:unit:loan-affine-prelude-work-boundary´
 #[test]
 fn loan_affine_prelude_work_boundary() -> TestResult {
@@ -158,7 +156,11 @@ fn prelude_work<P: nrz_scalar::Scalar + 'static>() -> TestResult {
     let context = ArithmeticContext::new()?;
     let circle = super::circle::<P>(&context, &mut Budget::new(Limits::default())?)?;
     let definitions = super::definitions(0)?;
-    for available in [155, 156] {
+    let price = match P::PRECISION {
+        nrz_scalar::Precision::F32 => 190,
+        nrz_scalar::Precision::F64 => 248,
+    };
+    for available in [price - 1, price] {
         let mut budget = Budget::new(Limits {
             work: available,
             ..Limits::default()
@@ -175,7 +177,7 @@ fn prelude_work<P: nrz_scalar::Scalar + 'static>() -> TestResult {
             &context,
             &mut budget,
         );
-        assert_eq!(result.is_ok(), available == 156);
+        assert_eq!(result.is_ok(), available == price);
         assert_eq!(budget.usage().work, available);
     }
     Ok(())

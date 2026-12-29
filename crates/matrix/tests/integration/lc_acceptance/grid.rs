@@ -124,7 +124,7 @@ fn prepare(context: &ArithmeticContext) -> TestResult<Grid> {
             &mut resources,
         )?;
         assert_eq!(usage.reused(), index != 0);
-        assert_eq!(usage.work(), if index == 0 { 959 } else { 3 });
+        assert_eq!(usage.work(), if index == 0 { 1_367 } else { 3 });
         if let Some(previous) = &coefficient {
             assert_eq!(usage.value().record(), previous.record());
         }
@@ -138,7 +138,7 @@ fn prepare(context: &ArithmeticContext) -> TestResult<Grid> {
         )?);
         coefficient = Some(usage.value().clone());
     }
-    assert_eq!(resources.usage().work, 965);
+    assert_eq!(resources.usage().work, 1_373);
     assert_eq!(cache.materializations(), 1);
     heap.compact()?;
     Ok(Grid {

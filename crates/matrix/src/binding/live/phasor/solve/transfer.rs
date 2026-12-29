@@ -68,8 +68,15 @@ pub(super) fn literal<P: Scalar>(
     let text = rational.exact_string(budget)?;
     let work = u64::try_from(text.len())
         .map_err(|_| crate::HeapError::ExtentOverflow)?
-        .checked_mul(12)
-        .and_then(|size| size.checked_add(8))
+        .checked_mul(2)
+        .and_then(|size| {
+            size.checked_add(
+                2 + match P::PRECISION {
+                    nrz_scalar::Precision::F32 => 24,
+                    nrz_scalar::Precision::F64 => 53,
+                },
+            )
+        })
         .ok_or(crate::HeapError::ExtentOverflow)?;
     budget.work(work, AT)?;
     let limits = LiteralLimits::new(

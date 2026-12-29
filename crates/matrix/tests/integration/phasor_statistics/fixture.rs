@@ -651,7 +651,7 @@ fn import<P: Scalar + 'static>(
         32,
         nrz_bindings::readings::algebra::Location::new("fixed reactance literal import"),
     )?;
-    let imported = nrz_scalar::NumericLiteral::new("75", LiteralLimits::new(1024, 4096, 32))?
+    let imported = nrz_scalar::NumericLiteral::new("75", LiteralLimits::new(1024, 4096, 59))?
         .decode::<P>(&ArithmeticContext::new()?)?;
     let nominal = imported.center().get();
     let import_error = imported.displacement().get();

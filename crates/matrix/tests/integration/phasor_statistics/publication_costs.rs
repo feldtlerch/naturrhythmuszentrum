@@ -12,7 +12,7 @@ use nrz_scalar::ArithmeticContext;
 #[test]
 fn driven_mean_publication_owner_boundaries() -> TestResult {
     for dependencies in [DependencyPolicy::Entries, DependencyPolicy::WholeBase] {
-        for (output, profile) in [[8954, 801_329, 711_328], [8958, 801_395, 711_352]]
+        for (output, profile) in [[9119, 801_329, 711_328], [9133, 801_395, 711_352]]
             .into_iter()
             .enumerate()
         {
@@ -53,7 +53,7 @@ fn boundary(dependencies: DependencyPolicy, output: usize, profile: [u64; 3]) ->
             .publish_phasor_solve(
                 &case.publications[output],
                 &context,
-                &mut policy(profile, 1)?,
+                &mut policy(profile, 1)?
             )
             .is_err()
     );

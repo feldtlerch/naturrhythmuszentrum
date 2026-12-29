@@ -68,9 +68,9 @@ fn decode<P: Scalar>(
         policy.max_work().min(remaining),
     );
     let context = ArithmeticContext::new()?;
-    let literal = NumericLiteral::new(&text, limits)?;
     let mut used = 0;
-    let result = literal.decode_with_work(&context, &mut used);
+    let result = NumericLiteral::new_with_work(&text, limits, &mut used)
+        .and_then(|literal| literal.decode_with_work(&context, &mut used));
     budget.work(used, Location::new("count ratio literal"))?;
     Ok(result?)
 }

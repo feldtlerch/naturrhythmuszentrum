@@ -243,7 +243,11 @@ fn forward_refusal<P: Scalar + 'static>(prepared: &Prepared, statistical: bool) 
         &mut budget,
     )?;
     let mut short = Budget::new(Limits {
-        work: 662,
+        work: if P::PRECISION == nrz_scalar::Precision::F32 {
+            450
+        } else {
+            624
+        },
         ..Limits::default()
     })?;
     batch.execute(

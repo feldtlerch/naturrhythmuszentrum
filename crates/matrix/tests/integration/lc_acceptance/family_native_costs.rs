@@ -29,7 +29,9 @@ fn boundaries<P: Scalar + 'static>(
     budget: &mut Budget,
 ) -> TestResult {
     let mut case = models::prepare::<P>(fixture, contract, true, budget)?;
-    for (kind, required) in [(0, 960), (1, 960), (2, 5256), (3, 5256)] {
+
+    // The exported integer-ratio schedule reserves binary64 for either backend.
+    for (kind, required) in [(0, 1364), (1, 1364), (2, 5256), (3, 5256)] {
         for (available, success) in [(required, true), (required - 1, false)] {
             attempt(fixture, &mut case, kind, available, success, budget)?;
         }
@@ -75,7 +77,8 @@ fn attempt<P: Scalar + 'static>(
     assert_eq!(
         result.is_ok(),
         success,
-        "owner {kind}: {:?}",
+        "owner {kind} {available} {:?}: {:?}",
+        P::PRECISION,
         result.as_ref().err()
     );
     if let Ok(bound) = result {

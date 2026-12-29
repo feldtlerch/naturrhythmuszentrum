@@ -3,12 +3,12 @@
 
 use super::support::{TestResult, input, integer, ledger, number, pi_certificate, relation};
 use crate::integration::pi_conversion::pi;
-use nrz_bindings::readings::algebra::Location;
+use nrz_bindings::readings::algebra::{FaultKind, Location, limits::BudgetKind};
 use nrz_bindings::{
     Budget, ForwardArcEndpoint, LcCertainty, LcForwardCover, LcPhaseEndpoint, LcQuantity as Q,
     Limits,
 };
-use nrz_matrix::LcForwardProjection;
+use nrz_matrix::{LcForwardProjection, LcProjectionError};
 use nrz_scalar::{ArithmeticContext, LiteralLimits, Precision, Scalar};
 
 fn roots(
@@ -187,8 +187,8 @@ fn boundaries<P: Scalar + 'static>() -> TestResult {
         LcPhaseEndpoint::Cut(ForwardArcEndpoint::Outer { .. })
     ));
     let (work, output, staged) = match P::PRECISION {
-        Precision::F32 => (8_429, 37_984, 65_210),
-        Precision::F64 => (8_429, 38_032, 65_290),
+        Precision::F32 => (8_591, 37_984, 65_210),
+        Precision::F64 => (8_910, 38_032, 65_290),
     };
     assert_eq!(measured.usage().work, work);
     assert_eq!(result.owned_bytes(), output);
@@ -205,7 +205,16 @@ fn boundaries<P: Scalar + 'static>() -> TestResult {
             ..Limits::default()
         })?;
         account.work(17, Location::new("forward query prefix"))?;
-        assert_eq!(project(&mut account).is_ok(), pass);
+        let result = project(&mut account);
+        assert_eq!(result.is_ok(), pass);
+        if let Err(failure) = result {
+            check_prefix::<P>(
+                failure,
+                account.usage().work,
+                [w, o, s],
+                [work, output, staged],
+            )?;
+        }
         assert!(account.usage().work > 17);
         if pass {
             assert_eq!(account.usage().work, work + 17);
@@ -268,5 +277,44 @@ fn affine_bits<P: Scalar + 'static>() -> TestResult {
             assert!(expected.upper().get().same_bits(actual.upper().get()));
         }
     }
+    Ok(())
+}
+
+/// Distinguish the final addition, output reservation and nested exact cut.
+/// Prefixes include the caller's original seventeen units.
+fn check_prefix<P: Scalar>(
+    failure: LcProjectionError,
+    retained: u64,
+    [w, o, s]: [u64; 3],
+    [work, output, staged]: [u64; 3],
+) -> TestResult {
+    let (spent, kind, required) = if w < work {
+        (work - 15, BudgetKind::Work, work + 17)
+    } else if o < output {
+        (850, BudgetKind::OutputBytes, output)
+    } else {
+        (
+            if P::PRECISION == Precision::F32 {
+                6054
+            } else {
+                6257
+            },
+            BudgetKind::StagedPayloadBytes,
+            2967,
+        )
+    };
+    let fault = match failure {
+        LcProjectionError::Resources(fault) if w < work || o < output => fault,
+        LcProjectionError::Declaration(nrz_bindings::LcRelationError::Algebra(fault))
+            if s < staged =>
+        {
+            fault
+        }
+        other => return Err(format!("unexpected projection refusal: {other:?}").into()),
+    };
+    assert!(
+        matches!(fault.kind, FaultKind::Exhausted { budget, needed, .. } if budget == kind && needed == required)
+    );
+    assert_eq!(retained, spent);
     Ok(())
 }

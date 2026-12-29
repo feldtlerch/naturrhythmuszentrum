@@ -703,16 +703,21 @@ fn energy<P: Scalar + 'static>(
         .clone();
     assert!(bound.energy_output(7, 5, 0).is_none());
     let mut last = None;
+    let attempt = if P::PRECISION == nrz_scalar::Precision::F32 {
+        69_187
+    } else {
+        69_419
+    };
     let mut chain_limits = Limits::default();
     if with_joint {
-        chain_limits.work = 69_183;
+        chain_limits.work = attempt;
     }
     let mut chain_budget = Budget::new(chain_limits)?;
     for _ in 0..6 {
         last = bound.advance_energy(7, &mut heap, &context, &mut chain_budget)?;
     }
     if with_joint {
-        assert_eq!(chain_budget.usage().work, 69_183);
+        assert_eq!(chain_budget.usage().work, attempt);
     }
     let result = last.ok_or("energy result")?;
     let output = result.output().first().ok_or("energy output")?;
@@ -895,7 +900,7 @@ fn energy<P: Scalar + 'static>(
             &mut Budget::new(Limits::default())?,
         )?;
         let mut below_chain = Budget::new(Limits {
-            work: 69_182,
+            work: attempt - 1,
             ..Limits::default()
         })?;
         let mut refused = None;
@@ -903,7 +908,7 @@ fn energy<P: Scalar + 'static>(
             match refusal.advance_energy(7, &mut refusal_heap, &context, &mut below_chain) {
                 Ok(Some(_)) => {}
                 Err(error) => {
-                    assert_exhausted(&error, BudgetKind::Work, 69_183);
+                    assert_exhausted(&error, BudgetKind::Work, attempt);
                     refused = Some(error);
                     break;
                 }
@@ -911,7 +916,7 @@ fn energy<P: Scalar + 'static>(
             }
         }
         let saved_request_error = refused.ok_or("expected final Work refusal")?;
-        assert_eq!(below_chain.usage().work, 69_182);
+        assert_eq!(below_chain.usage().work, attempt - 1);
         assert!(refusal.energy_output(7, 5, 0).is_none());
         assert!(refusal.energy_output(7, 0, 0).is_some());
         assert!(

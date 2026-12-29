@@ -326,7 +326,7 @@ fn loan_affine_prelude_work_phases() -> TestResult {
             )
         })?;
     let observed_work = budget.usage().work - before;
-    assert_eq!(observed_work, 156);
+    assert_eq!(observed_work, 248);
     let operations = operations
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);

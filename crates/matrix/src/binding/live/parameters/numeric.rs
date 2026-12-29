@@ -101,8 +101,15 @@ pub(in crate::binding::live) fn coefficients<P: Scalar>(
         let text = value.exact_string(budget)?;
         let work = u64::try_from(text.len())
             .map_err(|_| HeapError::ExtentOverflow)?
-            .checked_mul(12)
-            .and_then(|n| n.checked_add(8))
+            .checked_mul(2)
+            .and_then(|n| {
+                n.checked_add(
+                    2 + match P::PRECISION {
+                        nrz_scalar::Precision::F32 => 24,
+                        nrz_scalar::Precision::F64 => 53,
+                    },
+                )
+            })
             .ok_or(HeapError::ExtentOverflow)?;
         budget.work(work, AT)?;
         let limits = LiteralLimits::new(

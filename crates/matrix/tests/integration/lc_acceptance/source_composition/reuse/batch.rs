@@ -62,7 +62,14 @@ fn composed<P: Scalar + 'static>(
             &context,
             &mut budget,
         )?;
-        assert_eq!(budget.usage().work - before, if full { 754 } else { 742 });
+        assert_eq!(
+            budget.usage().work - before,
+            if P::PRECISION == nrz_scalar::Precision::F32 {
+                if full { 650 } else { 638 }
+            } else {
+                if full { 853 } else { 841 }
+            }
+        );
         assert_eq!(statistics.spectrum().usage(), receipt);
         assert_eq!(
             batch.result(2, &case.heap, &context, &mut budget)?.usage(),

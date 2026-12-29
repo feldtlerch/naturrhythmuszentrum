@@ -87,8 +87,8 @@ fn lc_root_covariance_publication_boundaries() -> TestResult {
     let mut budget = shared::policy()?;
     let mut fixture = Fixture::with_output_store_limits(budget.limits().clone())?;
     let contract = shared::derivative(&mut fixture, &mut budget)?;
-    publication::<f32>(&fixture, &contract, [5_643, 1_010_980, 506_172])?;
-    publication::<f64>(&fixture, &contract, [5_643, 1_011_088, 506_280])
+    publication::<f32>(&fixture, &contract, [5_517, 1_010_980, 506_172])?;
+    publication::<f64>(&fixture, &contract, [5_604, 1_011_088, 506_280])
 }
 
 /// Failed publications preserve complete original value and provenance usage on the same heap.
@@ -106,9 +106,12 @@ fn publication<P: Scalar + 'static>(
             let context = ArithmeticContext::new()?;
             let before = case.heap.provenance_usage();
             let original = values(&case)?;
-            let result =
-                case.heap
-                    .publish_lc_spectrum(&plan, &context, &mut policy(kind, available, 0)?);
+            let mut probe = policy(kind, available, 0)?;
+            let result = case.heap.publish_lc_spectrum(&plan, &context, &mut probe);
+            if success && kind == 0 {
+                assert_eq!(probe.usage().work, available, "{:?}", P::PRECISION);
+            }
+
             assert_eq!(result.is_ok(), success, "kind {kind}: {result:?}");
             if let Ok(published) = result {
                 assert_eq!(published.readings().bindings().len(), 6);

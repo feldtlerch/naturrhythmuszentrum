@@ -104,8 +104,15 @@ fn decode<P: Scalar>(
     let text = value.exact_string(budget)?;
     let length = u64::try_from(text.len()).map_err(|_| crate::HeapError::ExtentOverflow)?;
     let work = length
-        .checked_mul(12)
-        .and_then(|value| value.checked_add(8))
+        .checked_mul(2)
+        .and_then(|value| {
+            value.checked_add(
+                2 + match P::PRECISION {
+                    nrz_scalar::Precision::F32 => 24,
+                    nrz_scalar::Precision::F64 => 53,
+                },
+            )
+        })
         .ok_or(crate::HeapError::ExtentOverflow)?;
     budget.work(work, Location::new("coordinate literal"))?;
     let limits = LiteralLimits::new(

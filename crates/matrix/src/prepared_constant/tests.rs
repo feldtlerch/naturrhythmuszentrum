@@ -526,7 +526,7 @@ fn import_work(prepared: &PreparedConstant, context: &ArithmeticContext) -> Resu
         &mut used,
     );
     assert!(result.is_ok(), "baseline charged import: {result:?}");
-    let required = 52_447;
+    let required = 50_971;
     assert_eq!(
         used, required,
         "successful import includes its displacement charge"

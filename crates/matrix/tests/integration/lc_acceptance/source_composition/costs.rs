@@ -35,7 +35,13 @@ fn boundaries<P: Scalar + 'static>(
             (
                 true,
                 [
-                    if full { 1_099 } else { 1_087 },
+                    if P::PRECISION == nrz_scalar::Precision::F32 {
+                        if full { 869 } else { 857 }
+                    } else if full {
+                        1159
+                    } else {
+                        1147
+                    },
                     evaluation_bytes[0],
                     evaluation_bytes[1],
                 ],

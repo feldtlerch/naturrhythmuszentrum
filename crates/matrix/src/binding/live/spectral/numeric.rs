@@ -38,7 +38,7 @@ pub(super) fn schema_constants<P: Scalar>(
     ])
 }
 
-/// The existing literal charge, bounded decoder and positivity check are unchanged.
+/// Reserve 2+p+2L for the integer ratio before decoding and checking positivity.
 fn constant<P: Scalar>(
     text: &str,
     policy: LiteralLimits,
@@ -47,8 +47,15 @@ fn constant<P: Scalar>(
 ) -> Result<DecodedLiteral<P>, Error> {
     let work = u64::try_from(text.len())
         .map_err(|_| HeapError::ExtentOverflow)?
-        .checked_mul(12)
-        .and_then(|count| count.checked_add(8))
+        .checked_mul(2)
+        .and_then(|count| {
+            count.checked_add(
+                2 + match P::PRECISION {
+                    nrz_scalar::Precision::F32 => 24,
+                    nrz_scalar::Precision::F64 => 53,
+                },
+            )
+        })
         .ok_or(HeapError::ExtentOverflow)?;
     budget.work(work, AT)?;
     let limits = LiteralLimits::new(

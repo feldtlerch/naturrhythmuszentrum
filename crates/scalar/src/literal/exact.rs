@@ -9,7 +9,7 @@ use crate::{ArithmeticFailure, Enclosure, Finite, Precision, Scalar};
 pub(super) fn fraction<P: Scalar>(
     numerator: &Decimal<'_>,
     denominator: &Decimal<'_>,
-    work: &mut Work,
+    work: &Work,
 ) -> Result<Option<DecodedLiteral<P>>, ArithmeticFailure> {
     let Some((mut top, mut bottom)) = integer(numerator).zip(integer(denominator)) else {
         return Ok(None);
@@ -18,7 +18,7 @@ pub(super) fn fraction<P: Scalar>(
         return Ok(None);
     }
     if top == 0 {
-        return finish(Finite::ZERO, work).map(Some);
+        return Ok(Some(finish(Finite::ZERO, work)));
     }
     let divisor = gcd(top, bottom);
     top /= divisor;
@@ -41,17 +41,23 @@ pub(super) fn fraction<P: Scalar>(
     let text = significand.to_string();
     let mut value = P::parse_nearest(&text).ok_or(ArithmeticFailure::InvalidLiteral)?;
     for _ in 0..exponent.unsigned_abs() {
-        work.charge(1)?;
         value = if exponent < 0 {
             value / P::from_u8(2)
         } else {
             value * P::from_u8(2)
         };
     }
+    crate::observe(
+        "literal",
+        "binary scaling",
+        "factors",
+        exponent.unsigned_abs(),
+        true,
+    );
     if numerator.negative != denominator.negative {
         value = -value;
     }
-    finish(Finite::new(value)?, work).map(Some)
+    Ok(Some(finish(Finite::new(value)?, work)))
 }
 
 /// Parse only effective integer significands; unsupported sizes use conservative evaluation.
@@ -79,15 +85,11 @@ const fn gcd(mut left: u128, mut right: u128) -> u128 {
 }
 
 /// A proved exact normal result needs no interval division or displacement widening.
-fn finish<P: Scalar>(
-    center: Finite<P>,
-    work: &mut Work,
-) -> Result<DecodedLiteral<P>, ArithmeticFailure> {
-    work.charge(1)?;
-    Ok(DecodedLiteral {
+const fn finish<P: Scalar>(center: Finite<P>, work: &Work) -> DecodedLiteral<P> {
+    DecodedLiteral {
         center,
         enclosure: Enclosure::singleton(center),
         displacement: Finite::ZERO,
         work_used: work.used(),
-    })
+    }
 }

@@ -120,11 +120,14 @@ fn lc_root_numerical_work_boundaries() -> TestResult {
         assert_eq!(case.heap.provenance_usage(), before);
     }
     let plan = inputs::plan(&fixture, &case, &mut budget)?;
-    for (available, prior, success) in [(430, 0, true), (429, 0, false), (430, 1, false)] {
+    for (available, prior, success) in [(391, 0, true), (390, 0, false), (391, 1, false)] {
         let before = case.heap.provenance_usage();
-        let result =
-            case.heap
-                .evaluate_lc_spectrum(&plan, &context, &mut policy(0, available, prior)?);
+        let mut probe = policy(0, available, prior)?;
+        let result = case.heap.evaluate_lc_spectrum(&plan, &context, &mut probe);
+        if success {
+            assert_eq!(probe.usage().work, available);
+        }
+
         assert_eq!(result.is_ok(), success, "{result:?}");
         assert_eq!(case.heap.provenance_usage(), before);
     }
@@ -148,7 +151,7 @@ pub(super) fn policy(kind: usize, available: u64, prior: u64) -> TestResult<Budg
 /// ´test:integration:lc-root-publication-cumulative-work-boundary´
 #[test]
 fn lc_root_publication_cumulative_work_boundary() -> TestResult {
-    const REQUIRED: u64 = 3_118_564;
+    const REQUIRED: u64 = 3_118_526;
     for (available, prior, success) in [
         (REQUIRED, 0, true),
         (REQUIRED - 1, 0, false),

@@ -11,8 +11,8 @@ use nrz_scalar::{ArithmeticContext, LiteralLimits, Scalar};
 /// ´test:integration:pi-conversion-constant-resource-boundaries´
 #[test]
 fn pi_conversion_constant_resource_boundaries() -> TestResult {
-    constant::<f32>(669, 336, 96)?;
-    constant::<f64>(2055, 384, 128)
+    constant::<f32>(48, 336, 96)?;
+    constant::<f64>(106, 384, 128)
 }
 
 /// Exercise every independent owner resource with prior caller Work already committed.
@@ -58,7 +58,11 @@ fn coefficients<P: Scalar + 'static>(staged: u64, output: u64) -> TestResult {
     let context = ArithmeticContext::new()?;
     let circle = pi::<P>(&context, &mut Budget::new(Limits::default())?)?;
     let exact = Limits {
-        work: 84_811,
+        work: if P::PRECISION == nrz_scalar::Precision::F32 {
+            84_829
+        } else {
+            84_887
+        },
         staged_payload_bytes: staged,
         output_bytes: output,
         ..Limits::default()
@@ -74,13 +78,14 @@ fn coefficients<P: Scalar + 'static>(staged: u64, output: u64) -> TestResult {
         let mut limited = ledger(limits)?;
         let before = limited.usage();
         let refused = conversion.certify_pi(&circle, &exact_policy(), &context, &mut limited);
+
         assert!(refused.is_err());
-        let spent = if field == 0 { 84_793 } else { 1 };
+        let spent = if field == 0 { exact.work - 18 } else { 1 };
         assert_eq!(limited.usage().work, before.work + spent);
         let mut complete = ledger(exact.clone())?;
         let usage = conversion.certify_pi(&circle, &exact_policy(), &context, &mut complete)?;
-        assert_eq!(usage.work(), 84_794);
-        assert_eq!(complete.usage().work, 84_811);
+        assert_eq!(usage.work(), exact.work - 17);
+        assert_eq!(complete.usage().work, exact.work);
         assert!(!usage.reused());
     }
     Ok(())
@@ -174,8 +179,8 @@ fn pi_conversion_cache_keys_retain_original_regions() -> TestResult {
     let mut complete = Budget::new(Limits::default())?;
     let first = conversion.certify_pi(&single, &exact_policy(), &context, &mut complete)?;
     let second = conversion.certify_pi(&double, &exact_policy(), &context, &mut complete)?;
-    assert_eq!(first.work(), 84_794);
-    assert_eq!(second.work(), 84_794);
+    assert_eq!(first.work(), 84_812);
+    assert_eq!(second.work(), 84_870);
     assert!(!second.reused());
     let hit = conversion.certify_pi(&single, &exact_policy(), &context, &mut complete)?;
     assert_eq!(hit.work(), 1);
@@ -185,7 +190,7 @@ fn pi_conversion_cache_keys_retain_original_regions() -> TestResult {
     assert!(!single.same_region(&distinct));
     let replacement = conversion.certify_pi(&distinct, &exact_policy(), &context, &mut complete)?;
     assert!(!replacement.reused());
-    assert_eq!(replacement.work(), 84_794);
+    assert_eq!(replacement.work(), 84_812);
     assert_eq!(replacement.new_owned_bytes(), 112);
     Ok(())
 }
@@ -227,7 +232,17 @@ fn selected_format<P: Scalar + 'static, Q: Scalar + 'static>(owned: usize) -> Te
             observed = Some(pair);
         }
     }
-    assert_eq!(observed, Some((84_794, 1)));
+    assert_eq!(
+        observed,
+        Some((
+            if P::PRECISION == nrz_scalar::Precision::F32 {
+                84_812
+            } else {
+                84_870
+            },
+            1
+        ))
+    );
     Ok(())
 }
 
@@ -235,8 +250,8 @@ fn selected_format<P: Scalar + 'static, Q: Scalar + 'static>(owned: usize) -> Te
 /// ´test:integration:pi-conversion-cumulative-owner-boundary´
 #[test]
 fn pi_conversion_cumulative_owner_boundary() -> TestResult {
-    cumulative::<f32>(85_481)?;
-    cumulative::<f64>(86_867)
+    cumulative::<f32>(84_878)?;
+    cumulative::<f64>(84_994)
 }
 
 /// The final cache hit succeeds at the complete limit and refuses atomically one Work below it.
@@ -312,7 +327,7 @@ fn pi_conversion_failed_replacement_preserves_cache_and_spend() -> TestResult {
 fn pi_conversion_reciprocal_reservation_retains_complete_scalar_work() -> TestResult {
     let context = ArithmeticContext::new()?;
     let mut budget = ledger(Limits {
-        work: 2071,
+        work: 122,
         ..Limits::default()
     })?;
     let error = pi::<f64>(&context, &mut budget)
@@ -323,7 +338,7 @@ fn pi_conversion_reciprocal_reservation_retains_complete_scalar_work() -> TestRe
     else {
         return Err(format!("expected outer reciprocal Work refusal, got {error:?}").into());
     };
-    assert_eq!(budget.usage().work, 2071);
+    assert_eq!(budget.usage().work, 122);
     Ok(())
 }
 
@@ -339,7 +354,7 @@ fn pi_conversion_scalar_failure_receipts_bound_parent_retries() -> TestResult {
         output_bytes: 80,
     };
     let mut budget = ledger(Limits {
-        work: 7585,
+        work: 2171,
         ..Limits::default()
     })?;
     assert!(matches!(
@@ -353,11 +368,11 @@ fn pi_conversion_scalar_failure_receipts_bound_parent_retries() -> TestResult {
             nrz_scalar::PiError::InvalidTolerance
         ))
     ));
-    assert_eq!(budget.usage().work, 17);
+    assert_eq!(budget.usage().work, 18);
     for (expected, refusal) in [
-        (3801, nrz_scalar::PiError::ToleranceUnreachable),
-        (7585, nrz_scalar::PiError::ToleranceUnreachable),
-        (7585, nrz_scalar::PiError::WorkLimit),
+        (1094, nrz_scalar::PiError::ToleranceUnreachable),
+        (2170, nrz_scalar::PiError::ToleranceUnreachable),
+        (2171, nrz_scalar::PiError::WorkLimit),
     ] {
         let result = nrz_matrix::PiConstant::new(
             nrz_scalar::Finite::new(f64::MIN_POSITIVE)?,

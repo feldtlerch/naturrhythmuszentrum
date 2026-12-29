@@ -221,8 +221,8 @@ fn export(
         )?;
         let cost = text
             .len()
-            .checked_mul(12)
-            .and_then(|value| value.checked_add(8))
+            .checked_mul(2)
+            .and_then(|value| value.checked_add(2 + 53))
             .ok_or(OperationError::ResourceLimit)?;
         *work = work
             .checked_add(cost)

@@ -21,7 +21,7 @@ pub struct PiLimits {
 pub struct PiUsage {
     /// Numerical work from all admitted schedules, including failed calls.
     pub work: u64,
-    /// Paired refinements admitted together with their Work, including failed calls.
+    /// Paired refinements admitted before both advances, including failed calls.
     pub steps: u64,
     /// High-water logical state plus result bytes of successful calls.
     pub staged_bytes: usize,
@@ -89,7 +89,6 @@ impl PiBudget {
         if total > self.limits.steps {
             return Err(PiError::StepLimit);
         }
-        self.work(26)?;
         self.usage.steps = total;
         Ok(())
     }

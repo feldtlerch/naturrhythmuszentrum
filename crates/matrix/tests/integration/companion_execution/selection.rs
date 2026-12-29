@@ -187,8 +187,8 @@ fn mapped_selection_refuses_wrong_target_and_duplicate_companion() -> TestResult
 #[test]
 fn mapped_selection_costs_and_boundaries() -> TestResult {
     let profiles = [
-        (false, [1726, 1200, 44_872, 91_520, 45_064]),
-        (true, [2546, 1232, 63_912, 129_984, 64_136]),
+        (false, [2392, 1200, 44_872, 91_520, 45_064]),
+        (true, [3458, 1232, 63_912, 129_984, 64_136]),
     ];
     for (covariance, expected) in profiles {
         let case =

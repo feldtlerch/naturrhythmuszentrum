@@ -121,7 +121,7 @@ fn pi<P: Scalar + 'static>(context: &ArithmeticContext) -> TestResult<PiConstant
         Precision::F32 => (
             "0.0000003",
             PiLimits {
-                work: 668,
+                work: 47,
                 steps: 5,
                 staged_bytes: 240,
                 output_bytes: 64,
@@ -130,7 +130,7 @@ fn pi<P: Scalar + 'static>(context: &ArithmeticContext) -> TestResult<PiConstant
         Precision::F64 => (
             "0.0000000000000005",
             PiLimits {
-                work: 2054,
+                work: 105,
                 steps: 11,
                 staged_bytes: 256,
                 output_bytes: 80,

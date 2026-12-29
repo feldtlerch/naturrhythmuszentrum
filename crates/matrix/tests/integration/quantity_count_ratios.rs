@@ -184,7 +184,11 @@ fn work_refusal<P: Scalar>(error: &QuantityError<P>, limit: u64, needed: u64) ->
 
 /// Each boundary has a fresh context; warm trials retain one successful import first.
 fn import_boundary<P: Scalar + 'static>() -> TestResult {
-    for (warm, needed) in [(false, 8_832), (true, 5_812)] {
+    for (warm, needed) in if P::PRECISION == nrz_scalar::Precision::F32 {
+        [(false, 8_833), (true, 5_813)]
+    } else {
+        [(false, 8_862), (true, 5_842)]
+    } {
         for limit in [needed, needed - 1] {
             let context = context()?;
             let source = ratio(&context, 1, 3)?;

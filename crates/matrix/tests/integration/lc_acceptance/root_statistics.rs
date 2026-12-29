@@ -203,7 +203,14 @@ fn retained_refusal<P: Scalar + 'static>(
     assert_eq!(full.status(0), Some(LcSpectralStatus::Successful));
     full.statistical_result(0, &case.heap, &context, setup)?;
     let required = full_budget.usage().work;
-    assert_eq!(required, 663);
+    assert_eq!(
+        required,
+        if P::PRECISION == nrz_scalar::Precision::F32 {
+            451
+        } else {
+            625
+        }
+    );
     let mut short = make(setup)?;
     let mut short_budget = Budget::new(Limits {
         work: required - 1,
@@ -219,7 +226,7 @@ fn retained_refusal<P: Scalar + 'static>(
             .is_err()
     );
     assert!(short.execute(&case.heap, &context, setup).is_err());
-    assert_eq!(short_budget.usage().work, 619);
+    assert_eq!(short_budget.usage().work, required - 44);
     let distinct = Rc::new(LcStatisticalDeclaration::new(
         request.spectrum().clone(),
         &case.heap,
@@ -244,7 +251,7 @@ fn retained_refusal<P: Scalar + 'static>(
         setup,
     )?;
     let mut suffix_budget = Budget::new(Limits {
-        work: 662,
+        work: required - 1,
         ..Limits::default()
     })?;
     suffix.execute(&case.heap, &context, &mut suffix_budget)?;

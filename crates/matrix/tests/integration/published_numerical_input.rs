@@ -317,7 +317,14 @@ fn prepare<P: PublishedFormat>() -> TestResult {
     assert!(map.coherent_envelope().diameter > P::ZERO);
     assert!(map.direct_bytes() > 0);
     let output_pin = map.direct_bytes();
-    assert_eq!(resources.usage().work, 351);
+    assert_eq!(
+        resources.usage().work,
+        if P::PRECISION == nrz_scalar::Precision::F32 {
+            368
+        } else {
+            397
+        }
+    );
     assert_eq!(
         output_pin,
         if std::mem::size_of::<P>() == 4 {

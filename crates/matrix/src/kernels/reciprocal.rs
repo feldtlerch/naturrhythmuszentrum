@@ -195,8 +195,8 @@ fn decode<P: Scalar + 'static>(
     for text in values {
         let work = u64::try_from(text.len())
             .map_err(|_| OperationError::ResourceLimit)?
-            .checked_mul(12)
-            .and_then(|value| value.checked_add(8))
+            .checked_mul(2)
+            .and_then(|value| value.checked_add(2 + 53))
             .ok_or(OperationError::ResourceLimit)?;
         let policy = LiteralLimits::new(
             limits.max_digits(),

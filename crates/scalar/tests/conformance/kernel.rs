@@ -298,7 +298,7 @@ fn kernel_certificate_refusal_ledger() -> TestResult {
         (2, 18, KernelError::ZeroDenominator),
         (
             3,
-            121,
+            143,
             KernelError::Arithmetic(nrz_scalar::ArithmeticFailure::ResourceLimit),
         ),
     ] {
@@ -312,14 +312,14 @@ fn kernel_certificate_refusal_ledger() -> TestResult {
             2 => KernelEvaluation::rational(
                 1,
                 0,
-                LiteralLimits::new(32, 32, 40),
+                LiteralLimits::new(32, 32, 62),
                 &context,
                 &mut budget,
             ),
             _ => KernelEvaluation::rational(
                 1,
                 10,
-                LiteralLimits::new(32, 32, 39),
+                LiteralLimits::new(32, 32, 61),
                 &context,
                 &mut budget,
             ),

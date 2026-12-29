@@ -117,11 +117,11 @@ fn pi_tolerance_refusals_are_atomic() -> TestResult {
     let context = ArithmeticContext::new()?;
     let mut ledger = fresh_budget();
     PiEnclosure::new(Finite::new(2.0_f64)?, &context, &mut ledger)?;
-    assert_eq!(ledger.usage().work, 151);
+    assert_eq!(ledger.usage().work, 54);
     for (tolerance, refusal, work, steps) in [
-        (0.0_f64, PiError::InvalidTolerance, 151, 0),
-        (-1.0, PiError::InvalidTolerance, 151, 0),
-        (f64::MIN_POSITIVE, PiError::ToleranceUnreachable, 3935, 21),
+        (0.0_f64, PiError::InvalidTolerance, 55, 0),
+        (-1.0, PiError::InvalidTolerance, 56, 0),
+        (f64::MIN_POSITIVE, PiError::ToleranceUnreachable, 1132, 21),
     ] {
         let before = ledger.usage();
         assert_eq!(
@@ -145,7 +145,7 @@ fn pi_tolerance_refusals_are_atomic() -> TestResult {
     assert_eq!(
         ledger.usage(),
         PiUsage {
-            work: 6443,
+            work: 1283,
             steps: 42,
             ..before
         }
@@ -184,10 +184,10 @@ fn pi_zero_resource_refusals() -> TestResult {
             PiEnclosure::new(Finite::new(1e-14_f64)?, &context, &mut ledger),
             Err(refusal)
         );
-        let work = if refusal == PiError::StepLimit {
-            151
-        } else {
+        let work = if refusal == PiError::WorkLimit {
             0
+        } else {
+            101
         };
         assert_eq!(ledger.usage(), PiUsage { work, ..before });
     }
@@ -249,9 +249,9 @@ fn exact_boundary<P: Binary>(tolerance: P, expected: PiUsage, failed_work: [u64;
             Err(refusal)
         );
         let (work, steps) = match refusal {
-            PiError::WorkLimit => (failed_work[0], limits.steps),
+            PiError::WorkLimit => (failed_work[0], before.steps),
             PiError::StepLimit => (failed_work[1], limits.steps.saturating_sub(1)),
-            _ => (before.work, before.steps),
+            _ => (expected.work, before.steps),
         };
         assert_eq!(
             refused.usage(),
@@ -320,9 +320,9 @@ fn cumulative_boundary<P: Binary>(
             Err(refusal)
         );
         let (work, steps) = match refusal {
-            PiError::WorkLimit => (failed_work[0], limits.steps),
+            PiError::WorkLimit => (failed_work[0], before.steps),
             PiError::StepLimit => (failed_work[1], limits.steps.saturating_sub(1)),
-            _ => (before.work, before.steps),
+            _ => (limits.work, before.steps),
         };
         assert_eq!(
             refused.usage(),
@@ -344,39 +344,39 @@ fn pi_resource_boundaries() -> TestResult {
     exact_boundary(
         2.0_f32,
         PiUsage {
-            work: 93,
+            work: 25,
             steps: 0,
             staged_bytes: 240,
             output_bytes: 64,
         },
-        [92, 0],
+        [1, 25],
     )?;
     exact_boundary(
         2.0_f64,
         PiUsage {
-            work: 151,
+            work: 54,
             steps: 0,
             staged_bytes: 256,
             output_bytes: 80,
         },
-        [150, 0],
+        [1, 54],
     )?;
-    for tolerance in [0.000_001_f32, 0.000_000_3] {
+    for (tolerance, work) in [(0.000_001_f32, 45), (0.000_000_3, 47)] {
         exact_boundary(
             tolerance,
             PiUsage {
-                work: 668,
+                work,
                 steps: 5,
                 staged_bytes: 240,
                 output_bytes: 64,
             },
-            [667, 553],
+            [1, work],
         )?;
     }
     for (tolerance, work, steps, failed_work) in [
-        (1e-12_f64, 1708, 9, [1707, 1535]),
-        (1e-14, 1881, 10, [1880, 1708]),
-        (5e-16, 2054, 11, [2053, 1881]),
+        (1e-12_f64, 94, 9, [1, 94]),
+        (1e-14, 101, 10, [1, 101]),
+        (5e-16, 105, 11, [1, 105]),
     ] {
         exact_boundary(
             tolerance,
@@ -400,34 +400,34 @@ fn pi_cumulative_resource_boundaries() -> TestResult {
     cumulative_boundary(
         0.000_000_3_f32,
         PiLimits {
-            work: 1336,
+            work: 94,
             steps: 10,
             staged_bytes: 240,
             output_bytes: 128,
         },
         PiUsage {
-            work: 668,
+            work: 47,
             steps: 5,
             staged_bytes: 240,
             output_bytes: 64,
         },
-        [1335, 1221],
+        [48, 94],
     )?;
     cumulative_boundary(
         5e-16_f64,
         PiLimits {
-            work: 4108,
+            work: 210,
             steps: 22,
             staged_bytes: 256,
             output_bytes: 160,
         },
         PiUsage {
-            work: 2054,
+            work: 105,
             steps: 11,
             staged_bytes: 256,
             output_bytes: 80,
         },
-        [4107, 3935],
+        [106, 210],
     )?;
     Ok(())
 }
@@ -440,7 +440,7 @@ fn pi_mixed_format_staging_boundary() -> TestResult {
     let context = ArithmeticContext::new()?;
     for staged_bytes in [256, 255] {
         let mut ledger = PiBudget::new(PiLimits {
-            work: 2722,
+            work: 152,
             steps: 16,
             staged_bytes,
             output_bytes: 144,
@@ -453,7 +453,7 @@ fn pi_mixed_format_staging_boundary() -> TestResult {
             assert_eq!(
                 ledger.usage(),
                 PiUsage {
-                    work: 2722,
+                    work: 152,
                     steps: 16,
                     staged_bytes: 256,
                     output_bytes: 144
@@ -461,7 +461,13 @@ fn pi_mixed_format_staging_boundary() -> TestResult {
             );
         } else {
             assert_eq!(result, Err(PiError::StagedBytesLimit));
-            assert_eq!(ledger.usage(), before);
+            assert_eq!(
+                ledger.usage(),
+                PiUsage {
+                    work: 152,
+                    ..before
+                }
+            );
         }
     }
     Ok(())
@@ -474,18 +480,18 @@ fn pi_mixed_format_staging_boundary() -> TestResult {
 fn pi_repeated_resolution_failures_exhaust_original_ledger() -> TestResult {
     let context = ArithmeticContext::new()?;
     let mut ledger = PiBudget::new(PiLimits {
-        work: 7724,
+        work: 2207,
         steps: 42,
         staged_bytes: 256,
         output_bytes: 160,
     });
     let retained = PiEnclosure::new(Finite::new(2.0_f64)?, &context, &mut ledger)?;
-    assert_eq!(ledger.usage().work, 151);
+    assert_eq!(ledger.usage().work, 54);
     for (work, steps, refusal) in [
-        (3935, 21, PiError::ToleranceUnreachable),
-        (7719, 42, PiError::ToleranceUnreachable),
-        (7724, 42, PiError::WorkLimit),
-        (7724, 42, PiError::WorkLimit),
+        (1130, 21, PiError::ToleranceUnreachable),
+        (2206, 42, PiError::ToleranceUnreachable),
+        (2207, 42, PiError::WorkLimit),
+        (2207, 42, PiError::WorkLimit),
     ] {
         assert_eq!(
             PiEnclosure::new(Finite::new(f64::MIN_POSITIVE)?, &context, &mut ledger),
@@ -512,7 +518,7 @@ fn pi_repeated_resolution_failures_exhaust_original_ledger() -> TestResult {
 fn pi_step_work_is_admitted_together_and_storage_is_released() -> TestResult {
     let context = ArithmeticContext::new()?;
     let mut ledger = PiBudget::new(PiLimits {
-        work: 176,
+        work: 100,
         steps: 1,
         staged_bytes: 256,
         output_bytes: 80,
@@ -524,13 +530,13 @@ fn pi_step_work_is_admitted_together_and_storage_is_released() -> TestResult {
     assert_eq!(
         ledger.usage(),
         PiUsage {
-            work: 151,
+            work: 1,
             steps: 0,
             ..PiUsage::default()
         }
     );
     let mut ledger = PiBudget::new(PiLimits {
-        work: 302,
+        work: 155,
         steps: 0,
         staged_bytes: 256,
         output_bytes: 80,
@@ -542,16 +548,16 @@ fn pi_step_work_is_admitted_together_and_storage_is_released() -> TestResult {
     assert_eq!(
         ledger.usage(),
         PiUsage {
-            work: 151,
+            work: 101,
             ..PiUsage::default()
         }
     );
     let result = PiEnclosure::new(Finite::new(2.0_f64)?, &context, &mut ledger)?;
-    assert_eq!(result.work_used(), 151);
+    assert_eq!(result.work_used(), 54);
     assert_eq!(
         ledger.usage(),
         PiUsage {
-            work: 302,
+            work: 155,
             steps: 0,
             staged_bytes: 256,
             output_bytes: 80

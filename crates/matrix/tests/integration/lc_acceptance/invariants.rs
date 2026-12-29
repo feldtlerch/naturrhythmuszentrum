@@ -66,11 +66,11 @@ fn lc_invariant_materializes_once_across_grid_consumers() -> TestResult {
     )?;
     assert_eq!(
         (first.work(), second.work(), budget.usage().work),
-        (959, 3, 962)
+        (1_367, 3, 1_370)
     );
-    assert_eq!(first.work() - second.work(), 956);
+    assert_eq!(first.work() - second.work(), 1_364);
     assert_eq!(first.value().owned_bytes(), 848);
-    assert_eq!(second.avoided_evaluation_work(), 956);
+    assert_eq!(second.avoided_evaluation_work(), 1_364);
     Ok(())
 }
 
@@ -346,7 +346,7 @@ fn lc_invariant_preserves_positive_guards_and_budget_boundaries() -> TestResult 
     let context =
         ArithmeticContext::new().map_err(|e| format!("guard invariant context: {e:?}"))?;
     let mut cache = InvariantCache::new(&heap, 1);
-    for (limit, prior) in [(958, 0), (959, 1)] {
+    for (limit, prior) in [(1_366, 0), (1_367, 1)] {
         assert!(
             cache
                 .materialize(
@@ -364,7 +364,7 @@ fn lc_invariant_preserves_positive_guards_and_budget_boundaries() -> TestResult 
             &mut heap,
             request(&operation, &selected),
             &context,
-            &mut super::costs::policy(0, 959, 0)?,
+            &mut super::costs::policy(0, 1_367, 0)?,
         )
         .map_err(|e| format!("guard first materialization: {e:?}"))?;
     for (limit, prior, success) in [(3, 0, true), (2, 0, false), (3, 1, false)] {

@@ -153,7 +153,11 @@ fn boundaries<P: Scalar + 'static>(staged: u64, output: u64) -> TestResult {
     let context = ArithmeticContext::new()?;
     let circle = pi::<P>(&context, &mut Budget::new(Limits::default())?)?;
     let exact = Limits {
-        work: 28_234,
+        work: if P::PRECISION == nrz_scalar::Precision::F32 {
+            28_251
+        } else {
+            28_280
+        },
         staged_payload_bytes: staged,
         output_bytes: output,
         ..Limits::default()
@@ -182,13 +186,20 @@ fn boundaries<P: Scalar + 'static>(staged: u64, output: u64) -> TestResult {
         );
         if resource == 3 {
             let coefficient = result?;
-            assert_eq!(coefficient.work_used(), 28_217);
+            assert_eq!(
+                coefficient.work_used(),
+                if P::PRECISION == nrz_scalar::Precision::F32 {
+                    28_234
+                } else {
+                    28_263
+                }
+            );
             assert_eq!(u64::try_from(coefficient.owned_bytes())?, output);
-            assert_eq!(budget.usage().work, 28_234);
+            assert_eq!(budget.usage().work, exact.work);
             assert!(coefficient.same_region(&coefficient.clone()));
         } else {
             assert!(result.is_err());
-            let spent = if resource == 0 { 28_215 } else { 0 };
+            let spent = if resource == 0 { exact.work - 19 } else { 0 };
             assert_eq!(budget.usage().work, before.work + spent);
         }
     }
@@ -210,9 +221,9 @@ fn certified_unit_failed_lowering_exhausts_parent_after_pi_success() -> TestResu
         nrz_bindings::readings::algebra::Location::new("prior coefficient caller"),
     )?;
     let circle = pi::<f64>(&context, &mut budget)?;
-    assert_eq!(budget.usage().work, 2072);
+    assert_eq!(budget.usage().work, 123);
     let retained = circle.clone();
-    for expected in [30_284, 58_165, 58_172] {
+    for expected in [28_330, 56_537, 58_197] {
         let result = CertifiedCoefficient::new(
             &definition,
             &circle,
@@ -253,6 +264,6 @@ fn certified_unit_literal_construction_failure_retains_scan_work() -> TestResult
             nrz_scalar::ArithmeticFailure::ResourceLimit
         ))
     ));
-    assert_eq!(budget.usage().work, 28_229);
+    assert_eq!(budget.usage().work, 28_223);
     Ok(())
 }

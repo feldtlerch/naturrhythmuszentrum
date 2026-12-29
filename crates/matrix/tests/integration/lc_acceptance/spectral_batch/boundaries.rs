@@ -11,8 +11,8 @@ use nrz_scalar::{ArithmeticContext, Scalar};
 #[test]
 fn lc_spectral_batch_literal_boundaries() -> TestResult {
     let fixture = Fixture::new(["5", "1/10", "1/2000"])?;
-    boundaries::<f32>(&fixture, [494, 5848, 3352, 5008])?;
-    boundaries::<f64>(&fixture, [494, 6184, 3464, 5120])
+    boundaries::<f32>(&fixture, [368, 5848, 3352, 5008])?;
+    boundaries::<f64>(&fixture, [455, 6184, 3464, 5120])
 }
 
 fn boundaries<P: Scalar + 'static>(fixture: &Fixture, profile: [u64; 4]) -> TestResult {
@@ -21,14 +21,17 @@ fn boundaries<P: Scalar + 'static>(fixture: &Fixture, profile: [u64; 4]) -> Test
     let case = case::<P>(fixture, &schema, 0)?;
     let mut budget = ledger()?;
     let batch = schedule(&schema, &case, &context, &mut budget)?;
-    assert_eq!(budget.usage().work, 494);
+    assert_eq!(budget.usage().work, profile[0]);
     assert_eq!(batch.inventory().key_bytes, 104);
     assert_eq!(schema.retained_payload_bytes(), 152);
     assert_eq!(case.plans[0].retained_payload_bytes(), 752);
     assert_eq!(batch.inventory().logical_payload_bytes, profile[2]);
     assert_eq!(batch.inventory().observed_capacity_bytes, profile[2]);
     let coefficients = batch.coefficient_usage().ok_or("coefficient receipt")?;
-    assert_eq!(coefficients[1].work - coefficients[0].work, 244);
+    assert_eq!(
+        coefficients[1].work - coefficients[0].work,
+        profile[0] - 250
+    );
     for row in [0, 3] {
         let root = batch
             .result(row, &case.heap, &context, &mut budget)?
@@ -67,7 +70,7 @@ fn allowance_twins<P: Scalar + 'static>(
             );
             assert!(budget.usage().work >= prior);
             if success {
-                assert_eq!(budget.usage().work, 494 + prior);
+                assert_eq!(budget.usage().work, profile[0] + prior);
             }
         }
     }
@@ -108,7 +111,15 @@ fn prefix<P: Scalar + 'static>(
     assert!(refused.execute(&case.heap, context, &mut budget).is_err());
     let fresh = schedule(schema, case, context, &mut budget)?;
     assert_eq!(fresh.status(3), Some(Status::Successful));
-    assert_eq!(budget.usage().work, spent + 494);
+    assert_eq!(
+        budget.usage().work,
+        spent
+            + if P::PRECISION == nrz_scalar::Precision::F32 {
+                368
+            } else {
+                455
+            }
+    );
     Ok(())
 }
 
@@ -125,7 +136,14 @@ fn late<P: Scalar + 'static>(fixture: &Fixture) -> TestResult {
     let schema = schema(fixture)?;
     let context = ArithmeticContext::new()?;
     let case = case::<P>(fixture, &schema, 0)?;
-    let mut budget = limited(0, 493)?;
+    let mut budget = limited(
+        0,
+        if P::PRECISION == nrz_scalar::Precision::F32 {
+            367
+        } else {
+            454
+        },
+    )?;
     let mut batch = schedule(&schema, &case, &context, &mut budget)?;
     assert_eq!(batch.coefficient_status(), Status::Successful);
     for row in 0..3 {

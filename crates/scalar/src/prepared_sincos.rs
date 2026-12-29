@@ -1031,8 +1031,8 @@ mod tests {
                 + 4;
             assert_eq!(total_work, expected);
             let pinned = match P::PRECISION {
-                Precision::F32 => 987,
-                Precision::F64 => 2_810,
+                Precision::F32 => 366,
+                Precision::F64 => 861,
             };
             assert_eq!(total_work, pinned);
             assert_eq!(
@@ -1167,7 +1167,7 @@ mod tests {
                 .expect_err("failed provider refinement"),
             PiError::StepLimit
         );
-        assert_eq!(provider.usage().work, 151);
+        assert_eq!(provider.usage().work, 105);
         assert_eq!(
             SincosProgram::prepare_allocated(
                 &[5e-16_f64],

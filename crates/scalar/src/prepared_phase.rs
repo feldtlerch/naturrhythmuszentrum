@@ -631,6 +631,20 @@ mod tests {
 
     /// One-below output storage refuses the directly imported half-pi interval.
     fn check_half_budget<P: Scalar>(pi: PiEnclosure<P>) {
+        let price = match P::PRECISION {
+            crate::Precision::F32 => 25,
+            crate::Precision::F64 => 54,
+        };
+        for (work, spent) in [(price, price), (price - 1, 1)] {
+            let mut ledger = PiBudget::new(PiLimits {
+                work,
+                steps: 0,
+                staged_bytes: 1024,
+                output_bytes: 1024,
+            });
+            assert_eq!(pi.half_enclosure(&mut ledger).is_ok(), work == price);
+            assert_eq!(ledger.usage().work, spent);
+        }
         let mut short_half = PiBudget::new(PiLimits {
             work: 100_000,
             steps: 100,

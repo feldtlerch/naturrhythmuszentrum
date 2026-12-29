@@ -130,8 +130,8 @@ fn pi_conversion_owner_costs() -> TestResult {
     assert_eq!(
         observed,
         [
-            (Precision::F32, 669, 96, 84_794, 112, 1, 0),
-            (Precision::F64, 2055, 128, 84_794, 144, 1, 0)
+            (Precision::F32, 48, 96, 84_812, 112, 1, 0),
+            (Precision::F64, 106, 128, 84_870, 144, 1, 0)
         ]
     );
     Ok(())

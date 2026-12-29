@@ -175,7 +175,14 @@ fn boundaries<P: Scalar + 'static>(staged: u64, output: u64) -> TestResult {
     let exact = maps(&descriptor(Scale::pi()?)?)?;
     let context = ArithmeticContext::new()?;
     let circle = pi::<P>(&context, &mut Budget::new(Limits::default())?)?;
-    for (direction, work) in [84_739, 28_294].into_iter().enumerate() {
+    for (direction, work) in (if P::PRECISION == nrz_scalar::Precision::F32 {
+        [84_773, 28_328]
+    } else {
+        [84_831, 28_386]
+    })
+    .into_iter()
+    .enumerate()
+    {
         let ceiling = Limits {
             work: work + 17,
             staged_payload_bytes: staged,

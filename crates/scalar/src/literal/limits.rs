@@ -18,15 +18,9 @@ const DEFAULT_LITERAL_EXPONENT: u32 = 4096;
 /// ´const:scalar:default-literal-work-count-100000´
 const DEFAULT_LITERAL_WORK: u64 = 100_000;
 
-/// The per-byte charge prepays the bounded grammar and candidate scans under (´rule:scalar:literal-policy´); it is policy, not a completeness or successful-cost guarantee.
-/// ´const:scalar:literal-scan-work-per-byte´ (´[ORCHESTRATION-alg:const:count]´)
-/// ´const:scalar:literal-scan-work-per-byte-count-8´
-const LITERAL_SCAN_WORK_PER_BYTE: u64 = 8;
-
 /// Bounds on literal significand digits, decimal exponents and evaluation work.
 ///
-/// Eight work units per input byte prepay bounded grammar and candidate scans;
-/// each enclosure add, multiply, divide or displacement evaluation costs one.
+/// Intake pays one plus bytes. Evaluation pays one plus precision, digits and scale.
 /// Limits of zero are meaningful and refuse any operation that needs that resource.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LiteralLimits {
@@ -86,15 +80,19 @@ pub(crate) struct Work {
 
 impl Work {
     /// Prepay all bounded scans before looking for separators or parsing a candidate.
-    pub(crate) fn new(bytes: usize, limit: u64) -> Result<Self, ArithmeticFailure> {
+    pub(crate) fn new(
+        bytes: usize,
+        limit: u64,
+        receipt: &mut u64,
+    ) -> Result<Self, ArithmeticFailure> {
+        let mut work = Self { limit, used: 0 };
+        work.charge(1)?;
+        *receipt = work.used;
         let used = u64::try_from(bytes)
             .ok()
-            .and_then(|value| value.checked_mul(LITERAL_SCAN_WORK_PER_BYTE))
             .ok_or(ArithmeticFailure::ResourceLimit)?;
-        if used > limit {
-            return Err(ArithmeticFailure::ResourceLimit);
-        }
-        Ok(Self { limit, used })
+        work.charge(used)?;
+        Ok(work)
     }
 
     /// Reserve arithmetic work without wrapping the counter.

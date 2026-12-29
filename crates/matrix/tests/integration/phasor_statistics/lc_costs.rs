@@ -16,16 +16,16 @@ fn lc_acceptance_vector_covariance_costs_are_pinned() -> TestResult {
         complete(crate::phasor_solve_testing::policy(), 0)?,
         (
             [441_340, 1_677_384, 1_857_016, 1_903_769],
-            17_912,
+            18_252,
             2727,
-            vec![[396, 49, 199_286], [408, 49, 355_537], [396, 49, 199_316]],
-            1_925_755
+            vec![[494, 49, 199_286], [496, 49, 355_537], [494, 49, 199_316]],
+            1_926_379
         )
     );
     for (work, prior, success) in [
-        (1_925_755, 0, true),
-        (1_925_754, 0, false),
-        (1_925_755, 1, false),
+        (1_926_379, 0, true),
+        (1_926_378, 0, false),
+        (1_926_379, 1, false),
     ] {
         let limits = Limits {
             work,
@@ -86,9 +86,9 @@ fn lc_acceptance_vector_covariance_payload_boundaries() -> TestResult {
     let executions = case.executions(&means, &mut ledger()?)?;
     let context = ArithmeticContext::new()?;
     for (execution, profile) in executions.iter().zip([
-        [445, 199_782, 199_606],
-        [457, 356_033, 355_857],
-        [445, 199_812, 199_636],
+        [543, 199_782, 199_606],
+        [545, 356_033, 355_857],
+        [543, 199_812, 199_636],
     ]) {
         for (kind, needed) in profile.into_iter().enumerate() {
             for (limit, prior, success) in [

@@ -21,11 +21,9 @@
 //!
 //! # Resource contract
 //!
-//! Work prepays five initialization units, 26 per paired refinement, each
-//! endpoint's 22-unit integer/import schedule plus one unit per exact binary
-//! scaling, and one outward displacement per tolerance check. These are fixed
-//! schedule allowances, not processor instruction counts. The explicit caller
-//! ledger accumulates attempted Work and steps on every outcome. Output bytes and
+//! Construction pays one plus precision and requested binary accuracy before storage.
+//! Half import pays one plus precision. Paired steps have an independent limit.
+//! The ledger accumulates attempted Work and steps on every outcome. Output bytes and
 //! the successful staging high-water mark commit only with a complete result. There is no heap allocation,
 //! hidden default, cache or physical interpretation. See (´rule:scalar:pi-policy´).
 
@@ -122,17 +120,46 @@ impl<P: Scalar> PiEnclosure<P> {
         context: &ArithmeticContext,
         budget: &mut PiBudget,
     ) -> Result<Self, PiError> {
+        let before = budget.usage();
+        let result = Self::construct(tolerance, context, budget);
+        crate::observe(
+            "pi",
+            "paired refinement",
+            "pairs",
+            budget.usage().steps - before.steps,
+            result.is_ok(),
+        );
+        result
+    }
+
+    /// Admit the represented accuracy request before staging the enclosure.
+    fn construct(
+        tolerance: Finite<P>,
+        context: &ArithmeticContext,
+        budget: &mut PiBudget,
+    ) -> Result<Self, PiError> {
+        let before = budget.usage().work;
+        budget.work(1)?;
         if tolerance <= Finite::ZERO {
             return Err(PiError::InvalidTolerance);
         }
+        // Exact widening preserves even the smallest binary32 subnormal.
+        let bits = tolerance.get().to_f64().to_bits();
+        let biased = bits >> 52;
+        let accuracy = if biased == 0 {
+            1075 - u64::from(bits.bit_width())
+        } else {
+            1023_u64.saturating_sub(biased)
+        };
+        let precision = crate::precision_digits::<P>();
+        budget.work(precision.checked_add(accuracy).ok_or(PiError::WorkLimit)?)?;
+        tracing::trace!(target: "nrz::work", precision, accuracy, bits, seed = "3..4", "pi admission");
         let storage = budget.storage(size_of::<series::State>(), size_of::<Self>())?;
-        let before = budget.usage().work;
-        budget.work(5)?;
         let mut state = series::State::new();
         loop {
-            let enclosure = binary::enclose::<P>(state.bounds(), budget)?;
-            budget.work(1)?;
+            let enclosure = binary::enclose::<P>(state.bounds())?;
             let displacement = enclosure.displacement_from(enclosure.lower(), context)?;
+            crate::observe("pi", "displacement", "checks", 1, true);
             if displacement <= tolerance {
                 let result = Self {
                     rational: state.bounds(),
@@ -168,8 +195,23 @@ impl<P: Scalar> PiEnclosure<P> {
     /// # Errors
     /// Refuses exhausted import Work or unavailable finite endpoints.
     pub fn half_enclosure(self, budget: &mut PiBudget) -> Result<Enclosure<P>, PiError> {
+        let result = self.import_half(budget);
+        crate::observe(
+            "half pi",
+            "import",
+            "enclosures",
+            u64::from(result.is_ok()),
+            result.is_ok(),
+        );
+        result
+    }
+
+    /// Import the retained proof with a fresh allowance.
+    fn import_half(self, budget: &mut PiBudget) -> Result<Enclosure<P>, PiError> {
+        budget.work(1)?;
+        budget.work(crate::precision_digits::<P>())?;
         let storage = budget.storage(0, size_of::<Enclosure<P>>())?;
-        let half = binary::enclose_half(self.rational, budget)?;
+        let half = binary::enclose_half(self.rational)?;
         budget.publish(storage);
         Ok(half)
     }

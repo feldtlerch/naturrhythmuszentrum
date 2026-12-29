@@ -325,7 +325,7 @@ fn lc_joint_finite_union_native_refusals() -> TestResult {
         + projection.union().source_payload_bytes()
         + original.retained_payload_bytes()
         + u64::try_from(projection.pi().owned_bytes())?;
-    assert_eq!((total, direct, staged), (1_942, 5_080, 536_421));
+    assert_eq!((total, direct, staged), (2_947, 5_080, 536_421));
     check_exact_work(&context, total)?;
     for kind in [BudgetKind::OutputBytes, BudgetKind::StagedPayloadBytes] {
         let exact = if kind == BudgetKind::OutputBytes {
@@ -387,10 +387,10 @@ fn lc_joint_finite_union_native_refusals() -> TestResult {
     assert!(
         matches!(failed, Err(LcProjectionError::Resources(ref fault))
         if matches!(fault.kind, FaultKind::Exhausted {
-            budget: BudgetKind::Work, limit: 1_941, needed: 1_942, ..
+            budget: BudgetKind::Work, limit: 2_946, needed: 2_947, ..
         }))
     );
-    assert_eq!(below.usage().work, 1_940);
+    assert_eq!(below.usage().work, 2_945);
     Ok(())
 }
 

@@ -19,16 +19,28 @@ fn lc_angular_frequency_cold_warm_work_boundaries() -> TestResult {
 }
 
 fn pipeline_boundaries<P: Scalar + 'static>(prepared: &Prepared) -> TestResult {
-    for (cold, required) in [(true, 3_204_868), (false, 132_780)] {
+    for (cold, required) in [
+        (
+            true,
+            if P::PRECISION == nrz_scalar::Precision::F32 {
+                3_204_656
+            } else {
+                3_204_830
+            },
+        ),
+        (
+            false,
+            if P::PRECISION == nrz_scalar::Precision::F32 {
+                132_568
+            } else {
+                132_742
+            },
+        ),
+    ] {
         for (available, prior, success, consumed) in [
             (required, 0, true, required),
-            (
-                required - 1,
-                0,
-                false,
-                if cold { 3_204_757 } else { 132_669 },
-            ),
-            (required, 1, false, if cold { 3_204_758 } else { 132_670 }),
+            (required - 1, 0, false, required - 111),
+            (required, 1, false, required - 110),
         ] {
             let mut budget = limited(0, available)?;
             budget.work(prior, Location::new("prior angular-frequency owner"))?;
@@ -106,7 +118,16 @@ fn lc_angular_frequency_atomic_publication_boundaries() -> TestResult {
 }
 
 fn publication_boundaries<P: Scalar + 'static>(prepared: &Prepared, bytes: [u64; 2]) -> TestResult {
-    for (kind, required, prefix) in [(0, 2_088, 1_977), (1, bytes[0], 360), (2, bytes[1], 2)] {
+    let price = if P::PRECISION == nrz_scalar::Precision::F32 {
+        1_962
+    } else {
+        2_049
+    };
+    for (kind, required, prefix) in [
+        (0, price, price - 111),
+        (1, bytes[0], price - 1_728),
+        (2, bytes[1], 2),
+    ] {
         for (available, success) in [(required, true), (required - 1, false)] {
             publication_attempt::<P>(
                 prepared,
@@ -114,11 +135,11 @@ fn publication_boundaries<P: Scalar + 'static>(prepared: &Prepared, bytes: [u64;
                 available,
                 0,
                 success,
-                if success { 2_088 } else { prefix },
+                if success { price } else { prefix },
             )?;
         }
     }
-    publication_attempt::<P>(prepared, 0, 2_088, 1, false, 1_978)
+    publication_attempt::<P>(prepared, 0, price, 1, false, price - 110)
 }
 
 fn publication_attempt<P: Scalar + 'static>(

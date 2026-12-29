@@ -632,7 +632,11 @@ fn point<P: TrigFormat>(milliampere: bool, rational: bool, trig_case: TrigCase) 
             1104
         };
         let mut map_budget = Budget::new(Limits {
-            work: 351,
+            work: if P::PRECISION == nrz_scalar::Precision::F32 {
+                368
+            } else {
+                397
+            },
             output_bytes: preparation_bytes,
             ..Limits::default()
         })?;
@@ -645,10 +649,21 @@ fn point<P: TrigFormat>(milliampere: bool, rational: bool, trig_case: TrigCase) 
             &arithmetic,
             &mut map_budget,
         )?;
-        assert_eq!(map_budget.usage().work, 351);
+        assert_eq!(
+            map_budget.usage().work,
+            if P::PRECISION == nrz_scalar::Precision::F32 {
+                368
+            } else {
+                397
+            }
+        );
         assert_eq!(map.direct_bytes(), direct_bytes);
         let mut below_work = Budget::new(Limits {
-            work: 350,
+            work: if P::PRECISION == nrz_scalar::Precision::F32 {
+                367
+            } else {
+                396
+            },
             ..Limits::default()
         })?;
         assert!(
@@ -722,7 +737,11 @@ fn point<P: TrigFormat>(milliampere: bool, rational: bool, trig_case: TrigCase) 
             1104
         };
         let mut map_budget = Budget::new(Limits {
-            work: 475,
+            work: if P::PRECISION == nrz_scalar::Precision::F32 {
+                469
+            } else {
+                527
+            },
             output_bytes: preparation_bytes,
             ..Limits::default()
         })?;
@@ -735,10 +754,21 @@ fn point<P: TrigFormat>(milliampere: bool, rational: bool, trig_case: TrigCase) 
             &arithmetic,
             &mut map_budget,
         )?;
-        assert_eq!(map_budget.usage().work, 475);
+        assert_eq!(
+            map_budget.usage().work,
+            if P::PRECISION == nrz_scalar::Precision::F32 {
+                469
+            } else {
+                527
+            }
+        );
         assert_eq!(map.direct_bytes(), direct_bytes);
         let mut below_work = Budget::new(Limits {
-            work: 474,
+            work: if P::PRECISION == nrz_scalar::Precision::F32 {
+                468
+            } else {
+                526
+            },
             ..Limits::default()
         })?;
         assert!(

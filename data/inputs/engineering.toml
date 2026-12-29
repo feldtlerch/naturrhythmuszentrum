@@ -48,7 +48,7 @@ fingerprint = "7bbda2a195d1c71c"
 
 [[source_versions]]
 path = "crates/scalar/src/literal/evaluate.rs"
-fingerprint = "f0bdbfefd2e3dc81"
+fingerprint = "9d226c9fe0de243e"
 
 [[source_versions]]
 path = "crates/scalar/src/reduction.rs"

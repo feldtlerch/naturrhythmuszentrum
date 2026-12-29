@@ -24579,7 +24579,7 @@
       "path": "crates/scalar/src/fused.rs"
     },
     {
-      "fingerprint": "f0bdbfefd2e3dc81",
+      "fingerprint": "9d226c9fe0de243e",
       "path": "crates/scalar/src/literal/evaluate.rs"
     },
     {

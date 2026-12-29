@@ -117,7 +117,17 @@ pub(crate) fn cover_fixed<P: Scalar>(
 ) -> TestResult {
     let context = ArithmeticContext::new()?;
     let text = exact.to_string();
-    let work = u64::try_from(text.len())? * 12 + 8;
+    let work = u64::try_from(text.len())?
+        .checked_mul(2)
+        .and_then(|n| {
+            n.checked_add(
+                2 + match P::PRECISION {
+                    nrz_scalar::Precision::F32 => 24,
+                    nrz_scalar::Precision::F64 => 53,
+                },
+            )
+        })
+        .ok_or("literal price overflow")?;
     budget.work(
         work,
         nrz_bindings::readings::algebra::Location::new("fixed driven literal coverage"),

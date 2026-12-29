@@ -16,21 +16,21 @@ fn pi_live_coordinate_owner_boundaries() -> TestResult {
     let plan = fixture::plan()?;
     boundaries::<f32>(
         &plan,
-        [192_373, 29_281, 5401],
+        [192_497, 29_281, 5401],
         [79_023, 76_064],
         [111_210, 368],
         [76_736, 76_704, 77_200],
         [77_352, 77_344, 77_816],
-        [192_373, 30_174, 38_412],
+        [192_497, 30_174, 38_412],
     )?;
     boundaries::<f64>(
         &plan,
-        [192_373, 29_281, 5401],
+        [192_729, 29_281, 5401],
         [79_023, 76_064],
         [111_370, 496],
         [77_040, 76_888, 77_664],
         [77_816, 77_712, 78_440],
-        [192_373, 30_174, 38_412],
+        [192_729, 30_174, 38_412],
     )
 }
 
@@ -41,21 +41,21 @@ fn pi_live_coordinate_point_owner_boundaries() -> TestResult {
     let plan = super::point::point_plan()?;
     boundaries::<f32>(
         &plan,
-        [281_954, 32_114, 5979],
+        [282_047, 32_114, 5979],
         [83_020, 78_489],
         [117_046, 368],
         [79_161, 79_129, 79_625],
         [79_777, 79_769, 80_241],
-        [281_954, 33_017, 42_118],
+        [282_047, 33_017, 42_118],
     )?;
     boundaries::<f64>(
         &plan,
-        [281_954, 32_114, 5979],
+        [282_279, 32_114, 5979],
         [83_020, 78_489],
         [117_206, 496],
         [79_465, 79_313, 80_089],
         [80_241, 80_137, 80_865],
-        [281_954, 33_017, 42_118],
+        [282_279, 33_017, 42_118],
     )
 }
 
@@ -210,7 +210,7 @@ fn pi_live_coordinate_constructor_retry_ledger() -> TestResult {
                 graph,
                 original,
                 &circle,
-                &policy([192_373, 29_281, 5401]),
+                &policy([192_497, 29_281, 5401]),
                 &context,
                 &mut budget,
             );
@@ -225,7 +225,7 @@ fn pi_live_coordinate_constructor_retry_ledger() -> TestResult {
             graph,
             original,
             &circle,
-            &policy([192_373, 29_281, 5401]),
+            &policy([192_497, 29_281, 5401]),
             &context,
             &mut budget,
         );
@@ -248,13 +248,20 @@ fn cumulative<P: Scalar + 'static>() -> TestResult {
     let plan = fixture::plan()?;
     let context = ArithmeticContext::new()?;
     let circle = pi::<P>(&context, &mut ledger()?)?;
-    for limit in [199_067, 199_066] {
+    let certificate = if P::PRECISION == nrz_scalar::Precision::F32 {
+        192_497
+    } else {
+        192_729
+    };
+    let consumed = certificate + 17 + 2 * 3249 + 1;
+    let required = consumed + 178;
+    for limit in [required, required - 1] {
         let mut budget = prior([limit, 111_370, 77_712])?;
         let contract = PiCoordinateContract::new(
             &plan.graph,
             &plan.contract,
             &circle,
-            &policy([192_373, 29_281, 5401]),
+            &policy([certificate, 29_281, 5401]),
             &context,
             &mut budget,
         )?;
@@ -277,7 +284,7 @@ fn cumulative<P: Scalar + 'static>() -> TestResult {
             normalized.coefficients().as_ptr(),
             warm.coefficients().as_ptr()
         ));
-        assert_eq!(budget.usage().work, 198_889);
+        assert_eq!(budget.usage().work, consumed);
         let before = budget.usage();
         let result = heap.restore_certified_reading(
             &normalized,
@@ -286,7 +293,7 @@ fn cumulative<P: Scalar + 'static>() -> TestResult {
             &context,
             &mut budget,
         );
-        if limit == 199_067 {
+        if limit == required {
             result?;
             assert_eq!(budget.usage().work, limit);
         } else {
@@ -310,7 +317,7 @@ fn pi_live_coordinate_retry_ledger() -> TestResult {
         &plan.graph,
         &plan.contract,
         &circle,
-        &policy([192_373, 29_281, 5401]),
+        &policy([192_497, 29_281, 5401]),
         &context,
         &mut ledger()?,
     )?;
@@ -413,7 +420,7 @@ fn early_refusals(
         &foreign_plan.graph,
         &foreign_plan.contract,
         &foreign_pi,
-        &policy([192_373, 29_281, 5401]),
+        &policy([192_497, 29_281, 5401]),
         context,
         &mut ledger()?,
     )?;

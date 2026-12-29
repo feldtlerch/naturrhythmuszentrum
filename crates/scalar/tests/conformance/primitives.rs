@@ -207,10 +207,10 @@ fn kernel_endpoint_baseline() -> TestResult {
         ]
     );
     let literal =
-        nrz_scalar::NumericLiteral::new("1/10", nrz_scalar::LiteralLimits::new(32, 32, 40))?;
-    assert_eq!(literal.decode::<f64>(&context)?.work_used(), 40);
+        nrz_scalar::NumericLiteral::new("1/10", nrz_scalar::LiteralLimits::new(32, 32, 62))?;
+    assert_eq!(literal.decode::<f64>(&context)?.work_used(), 62);
     let literal =
-        nrz_scalar::NumericLiteral::new("1/10", nrz_scalar::LiteralLimits::new(32, 32, 39))?;
+        nrz_scalar::NumericLiteral::new("1/10", nrz_scalar::LiteralLimits::new(32, 32, 61))?;
     let Err(fault) = literal.decode::<f64>(&context) else {
         panic!("one-below literal Work must refuse");
     };

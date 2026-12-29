@@ -224,7 +224,7 @@ fn pi<P: Scalar + 'static>(context: &ArithmeticContext) -> TestResult<PiConstant
         Precision::F32 => (
             "0.0000003",
             PiLimits {
-                work: 668,
+                work: 47,
                 steps: 5,
                 staged_bytes: 240,
                 output_bytes: 64,
@@ -233,7 +233,7 @@ fn pi<P: Scalar + 'static>(context: &ArithmeticContext) -> TestResult<PiConstant
         Precision::F64 => (
             "0.0000000000000005",
             PiLimits {
-                work: 2054,
+                work: 105,
                 steps: 11,
                 staged_bytes: 256,
                 output_bytes: 80,
@@ -352,8 +352,8 @@ fn lc_physics_shared_voltage_rebound_retirement() -> TestResult {
 #[test]
 fn lc_physics_shared_voltage_rebound_late_phase_refusal() -> TestResult {
     for (binary32, binary64, spent32, spent64) in [
-        (597_883, 598_027, 597_883, 598_027),
-        (597_882, 598_026, 597_853, 597_997),
+        (597_807, 598_328, 597_807, 598_328),
+        (597_806, 598_327, 597_777, 598_298),
     ] {
         assert_eq!(
             exercise_with_late_phase::<f32>(
@@ -823,8 +823,8 @@ fn exercise_with_late_phase<P: Scalar + 'static>(
         let execution_work = budget.usage().work;
         if let Some(limit) = late_phase {
             let phase_exact = match P::PRECISION {
-                Precision::F32 => 597_883,
-                Precision::F64 => 598_027,
+                Precision::F32 => 597_807,
+                Precision::F64 => 598_328,
             };
             assert!(limit == phase_exact || limit + 1 == phase_exact);
             let expected = if limit == phase_exact {

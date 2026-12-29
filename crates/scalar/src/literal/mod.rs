@@ -3,7 +3,7 @@
 //!
 //! # Exact spelling import contract
 //!
-//! `NumericLiteral::new` checks a borrowed signed integer, decimal or scientific spelling, or one fraction whose sides are such literals. `LiteralLimits` bounds combined significand digits, written and effective decimal exponents, and work. Eight work units per input byte prepay grammar and candidate scans; each enclosure operation costs one additional unit. Defaults permit 1024 digits, exponent magnitude 4096 and 100000 work units. Zero limits are valid refusing policies. Whitespace, expressions, separators and nonfinite spellings are rejected.
+//! `NumericLiteral::new` checks a borrowed signed integer, decimal or scientific spelling, or one fraction whose sides are such literals. `LiteralLimits` bounds combined significand digits, written and effective decimal exponents, and work. Intake pays one plus spelling bytes. Decode pays one plus precision, significand digits and absolute decimal scales. Defaults permit 1024 digits, exponent magnitude 4096 and 100000 work units. Zero limits are valid refusing policies. Whitespace, expressions, separators and nonfinite spellings are rejected.
 //!
 //! Integer fractions first use exact bounded reduction to recognize representable normal dyadics; these return a singleton and zero displacement. Unsupported sizes, subnormals and nonrepresentable fractions retain the conservative path.
 //!
@@ -33,7 +33,7 @@ pub struct NumericLiteral<'a> {
     numerator: Decimal<'a>,
     /// Optional literal denominator.
     denominator: Option<Decimal<'a>>,
-    /// Prepaid text scanning and remaining arithmetic work.
+    /// Intake receipt and complete attempt ceiling.
     work: Work,
 }
 
@@ -46,7 +46,7 @@ pub struct DecodedLiteral<P: Scalar> {
     enclosure: Enclosure<P>,
     /// Numerical import error, with no physical or statistical interpretation.
     displacement: Finite<P>,
-    /// Work units reserved for scans and enclosure evaluation.
+    /// Complete intake and decode receipt.
     work_used: u64,
 }
 
@@ -60,7 +60,7 @@ impl<'a> NumericLiteral<'a> {
         Self::new_with_work(text, limits, &mut used)
     }
 
-    /// Validate a spelling and report its admitted scan reservation on every outcome.
+    /// Validate a spelling and report its admitted intake on every outcome.
     ///
     /// The receipt is reset to zero before admission. Once scans are prepaid,
     /// grammar, digit and exponent refusals retain that charge in `work_used`.
@@ -71,8 +71,26 @@ impl<'a> NumericLiteral<'a> {
         limits: LiteralLimits,
         work_used: &mut u64,
     ) -> Result<Self, ArithmeticFailure> {
+        let result = Self::admit(text, limits, work_used);
+        let len = work_used.saturating_sub(1);
+        crate::observe(
+            "literal",
+            "grammar",
+            "bytes",
+            if result.is_ok() { len } else { 0 },
+            result.is_ok(),
+        );
+        result
+    }
+
+    /// Borrow only after the entire spelling fits the intake allowance.
+    fn admit(
+        text: &'a str,
+        limits: LiteralLimits,
+        work_used: &mut u64,
+    ) -> Result<Self, ArithmeticFailure> {
         *work_used = 0;
-        let work = Work::new(text.len(), limits.max_work())?;
+        let work = Work::new(text.len(), limits.max_work(), work_used)?;
         *work_used = work.used();
         let (numerator, denominator) = if let Some((top, bottom)) = text.split_once('/') {
             (
@@ -127,7 +145,32 @@ impl<'a> NumericLiteral<'a> {
         work_used: &mut u64,
     ) -> Result<DecodedLiteral<P>, ArithmeticFailure> {
         let mut work = self.work;
-        let result = self.evaluate(context, &mut work);
+        let result = (|| {
+            work.charge(1)?;
+            let mut price = crate::precision_digits::<P>();
+            for side in [Some(self.numerator), self.denominator]
+                .into_iter()
+                .flatten()
+            {
+                price = price
+                    .checked_add(
+                        u64::try_from(side.digits())
+                            .map_err(|_| ArithmeticFailure::ResourceLimit)?,
+                    )
+                    .and_then(|n| n.checked_add(side.exponent.unsigned_abs()))
+                    .ok_or(ArithmeticFailure::ResourceLimit)?;
+            }
+            work.charge(price)?;
+            tracing::trace!(target: "nrz::work", price, precision = crate::precision_digits::<P>(), phase = "exact attempt", fraction = self.denominator.is_some(), "literal admission");
+            self.evaluate(context, &work)
+        })();
+        crate::observe(
+            "literal",
+            "decode",
+            "literals",
+            u64::from(result.is_ok()),
+            result.is_ok(),
+        );
         *work_used = work.used();
         result.map_err(|error| match error {
             ArithmeticFailure::Overflow | ArithmeticFailure::NonFinite => {
@@ -141,17 +184,16 @@ impl<'a> NumericLiteral<'a> {
     fn evaluate<P: Scalar>(
         &self,
         context: &ArithmeticContext,
-        work: &mut Work,
+        work: &Work,
     ) -> Result<DecodedLiteral<P>, ArithmeticFailure> {
         if let Some(denominator) = self.denominator
             && let Some(decoded) = exact::fraction(&self.numerator, &denominator, work)?
         {
             return Ok(decoded);
         }
-        let numerator = evaluate::decimal(&self.numerator, context, work)?;
+        let numerator = evaluate::decimal(&self.numerator, context)?;
         let enclosure = if let Some(denominator) = self.denominator {
-            let divisor = evaluate::decimal(&denominator, context, work)?;
-            work.charge(1)?;
+            let divisor = evaluate::decimal(&denominator, context)?;
             numerator.div(divisor, context)?
         } else {
             numerator
@@ -161,7 +203,6 @@ impl<'a> NumericLiteral<'a> {
         } else {
             enclosure.lower()
         };
-        work.charge(1)?;
         let displacement = enclosure.displacement_from(center, context)?;
         Ok(DecodedLiteral {
             center,

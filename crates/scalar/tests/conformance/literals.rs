@@ -151,17 +151,17 @@ fn literal_resource_boundaries() -> TestResult {
         Err(ArithmeticFailure::ResourceLimit)
     ));
     NumericLiteral::new("1.0", LiteralLimits::new(2, 1, 100))?.decode::<f64>(&context)?;
-    for budget in [11, 12] {
+    for budget in [57, 58] {
         let result =
             NumericLiteral::new("1", LiteralLimits::new(1, 0, budget))?.decode::<f64>(&context)?;
-        assert_eq!(result.work_used(), 11);
+        assert_eq!(result.work_used(), 57);
     }
     assert!(matches!(
-        NumericLiteral::new("1", LiteralLimits::new(1, 0, 10))?.decode::<f64>(&context),
+        NumericLiteral::new("1", LiteralLimits::new(1, 0, 56))?.decode::<f64>(&context),
         Err(ArithmeticFailure::ResourceLimit)
     ));
     assert!(matches!(
-        NumericLiteral::new("1", LiteralLimits::new(1, 0, 7)),
+        NumericLiteral::new("1", LiteralLimits::new(1, 0, 1)),
         Err(ArithmeticFailure::ResourceLimit)
     ));
     assert!(matches!(
@@ -309,7 +309,7 @@ fn fraction_boundary<P: Binary>(text: &str, needed: u64) -> TestResult {
                 panic!("one-below exact fraction Work must refuse");
             };
             assert_eq!(fault, ArithmeticFailure::ResourceLimit);
-            assert_eq!(used, limit);
+            assert_eq!(used, 2 + u64::try_from(text.len()).expect("short fixture"));
         }
     }
     Ok(())
@@ -320,12 +320,12 @@ fn fraction_boundary<P: Binary>(text: &str, needed: u64) -> TestResult {
 /// ´test:integration:literal-exact-fraction-work-boundaries´
 #[test]
 fn literal_exact_fraction_work_boundaries() -> TestResult {
-    for (text, needed) in [("3/2", 26), ("-3/4", 35), ("1/1024", 59)] {
+    for (text, needed) in [("3/2", 31), ("-3/4", 32), ("1/1024", 37)] {
         fraction_boundary::<f32>(text, needed)?;
-        fraction_boundary::<f64>(text, needed)?;
+        fraction_boundary::<f64>(text, needed + 29)?;
     }
-    fraction_boundary::<f32>("16777215/2", 82)?;
-    fraction_boundary::<f64>("9007199254740991/2", 146)
+    fraction_boundary::<f32>("16777215/2", 45)?;
+    fraction_boundary::<f64>("9007199254740991/2", 90)
 }
 
 /// Construction reports prepaid scans on late syntax/digit/exponent refusal and resets stale receipts.
@@ -334,10 +334,10 @@ fn literal_exact_fraction_work_boundaries() -> TestResult {
 #[test]
 fn literal_construction_attempt_receipts() {
     for (text, limits, expected) in [
-        ("1", LiteralLimits::new(1, 0, 7), 0),
-        ("x", LiteralLimits::new(1, 0, 8), 8),
-        ("12", LiteralLimits::new(1, 0, 16), 16),
-        ("1e2", LiteralLimits::new(1, 1, 24), 24),
+        ("1", LiteralLimits::new(1, 0, 1), 1),
+        ("x", LiteralLimits::new(1, 0, 8), 2),
+        ("12", LiteralLimits::new(1, 0, 16), 3),
+        ("1e2", LiteralLimits::new(1, 1, 24), 4),
     ] {
         let mut work = 999;
         assert!(NumericLiteral::new_with_work(text, limits, &mut work).is_err());

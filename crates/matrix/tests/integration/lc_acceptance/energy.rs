@@ -98,7 +98,7 @@ fn forward_chain_oracle<P: Scalar + 'static>() -> TestResult {
         &mut below_projection,
     );
     assert!(matches!(
-        refusal,
+        &refusal,
         Err(nrz_matrix::CoordinateError::Live(
             nrz_matrix::LiveBindingError::Adapter(
                 nrz_matrix::ReadingAdapterError::Resources(fault)
@@ -688,7 +688,12 @@ fn lc_energy_restored_selection_exhaustion_stops_suffix() -> TestResult {
 }
 
 fn restored_selection_exhaustion<P: Scalar + 'static>() -> TestResult {
-    let (mut heap, mut chain, mut budget) = restored_selection_chain::<P>(111_060)?;
+    let boundary = if P::PRECISION == nrz_scalar::Precision::F32 {
+        111_713
+    } else {
+        111_945
+    };
+    let (mut heap, mut chain, mut budget) = restored_selection_chain::<P>(boundary - 1)?;
     let context = ArithmeticContext::new()?;
     let refusal = chain.advance(&mut heap, &context, &mut budget);
     assert!(matches!(
@@ -699,10 +704,10 @@ fn restored_selection_exhaustion<P: Scalar + 'static>() -> TestResult {
             ))
         ))
             if matches!(fault.kind, FaultKind::Exhausted {
-                budget: BudgetKind::Work, needed: 111_061, ..
-            }) && fault.location.operation == "typed syntax descriptor"
+                budget: BudgetKind::Work, needed, ..
+            } if needed == boundary) && fault.location.operation == "typed syntax descriptor"
     ));
-    assert_eq!(budget.usage().work, 110_997);
+    assert_eq!(budget.usage().work, boundary - 416);
     assert!(chain.restored_output(0).is_some());
     assert_eq!(chain.restore_status(), nrz_matrix::ForwardStatus::Published);
     assert_eq!(
@@ -733,7 +738,7 @@ fn restored_selection_exhaustion<P: Scalar + 'static>() -> TestResult {
             nrz_matrix::ForwardProducer::Selection(1)
         ))
     );
-    let (mut exact_heap, mut exact_chain, mut exact) = restored_selection_chain::<P>(111_061)?;
+    let (mut exact_heap, mut exact_chain, mut exact) = restored_selection_chain::<P>(boundary)?;
     assert!(matches!(
         exact_chain.advance(&mut exact_heap, &context, &mut exact),
         Err(nrz_matrix::ForwardError::Coordinate(
@@ -743,9 +748,9 @@ fn restored_selection_exhaustion<P: Scalar + 'static>() -> TestResult {
         ))
             if matches!(fault.kind, FaultKind::Exhausted {
                 budget: BudgetKind::Work, needed, ..
-            } if needed > 111_061)
+            } if needed > boundary)
     ));
-    assert_eq!(exact.usage().work, 111_061);
+    assert_eq!(exact.usage().work, boundary);
     assert!(exact_chain.restored_output(0).is_some());
     assert!(exact_chain.restored_output(1).is_none());
     assert_eq!(
@@ -968,7 +973,7 @@ fn normalization_exhaustion<P: Scalar + 'static>() -> TestResult {
     let context = ArithmeticContext::new()?;
     let refusal = chain.advance(&mut heap, &context, &mut budget);
     assert!(matches!(
-        refusal,
+        &refusal,
         Err(nrz_matrix::ForwardError::Coordinate(
             nrz_matrix::CoordinateError::Reading(nrz_bindings::readings::ReadingError::Algebra(
                 fault
@@ -1030,7 +1035,7 @@ fn attachment_exhaustion<P: Scalar + 'static>() -> TestResult {
     })?;
     let refusal = chain.advance(&mut heap, &context, &mut budget);
     assert!(matches!(
-        refusal,
+        &refusal,
         Err(nrz_matrix::ForwardError::Exact(fault)) if matches!(fault.kind, FaultKind::Exhausted {
             budget: BudgetKind::Work, needed: 2, ..
         })

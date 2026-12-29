@@ -12,16 +12,16 @@ fn reciprocal_work_and_scratch_boundaries() -> TestResult {
     let (prepared, recipe) = proved()?;
     let proposal = draft(&prepared, &recipe)?;
     for limits in [
-        ExecutionLimits::new(2, 955, 956),
-        ExecutionLimits::new(2, 956, 955),
-        ExecutionLimits::new(1, 956, 956),
+        ExecutionLimits::new(2, 1363, 1364),
+        ExecutionLimits::new(2, 1364, 1363),
+        ExecutionLimits::new(1, 1364, 1364),
     ] {
         assert!(matches!(
             proposal.clone().check(limits),
             Err(OperationError::ResourceLimit)
         ));
     }
-    let limits = ExecutionLimits::new(2, 956, 956);
+    let limits = ExecutionLimits::new(2, 1364, 1364);
     let operation = proposal.check(limits)?;
     let mut heap = Heap::new(HeapLimits::default())?;
     let mut inputs = Vec::new();

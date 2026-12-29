@@ -9,20 +9,20 @@ use nrz_scalar::Scalar;
 /// ´test:integration:quantity-frequency-resource-boundaries´
 #[test]
 fn quantity_frequency_resource_boundaries() -> TestResult {
-    boundaries::<f32>(82_152, 176, 94_450)?;
-    boundaries::<f64>(82_216, 176, 94_450)
+    boundaries::<f32>(82_152, 176, 94_472)?;
+    boundaries::<f64>(82_216, 176, 94_530)
 }
 
 fn boundaries<P: Scalar + 'static>(staged: u64, output: u64, output_prefix: u64) -> TestResult {
     for (kind, required, prefix) in [
-        (0, 94_450, 94_449),
+        (0, output_prefix, output_prefix - 1),
         (1, staged, 3),
         (2, output, output_prefix),
     ] {
-        attempt::<P>(kind, required, 0, (true, 94_450))?;
+        attempt::<P>(kind, required, 0, (true, output_prefix))?;
         attempt::<P>(kind, required - 1, 0, (false, prefix))?;
     }
-    attempt::<P>(0, 94_450, 1, (false, 94_450))
+    attempt::<P>(0, output_prefix, 1, (false, output_prefix))
 }
 
 /// Every candidate owns a fresh schema; refusal leaves values and graph accounting unchanged.
@@ -54,7 +54,14 @@ fn attempt<P: Scalar + 'static>(
         assert_eq!(case.heap.provenance_usage(), before);
         let mut retry = Budget::new(Limits::default())?;
         convert(&mut case, &mut retry)?;
-        assert_eq!(retry.usage().work, 94_450);
+        assert_eq!(
+            retry.usage().work,
+            if P::PRECISION == nrz_scalar::Precision::F32 {
+                94_472
+            } else {
+                94_530
+            }
+        );
     }
     assert_eq!(case.input.view(&case.heap)?.stamp(), stamp);
     Ok(())
@@ -84,7 +91,14 @@ fn provenance<P: Scalar + 'static>() -> TestResult {
         let mut budget = Budget::new(Limits::default())?;
         let result = convert(&mut case, &mut budget);
         assert_eq!(result.is_ok(), admitted, "{result:?}");
-        assert_eq!(budget.usage().work, 94_450);
+        assert_eq!(
+            budget.usage().work,
+            if P::PRECISION == nrz_scalar::Precision::F32 {
+                94_472
+            } else {
+                94_530
+            }
+        );
         if admitted {
             result?;
             assert_eq!(case.heap.provenance_usage().bytes(), 1_433);

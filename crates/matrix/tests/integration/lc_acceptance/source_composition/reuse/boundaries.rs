@@ -32,7 +32,15 @@ fn boundaries<P: Scalar + 'static>(
     let original = case
         .heap
         .evaluate_lc_spectrum(binding.spectrum(), &context, &mut ledger()?)?;
-    let required = [if full { 754 } else { 742 }, bytes[0], bytes[1]];
+    let required = [
+        if P::PRECISION == nrz_scalar::Precision::F32 {
+            if full { 650 } else { 638 }
+        } else {
+            if full { 853 } else { 841 }
+        },
+        bytes[0],
+        bytes[1],
+    ];
     for (kind, threshold) in required.into_iter().enumerate() {
         for (available, prior, success) in [
             (threshold, 0, true),

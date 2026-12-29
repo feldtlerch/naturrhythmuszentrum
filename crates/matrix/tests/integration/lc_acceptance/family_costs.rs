@@ -77,10 +77,10 @@ fn boundaries<P: Scalar + 'static>(
 /// ´test:integration:lc-operator-root-family-cumulative-work-boundary´
 #[test]
 fn lc_operator_root_family_cumulative_work_boundary() -> TestResult {
-    cumulative::<f32>(false, 3_121_837)?;
-    cumulative::<f64>(false, 3_121_837)?;
-    cumulative::<f32>(true, 3_121_881)?;
-    cumulative::<f64>(true, 3_121_881)
+    cumulative::<f32>(false, 3_121_625)?;
+    cumulative::<f64>(false, 3_121_799)?;
+    cumulative::<f32>(true, 3_121_669)?;
+    cumulative::<f64>(true, 3_121_843)
 }
 
 fn cumulative<P: Scalar + 'static>(full_rank: bool, required: u64) -> TestResult {
@@ -109,7 +109,12 @@ fn lifecycle<P: Scalar + 'static>(full_rank: bool, budget: &mut Budget) -> TestR
     let contract = shared::derivative(&mut fixture, budget)?;
     let mut case = prepare::<P>(&fixture, &contract, full_rank, budget)?;
     let outputs = family::publish(&fixture, &mut case, budget)?;
-    let published = if full_rank { 3_121_653 } else { 3_121_621 };
+    let published = match (P::PRECISION, full_rank) {
+        (nrz_scalar::Precision::F32, false) => 3_121_409,
+        (nrz_scalar::Precision::F64, false) => 3_121_583,
+        (nrz_scalar::Precision::F32, true) => 3_121_441,
+        (nrz_scalar::Precision::F64, true) => 3_121_615,
+    };
     assert_eq!(budget.usage().work - start, published);
     shared_identity(&case, &outputs, &contract, full_rank)?;
     let before = case.heap.provenance_usage();
