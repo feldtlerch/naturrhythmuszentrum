@@ -2,10 +2,13 @@
 //! Deterministic original timing questions for a receiving CAS store.
 
 mod bridge;
+mod finite_union;
 mod graph;
 mod storage;
 mod timing;
 mod union_bridge;
+
+pub use finite_union::{LcJointFiniteUnion, LcJointFiniteUnionBranch, LcJointFiniteUnionRequest};
 
 pub use union_bridge::{
     LcJointProvedUnionBranchBridge, LcJointUnionBranchBridge, LcJointUnionBranchRequest,

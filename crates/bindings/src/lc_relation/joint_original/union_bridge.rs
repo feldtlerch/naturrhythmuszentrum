@@ -280,11 +280,19 @@ pub struct LcJointUnionBranchBridge {
     /// Checker frame for the selected direction.
     frame: BridgeFrame,
     /// Complete finite root source inventory.
-    sources: FutureRayRequest,
+    pub(super) sources: FutureRayRequest,
     /// Restricted singleton child request.
-    child_request: FutureRayRequest,
+    pub(super) child_request: FutureRayRequest,
     /// Selected turn tuple in observation order.
-    selected_turns: Vec<i64>,
+    pub(super) selected_turns: Vec<i64>,
+    /// Original graph header used by the selector tree.
+    pub(super) selector_header: Handle,
+    /// Ambient region preceding all range guards.
+    pub(super) selector_base: Handle,
+    /// Complete original range predicates in observation order.
+    pub(super) selector_ranges: Vec<Handle>,
+    /// Selected equality predicates in observation order.
+    pub(super) selector_equalities: Vec<Handle>,
     /// Observation supporting each narrowed initial endpoint.
     witness: [Option<usize>; 2],
     /// Selected bridge direction.
@@ -600,11 +608,14 @@ impl LcJointOriginal {
         let n = request.selected_turns.len() as u64;
         let k = u64::from(count);
         let source_count = self.timing.source_order.len() as u64;
-        let records = k.saturating_mul(
-            n.saturating_mul(3)
-                .saturating_add(source_count)
-                .saturating_add(8),
-        );
+        let selector_handles = n.saturating_mul(2).saturating_add(2);
+        let records = k
+            .saturating_mul(
+                n.saturating_mul(3)
+                    .saturating_add(source_count)
+                    .saturating_add(8),
+            )
+            .saturating_add(selector_handles);
         let visits = records.saturating_mul(2);
         let copied = storage::literal_bytes(&self.timing, &self.reference)
             .saturating_mul(k.saturating_add(1))
@@ -627,7 +638,13 @@ impl LcJointOriginal {
         self.check_expected(request.original, budget)?;
         let projected = project_initial(&self.timing, request.selected_turns, budget)?;
         let syntax = syntax_batch(self, request.selected_turns, budget)?;
+        let selector_ranges: Vec<_> = (0..request.selected_turns.len())
+            .map(|index| self.question.constraints[1 + 2 * self.occurrences.len() + index].clone())
+            .collect();
         budget.with_retained_payload(staged_bytes, AT, |budget| {
+            let selector_prelude = self.cas.admit(&syntax.drafts[..3], budget)?;
+            let selector_header = selector_prelude[0].clone();
+            let selector_base = selector_prelude[2].clone();
             let mut branches = Vec::new();
             branches
                 .try_reserve_exact(count as usize)
@@ -742,6 +759,19 @@ impl LcJointOriginal {
                     },
                     budget,
                 )?;
+                let mut equalities = Vec::new();
+                for target in frame.root_targets() {
+                    if matches!(
+                        self.cas.expression(target, budget)?.0,
+                        Operator::Predicate(PredicateKind::Equal)
+                    ) {
+                        equalities.push(target.clone());
+                    }
+                }
+                if equalities.len() != request.selected_turns.len() {
+                    return Err(LcJointOriginalError::Unsupported);
+                }
+                let selector_equalities = equalities.into_iter().rev().collect();
                 Ok(LcJointUnionBranchBridge {
                     child,
                     claim,
@@ -749,6 +779,10 @@ impl LcJointOriginal {
                     sources,
                     child_request,
                     selected_turns: request.selected_turns.to_vec(),
+                    selector_header,
+                    selector_base,
+                    selector_ranges,
+                    selector_equalities,
                     witness: projected.witness,
                     direction: request.direction,
                     context: self.question.context.clone(),

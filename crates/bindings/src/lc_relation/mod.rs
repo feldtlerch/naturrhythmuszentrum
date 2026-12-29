@@ -55,8 +55,9 @@ pub use joint_elements::{
     LcRootRateEndpoint,
 };
 pub use joint_original::{
-    LcJointBranchBridge, LcJointBranchBridgeRequest, LcJointBridgeDirection, LcJointOriginal,
-    LcJointOriginalError, LcJointOriginalRequest, LcJointOriginalSource, LcJointProvedBranchBridge,
+    LcJointBranchBridge, LcJointBranchBridgeRequest, LcJointBridgeDirection, LcJointFiniteUnion,
+    LcJointFiniteUnionBranch, LcJointFiniteUnionRequest, LcJointOriginal, LcJointOriginalError,
+    LcJointOriginalRequest, LcJointOriginalSource, LcJointProvedBranchBridge,
     LcJointProvedUnionBranchBridge, LcJointUnionBranchBridge, LcJointUnionBranchRequest,
 };
 mod pairs;

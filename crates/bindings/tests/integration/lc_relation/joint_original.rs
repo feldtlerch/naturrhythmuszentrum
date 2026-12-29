@@ -3,10 +3,11 @@
 
 use super::support::{TestResult, input, number};
 use nrz_bindings::{
-    Budget, LcInterval, LcJointBranchBridgeRequest, LcJointBridgeDirection, LcJointOriginal,
-    LcJointOriginalError, LcJointOriginalRequest, LcJointOriginalSource, LcJointUnionBranchRequest,
-    LcQuantity as Q, LcRelation, LcRelationError, LcSampleTimes, LcSharedClock, LcSharedClockPhase,
-    LcSharedTiming, Limits,
+    Budget, LcInterval, LcJointBranchBridgeRequest, LcJointBridgeDirection,
+    LcJointFiniteUnionBranch, LcJointFiniteUnionRequest, LcJointOriginal, LcJointOriginalError,
+    LcJointOriginalRequest, LcJointOriginalSource, LcJointUnionBranchRequest, LcQuantity as Q,
+    LcRelation, LcRelationError, LcSampleTimes, LcSharedClock, LcSharedClockPhase, LcSharedTiming,
+    Limits,
 };
 use nrz_cas::{
     Cas, FaultKind, Handle, InvalidCode, Location, Rational,
@@ -1647,6 +1648,14 @@ fn proved_branch_output_rollback() -> TestResult {
 }
 
 fn union_source(initial: [&str; 2], first_phase: [&str; 2]) -> TestResult<LcSampleTimes> {
+    union_source_with_second(initial, first_phase, ["-2", "2"])
+}
+
+fn union_source_with_second(
+    initial: [&str; 2],
+    first_phase: [&str; 2],
+    second_phase: [&str; 2],
+) -> TestResult<LcSampleTimes> {
     let first_observation = 0;
     let second_observation = 1;
     let rows = vec![
@@ -1665,8 +1674,8 @@ fn union_source(initial: [&str; 2], first_phase: [&str; 2]) -> TestResult<LcSamp
         )?,
         input(
             Q::Phase(second_observation),
-            Some(number("-2")?),
-            Some(number("2")?),
+            Some(number(second_phase[0])?),
+            Some(number(second_phase[1])?),
         )?,
     ];
     let relation = LcRelation::new("union epoch".into(), 2, rows, &mut joint_ledger()?)?;
@@ -2126,7 +2135,7 @@ fn complete_root_prepare_boundaries() -> TestResult {
     );
     let staged = complete_byte_pin(BudgetKind::StagedPayloadBytes, complete_prepare_attempt)?;
     let output = complete_byte_pin(BudgetKind::OutputBytes, complete_prepare_attempt)?;
-    assert_eq!((work, staged, output), (13_769_855, 163_536, 94_011));
+    assert_eq!((work, staged, output), (13_779_847, 165_072, 95_547));
     Ok(())
 }
 
@@ -2390,5 +2399,713 @@ fn complete_root_repeated_initial() -> TestResult {
             original.prove_union_branch_bridge(&prepared, &selection, &mut union_ledger()?)?;
         proved.check_owner(&original, &mut union_ledger()?)?;
     }
+    let turns = [[0_i64, 0_i64], [0_i64, 1_i64]];
+    let mut prepared = Vec::new();
+    let mut forward = Vec::new();
+    for tuple in &turns {
+        let mut current = request(&source)?;
+        current.source_versions = &VERSIONS;
+        current.turn_domains = &DOMAINS;
+        current.reference = rational("2")?;
+        let selection = LcJointUnionBranchRequest {
+            original: &current,
+            selected_turns: tuple,
+            direction: LcJointBridgeDirection::Forward,
+        };
+        let item = original.prepare_union_branch_bridge(&selection, &mut union_ledger()?)?;
+        let proof = original.prove_union_branch_bridge(&item, &selection, &mut union_ledger()?)?;
+        prepared.push(item);
+        forward.push(proof);
+    }
+    let entries: Vec<_> = turns
+        .iter()
+        .zip(&prepared)
+        .zip(&forward)
+        .map(|((turns, prepared), forward)| LcJointFiniteUnionBranch {
+            turns,
+            prepared,
+            forward,
+            lifting: None,
+        })
+        .collect();
+    let mut current = request(&source)?;
+    current.source_versions = &VERSIONS;
+    current.turn_domains = &DOMAINS;
+    current.reference = rational("2")?;
+    let union = original.construct_finite_union(
+        &LcJointFiniteUnionRequest {
+            original: &current,
+            branches: &entries,
+        },
+        &mut union_ledger()?,
+    )?;
+    union.check_owner(&original, &mut union_ledger()?)?;
+    Ok(())
+}
+
+fn finite_proofs(
+    original: &mut LcJointOriginal,
+    source: &LcSampleTimes,
+    domains: &[[i64; 2]; 2],
+    turns: &[[i64; 2]; 2],
+    direction: LcJointBridgeDirection,
+) -> TestResult<(
+    Vec<nrz_bindings::LcJointUnionBranchBridge>,
+    Vec<nrz_bindings::LcJointProvedUnionBranchBridge>,
+)> {
+    let mut prepared = Vec::new();
+    let mut proved = Vec::new();
+    for tuple in turns {
+        let mut current = request(source)?;
+        current.turn_domains = domains;
+        current.reference = rational("2")?;
+        let selection = LcJointUnionBranchRequest {
+            original: &current,
+            selected_turns: tuple,
+            direction,
+        };
+        let item = original.prepare_union_branch_bridge(&selection, &mut union_ledger()?)?;
+        let proof = original.prove_union_branch_bridge(&item, &selection, &mut union_ledger()?)?;
+        prepared.push(item);
+        proved.push(proof);
+    }
+    Ok((prepared, proved))
+}
+
+fn finite_entries<'a>(
+    turns: &'a [[i64; 2]; 2],
+    prepared: &'a [nrz_bindings::LcJointUnionBranchBridge],
+    forward: &'a [nrz_bindings::LcJointProvedUnionBranchBridge],
+) -> Vec<LcJointFiniteUnionBranch<'a>> {
+    turns
+        .iter()
+        .zip(prepared)
+        .zip(forward)
+        .map(|((turns, prepared), forward)| LcJointFiniteUnionBranch {
+            turns,
+            prepared,
+            forward,
+            lifting: None,
+        })
+        .collect()
+}
+
+/// Complete selected branches construct and replay a checked finite inventory.
+/// ´test:integration:lc-joint-original-finite-union-two-leaves´
+#[test]
+fn finite_union_two_leaves() -> TestResult {
+    const DOMAINS: [[i64; 2]; 2] = [[0, 0], [0, 1]];
+    let source = union_source(["0", "6"], ["1", "7"])?;
+    let mut original_request = request(&source)?;
+    original_request.turn_domains = &DOMAINS;
+    original_request.reference = rational("2")?;
+    let mut original = LcJointOriginal::new(original_request, &mut union_ledger()?)?;
+    let turns = [[0_i64, 0_i64], [0_i64, 1_i64]];
+    let (prepared, forward) = finite_proofs(
+        &mut original,
+        &source,
+        &DOMAINS,
+        &turns,
+        LcJointBridgeDirection::Forward,
+    )?;
+    let entries = finite_entries(&turns, &prepared, &forward);
+    let mut current = request(&source)?;
+    current.turn_domains = &DOMAINS;
+    current.reference = rational("2")?;
+    let result = original.construct_finite_union(
+        &LcJointFiniteUnionRequest {
+            original: &current,
+            branches: &entries,
+        },
+        &mut union_ledger()?,
+    )?;
+    let wire = result.certificate(&original, &mut union_ledger()?)?;
+    let mut receiver_request = request(&source)?;
+    receiver_request.turn_domains = &DOMAINS;
+    receiver_request.reference = rational("2")?;
+    let mut receiver = LcJointOriginal::new(receiver_request, &mut union_ledger()?)?;
+    let (receiver_prepared, receiver_forward) = finite_proofs(
+        &mut receiver,
+        &source,
+        &DOMAINS,
+        &turns,
+        LcJointBridgeDirection::Forward,
+    )?;
+    let receiver_entries = finite_entries(&turns, &receiver_prepared, &receiver_forward);
+    let expected_owner = receiver.construct_finite_union(
+        &LcJointFiniteUnionRequest {
+            original: &current,
+            branches: &receiver_entries,
+        },
+        &mut union_ledger()?,
+    )?;
+    let replayed = expected_owner.replay_certificate(&mut receiver, &wire, &mut union_ledger()?)?;
+    assert_eq!(
+        replayed.claim(receiver.store(), &mut union_ledger()?)?,
+        expected_owner.expected()
+    );
+    Ok(())
+}
+
+/// Incomplete, reordered, changed, and foreign proposals refuse without publication.
+/// ´test:integration:lc-joint-original-finite-union-refusals´
+#[test]
+fn finite_union_refusals() -> TestResult {
+    const DOMAINS: [[i64; 2]; 2] = [[0, 0], [0, 1]];
+    let source = union_source(["0", "6"], ["1", "7"])?;
+    let mut original_request = request(&source)?;
+    original_request.turn_domains = &DOMAINS;
+    original_request.reference = rational("2")?;
+    let mut original = LcJointOriginal::new(original_request, &mut union_ledger()?)?;
+    let turns = [[0_i64, 0_i64], [0_i64, 1_i64]];
+    let (prepared, forward) = finite_proofs(
+        &mut original,
+        &source,
+        &DOMAINS,
+        &turns,
+        LcJointBridgeDirection::Forward,
+    )?;
+    let entries = finite_entries(&turns, &prepared, &forward);
+    let mut current = request(&source)?;
+    current.turn_domains = &DOMAINS;
+    current.reference = rational("2")?;
+    let reversed = [entries[1], entries[0]];
+    let duplicate = [entries[0], entries[0]];
+    for wrong in [&entries[..1], &reversed[..], &duplicate[..]] {
+        assert!(matches!(
+            original.construct_finite_union(
+                &LcJointFiniteUnionRequest {
+                    original: &current,
+                    branches: wrong
+                },
+                &mut union_ledger()?,
+            ),
+            Err(LcJointOriginalError::Mismatch)
+        ));
+    }
+    let mut changed = request(&source)?;
+    changed.turn_domains = &DOMAINS;
+    changed.reference = rational("3")?;
+    assert!(matches!(
+        original.construct_finite_union(
+            &LcJointFiniteUnionRequest {
+                original: &changed,
+                branches: &entries
+            },
+            &mut union_ledger()?,
+        ),
+        Err(LcJointOriginalError::Mismatch)
+    ));
+    let before = original.store().counts();
+    let mut below_output = Budget::new(Limits {
+        work: 100_000_000,
+        output_bytes: 553_873,
+        ..Limits::blind_cubic()
+    })?;
+    below_output.work(17, Location::new("prior work"))?;
+    assert_eq!(
+        exhaustion(
+            &original
+                .construct_finite_union(
+                    &LcJointFiniteUnionRequest {
+                        original: &current,
+                        branches: &entries
+                    },
+                    &mut below_output,
+                )
+                .expect_err("one-below union output")
+        ),
+        Some(BudgetKind::OutputBytes)
+    );
+    assert_eq!(original.store().counts(), before);
+    let result = original.construct_finite_union(
+        &LcJointFiniteUnionRequest {
+            original: &current,
+            branches: &entries,
+        },
+        &mut union_ledger()?,
+    )?;
+    let mut foreign_request = request(&source)?;
+    foreign_request.turn_domains = &DOMAINS;
+    foreign_request.reference = rational("2")?;
+    let foreign = LcJointOriginal::new(foreign_request, &mut union_ledger()?)?;
+    assert!(matches!(
+        result.check_owner(&foreign, &mut union_ledger()?),
+        Err(LcJointOriginalError::Mismatch)
+    ));
+    Ok(())
+}
+
+/// Optional reverse proofs and owner checks retain exact branch order.
+/// ´test:integration:lc-joint-original-finite-union-lifting´
+#[test]
+fn finite_union_lifting_and_owner() -> TestResult {
+    const DOMAINS: [[i64; 2]; 2] = [[0, 0], [0, 1]];
+    let source = union_source(["0", "6"], ["1", "7"])?;
+    let mut original_request = request(&source)?;
+    original_request.turn_domains = &DOMAINS;
+    original_request.reference = rational("2")?;
+    let mut original = LcJointOriginal::new(original_request, &mut union_ledger()?)?;
+    let turns = [[0_i64, 0_i64], [0_i64, 1_i64]];
+    let (prepared, forward) = finite_proofs(
+        &mut original,
+        &source,
+        &DOMAINS,
+        &turns,
+        LcJointBridgeDirection::Forward,
+    )?;
+    let (_, lifting) = finite_proofs(
+        &mut original,
+        &source,
+        &DOMAINS,
+        &turns,
+        LcJointBridgeDirection::Lifting,
+    )?;
+    let entries: Vec<_> = turns
+        .iter()
+        .zip(&prepared)
+        .zip(&forward)
+        .zip(&lifting)
+        .map(
+            |(((turns, prepared), forward), lifting)| LcJointFiniteUnionBranch {
+                turns,
+                prepared,
+                forward,
+                lifting: Some(lifting),
+            },
+        )
+        .collect();
+    let mut current = request(&source)?;
+    current.turn_domains = &DOMAINS;
+    current.reference = rational("2")?;
+    let result = original.construct_finite_union(
+        &LcJointFiniteUnionRequest {
+            original: &current,
+            branches: &entries,
+        },
+        &mut union_ledger()?,
+    )?;
+    assert_eq!(result.lifting().len(), turns.len());
+    assert!(result.lifting().iter().all(Option::is_some));
+    let mut owner_budget = Budget::new(Limits {
+        staged_payload_bytes: 0,
+        output_bytes: 0,
+        ..Limits::blind_cubic()
+    })?;
+    owner_budget.work(17, Location::new("prior work"))?;
+    result.check_owner(&original, &mut owner_budget)?;
+    assert_eq!(owner_budget.usage().work, 97);
+    let mut below_owner = Budget::new(Limits {
+        work: 96,
+        staged_payload_bytes: 0,
+        output_bytes: 0,
+        ..Limits::blind_cubic()
+    })?;
+    below_owner.work(17, Location::new("prior work"))?;
+    assert_eq!(
+        exhaustion(
+            &result
+                .check_owner(&original, &mut below_owner)
+                .expect_err("one-below owner Work")
+        ),
+        Some(BudgetKind::Work)
+    );
+    Ok(())
+}
+
+fn finite_union_attempt(limits: Limits) -> TestResult<(Result<(), LcJointOriginalError>, u64)> {
+    const DOMAINS: [[i64; 2]; 2] = [[0, 0], [0, 1]];
+    let source = union_source(["0", "6"], ["1", "7"])?;
+    let mut original_request = request(&source)?;
+    original_request.turn_domains = &DOMAINS;
+    original_request.reference = rational("2")?;
+    let mut original = LcJointOriginal::new(original_request, &mut union_ledger()?)?;
+    let turns = [[0_i64, 0_i64], [0_i64, 1_i64]];
+    let (prepared, forward) = finite_proofs(
+        &mut original,
+        &source,
+        &DOMAINS,
+        &turns,
+        LcJointBridgeDirection::Forward,
+    )?;
+    let entries = finite_entries(&turns, &prepared, &forward);
+    let mut current = request(&source)?;
+    current.turn_domains = &DOMAINS;
+    current.reference = rational("2")?;
+    let before = original.store().counts();
+    let mut budget = Budget::new(limits)?;
+    budget.work(17, Location::new("prior work"))?;
+    let result = original
+        .construct_finite_union(
+            &LcJointFiniteUnionRequest {
+                original: &current,
+                branches: &entries,
+            },
+            &mut budget,
+        )
+        .map(|_| ());
+    if result.is_err() {
+        assert_eq!(original.store().counts(), before);
+    }
+    Ok((result, budget.usage().work))
+}
+
+fn finite_union_lifting_attempt(
+    limits: Limits,
+) -> TestResult<(Result<(), LcJointOriginalError>, u64)> {
+    const DOMAINS: [[i64; 2]; 2] = [[0, 0], [0, 1]];
+    let source = union_source(["0", "6"], ["1", "7"])?;
+    let mut original_request = request(&source)?;
+    original_request.turn_domains = &DOMAINS;
+    original_request.reference = rational("2")?;
+    let mut original = LcJointOriginal::new(original_request, &mut union_ledger()?)?;
+    let turns = [[0_i64, 0_i64], [0_i64, 1_i64]];
+    let (prepared, forward) = finite_proofs(
+        &mut original,
+        &source,
+        &DOMAINS,
+        &turns,
+        LcJointBridgeDirection::Forward,
+    )?;
+    let (_, lifting) = finite_proofs(
+        &mut original,
+        &source,
+        &DOMAINS,
+        &turns,
+        LcJointBridgeDirection::Lifting,
+    )?;
+    let entries: Vec<_> = turns
+        .iter()
+        .zip(&prepared)
+        .zip(&forward)
+        .zip(&lifting)
+        .map(
+            |(((turns, prepared), forward), lifting)| LcJointFiniteUnionBranch {
+                turns,
+                prepared,
+                forward,
+                lifting: Some(lifting),
+            },
+        )
+        .collect();
+    let mut current = request(&source)?;
+    current.turn_domains = &DOMAINS;
+    current.reference = rational("2")?;
+    let before = original.store().counts();
+    let mut budget = Budget::new(limits)?;
+    budget.work(17, Location::new("prior work"))?;
+    let result = original
+        .construct_finite_union(
+            &LcJointFiniteUnionRequest {
+                original: &current,
+                branches: &entries,
+            },
+            &mut budget,
+        )
+        .map(|_| ());
+    if result.is_err() {
+        assert_eq!(original.store().counts(), before);
+    }
+    Ok((result, budget.usage().work))
+}
+
+/// Finite construction honors exact cumulative work and byte ceilings.
+/// ´test:integration:lc-joint-original-finite-union-boundaries´
+#[test]
+fn finite_union_boundaries() -> TestResult {
+    let wide = Limits {
+        work: 100_000_000,
+        ..Limits::blind_cubic()
+    };
+    let (result, work) = finite_union_attempt(wide.clone())?;
+    result?;
+    finite_union_attempt(Limits { work, ..wide })?.0?;
+    assert_eq!(
+        exhaustion(
+            &finite_union_attempt(Limits {
+                work: work - 1,
+                ..wide
+            })?
+            .0
+            .expect_err("one-below Work")
+        ),
+        Some(BudgetKind::Work)
+    );
+    let staged = complete_byte_pin(BudgetKind::StagedPayloadBytes, finite_union_attempt)?;
+    let output = complete_byte_pin(BudgetKind::OutputBytes, finite_union_attempt)?;
+    assert_eq!((work, staged, output), (32_804_795, 1_688_652, 553_874));
+    Ok(())
+}
+
+/// Retained reverse proofs have exact cumulative Work and byte ceilings.
+/// ´test:integration:lc-joint-original-finite-union-lifting-boundaries´
+#[test]
+fn finite_union_lifting_boundaries() -> TestResult {
+    let wide = Limits {
+        work: 100_000_000,
+        ..Limits::blind_cubic()
+    };
+    let (result, work) = finite_union_lifting_attempt(wide.clone())?;
+    result?;
+    finite_union_lifting_attempt(Limits { work, ..wide })?.0?;
+    assert_eq!(
+        exhaustion(
+            &finite_union_lifting_attempt(Limits {
+                work: work - 1,
+                ..wide
+            })?
+            .0
+            .expect_err("one-below Lifting Work")
+        ),
+        Some(BudgetKind::Work)
+    );
+    let staged = complete_byte_pin(BudgetKind::StagedPayloadBytes, finite_union_lifting_attempt)?;
+    let output = complete_byte_pin(BudgetKind::OutputBytes, finite_union_lifting_attempt)?;
+    assert_eq!((work, staged, output), (32_865_108, 1_819_158, 718_800));
+    Ok(())
+}
+
+/// Signed two-branch inventories construct in both evidence modes and replay.
+/// ´test:integration:lc-joint-original-finite-union-signed-two-branches´
+#[test]
+fn finite_union_signed_two_branches() -> TestResult {
+    const DOMAINS: [[i64; 2]; 2] = [[0, 0], [-1, 0]];
+    let source = union_source_with_second(["0", "6"], ["1", "7"], ["4", "8"])?;
+    let turns = [[0_i64, -1_i64], [0_i64, 0_i64]];
+    let mut original_request = request(&source)?;
+    original_request.turns = &[0, 0];
+    original_request.turn_domains = &DOMAINS;
+    original_request.reference = rational("2")?;
+    let mut original = LcJointOriginal::new(original_request, &mut union_ledger()?)?;
+    let (prepared, forward) = finite_proofs(
+        &mut original,
+        &source,
+        &DOMAINS,
+        &turns,
+        LcJointBridgeDirection::Forward,
+    )?;
+    let mut current = request(&source)?;
+    current.turns = &[0, 0];
+    current.turn_domains = &DOMAINS;
+    current.reference = rational("2")?;
+    let forward_entries = finite_entries(&turns, &prepared, &forward);
+    original.construct_finite_union(
+        &LcJointFiniteUnionRequest {
+            original: &current,
+            branches: &forward_entries,
+        },
+        &mut union_ledger()?,
+    )?;
+    let (_, lifting) = finite_proofs(
+        &mut original,
+        &source,
+        &DOMAINS,
+        &turns,
+        LcJointBridgeDirection::Lifting,
+    )?;
+    let entries: Vec<_> = turns
+        .iter()
+        .zip(&prepared)
+        .zip(&forward)
+        .zip(&lifting)
+        .map(
+            |(((turns, prepared), forward), lifting)| LcJointFiniteUnionBranch {
+                turns,
+                prepared,
+                forward,
+                lifting: Some(lifting),
+            },
+        )
+        .collect();
+    let result = original.construct_finite_union(
+        &LcJointFiniteUnionRequest {
+            original: &current,
+            branches: &entries,
+        },
+        &mut union_ledger()?,
+    )?;
+    assert_eq!(result.lifting().len(), turns.len());
+    let wire = result.certificate(&original, &mut union_ledger()?)?;
+    let mut receiver_request = request(&source)?;
+    receiver_request.turns = &[0, 0];
+    receiver_request.turn_domains = &DOMAINS;
+    receiver_request.reference = rational("2")?;
+    let mut receiver = LcJointOriginal::new(receiver_request, &mut union_ledger()?)?;
+    let (receiver_prepared, receiver_forward) = finite_proofs(
+        &mut receiver,
+        &source,
+        &DOMAINS,
+        &turns,
+        LcJointBridgeDirection::Forward,
+    )?;
+    let receiver_entries = finite_entries(&turns, &receiver_prepared, &receiver_forward);
+    let expected_owner = receiver.construct_finite_union(
+        &LcJointFiniteUnionRequest {
+            original: &current,
+            branches: &receiver_entries,
+        },
+        &mut union_ledger()?,
+    )?;
+    let replayed = expected_owner.replay_certificate(&mut receiver, &wire, &mut union_ledger()?)?;
+    assert_eq!(
+        replayed.claim(receiver.store(), &mut union_ledger()?)?,
+        expected_owner.expected()
+    );
+    Ok(())
+}
+
+/// Signed Cartesian leaves expose unsupported unsplit corner tuples.
+/// ´test:integration:lc-joint-original-finite-union-signed-corners´
+#[test]
+fn finite_union_signed_corners() -> TestResult {
+    const DOMAINS: [[i64; 2]; 2] = [[-1, 0], [1, 2]];
+    let source = union_source(["6", "12"], ["7", "13"])?;
+    let mut original_request = request(&source)?;
+    original_request.turns = &[0, 2];
+    original_request.turn_domains = &DOMAINS;
+    original_request.reference = rational("2")?;
+    let mut original = LcJointOriginal::new(original_request, &mut union_ledger()?)?;
+    let mut successes = 0;
+    let mut refusals = 0;
+    for turns in [[-1, 1], [-1, 2], [0, 1], [0, 2]] {
+        let mut current = request(&source)?;
+        current.turns = &[0, 2];
+        current.turn_domains = &DOMAINS;
+        current.reference = rational("2")?;
+        let selection = LcJointUnionBranchRequest {
+            original: &current,
+            selected_turns: &turns,
+            direction: LcJointBridgeDirection::Forward,
+        };
+        let before = original.store().counts();
+        match original.prepare_union_branch_bridge(&selection, &mut union_ledger()?) {
+            Ok(_) => successes += 1,
+            Err(LcJointOriginalError::Unsupported) => {
+                refusals += 1;
+                assert_eq!(original.store().counts(), before);
+            }
+            Err(other) => return Err(format!("unexpected signed refusal: {other:?}").into()),
+        }
+    }
+    assert!(successes > 0);
+    assert!(refusals > 0);
+    Ok(())
+}
+
+#[derive(Clone, Default)]
+struct FiniteLayoutObserver(
+    std::sync::Arc<std::sync::Mutex<Vec<std::collections::BTreeMap<String, String>>>>,
+);
+
+struct FiniteFields(std::collections::BTreeMap<String, String>);
+
+impl tracing::field::Visit for FiniteFields {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        self.0.insert(field.name().to_owned(), format!("{value:?}"));
+    }
+    fn record_u64(&mut self, field: &tracing::field::Field, value: u64) {
+        self.0.insert(field.name().to_owned(), value.to_string());
+    }
+    fn record_bool(&mut self, field: &tracing::field::Field, value: bool) {
+        self.0.insert(field.name().to_owned(), value.to_string());
+    }
+    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+        self.0.insert(field.name().to_owned(), value.to_owned());
+    }
+}
+
+impl tracing::Subscriber for FiniteLayoutObserver {
+    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+        true
+    }
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn event(&self, event: &tracing::Event<'_>) {
+        if event.metadata().name() != "nrz.layout" || event.metadata().target() != "nrz::work" {
+            return;
+        }
+        let mut fields = FiniteFields(std::collections::BTreeMap::new());
+        event.record(&mut fields);
+        if fields
+            .0
+            .get("operation")
+            .is_some_and(|value| value.contains("construct finite union"))
+            && let Ok(mut seen) = self.0.lock()
+        {
+            seen.push(fields.0);
+        }
+    }
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
+/// Finite construction reports one bounded layout event on either outcome.
+/// ´test:integration:lc-joint-original-finite-union-layout´
+#[test]
+fn finite_union_layout() -> TestResult {
+    let observer = FiniteLayoutObserver::default();
+    tracing::subscriber::with_default(observer.clone(), || {
+        tracing::callsite::rebuild_interest_cache();
+        finite_union_attempt(Limits {
+            work: 100_000_000,
+            ..Limits::blind_cubic()
+        })?
+        .0?;
+        let (refused, _) = finite_union_attempt(Limits {
+            work: 100_000_000,
+            output_bytes: 553_873,
+            ..Limits::blind_cubic()
+        })?;
+        assert_eq!(
+            exhaustion(&refused.expect_err("one-below union output")),
+            Some(BudgetKind::OutputBytes)
+        );
+        let (entry_refused, _) = finite_union_attempt(Limits {
+            work: 17,
+            ..Limits::blind_cubic()
+        })?;
+        assert_eq!(
+            exhaustion(&entry_refused.expect_err("entry Work refusal")),
+            Some(BudgetKind::Work)
+        );
+        Ok::<(), Box<dyn std::error::Error>>(())
+    })?;
+    let seen = observer.0.lock().map_err(|_| "layout observer lock")?;
+    assert_eq!(seen.len(), 3);
+    let expected = [
+        "family",
+        "operation",
+        "tariff_revision",
+        "phase",
+        "action",
+        "count",
+        "unit",
+        "outcome",
+        "complete",
+        "loss",
+    ];
+    for (fields, outcome) in seen.iter().zip(["completed", "refused", "refused"]) {
+        assert_eq!(fields.len(), expected.len());
+        assert!(expected.iter().all(|field| fields.contains_key(*field)));
+        assert_eq!(
+            fields["family"].trim_matches('"'),
+            "bindings.lc-joint-finite-union"
+        );
+        assert_eq!(
+            fields["operation"].trim_matches('"'),
+            "construct finite union"
+        );
+        assert_eq!(fields["tariff_revision"], "1");
+        assert_eq!(fields["phase"].trim_matches('"'), "build");
+        assert_eq!(fields["action"].trim_matches('"'), "record-visit");
+        assert_eq!(fields["unit"].trim_matches('"'), "records");
+        assert_eq!(fields["outcome"].trim_matches('"'), outcome);
+        assert_eq!(fields["complete"], "true");
+        assert_eq!(fields["loss"], "false");
+    }
+    drop(seen);
     Ok(())
 }
