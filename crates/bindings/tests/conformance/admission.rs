@@ -412,11 +412,116 @@ fn managed_companion_inventory_backing_bytes() -> TestResult {
         )],
         &mut budget,
     )?;
-    assert_eq!(size_of::<ManagedInventory>(), 32);
     assert_eq!(
         inventory.backing_bytes(),
         size_of::<ManagedChannel>() + size_of::<Vec<ManagedTarget>>()
     );
+    Ok(())
+}
+
+/// Inventory intake ceilings refuse malformed requests after the entry Work unit.
+/// ´test:integration:managed-inventory-intake-ceilings-precede-semantics´
+#[test]
+fn managed_inventory_intake_ceilings_precede_semantics() -> TestResult {
+    let mut setup = Budget::new(Limits::default())?;
+    let symbols =
+        BindingSymbols::declare(&Descriptor::ratio(), [1, 1], [false, false], &mut setup)?;
+    let value = || ManagedSymbol::Quantity(symbols.value().clone());
+    let channel = |targets| ManagedChannel::new(value(), ManagedRole::Value, targets);
+    let mut vertices = Budget::new(Limits {
+        vertices: 0,
+        ..Limits::default()
+    })?;
+    assert!(matches!(
+        ManagedInventory::check(vec![channel(Vec::new())], &mut vertices),
+        Err(AdmissionError::Algebra(_))
+    ));
+    assert_eq!(vertices.usage().work, 1);
+    let mut entries = Budget::new(Limits {
+        matrix_entries: 0,
+        ..Limits::default()
+    })?;
+    assert!(matches!(
+        ManagedInventory::check(vec![channel(vec![Vec::new()])], &mut entries),
+        Err(AdmissionError::Algebra(_))
+    ));
+    assert_eq!(entries.usage().work, 1);
+    let mut rows = Budget::new(Limits {
+        edges: 0,
+        ..Limits::default()
+    })?;
+    assert!(matches!(
+        ManagedInventory::check(vec![channel(vec![Vec::new()])], &mut rows),
+        Err(AdmissionError::Algebra(_))
+    ));
+    assert_eq!(rows.usage().work, 1);
+    let mut targets = Budget::new(Limits {
+        edges: 1,
+        ..Limits::default()
+    })?;
+    let target = ManagedTarget::Local {
+        channel: 0,
+        entry: 0,
+    };
+    assert!(matches!(
+        ManagedInventory::check(
+            vec![channel(vec![vec![target.clone(), target]])],
+            &mut targets
+        ),
+        Err(AdmissionError::Algebra(_))
+    ));
+    assert_eq!(targets.usage().work, 1);
+    Ok(())
+}
+
+struct Enabled(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+impl tracing::Subscriber for Enabled {
+    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+        true
+    }
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn event(&self, event: &tracing::Event<'_>) {
+        if event.metadata().target() == "nrz::work" && event.metadata().name() == "nrz.layout" {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
+/// Empty inventory admission charges one entry and has the same result with observation enabled.
+/// ´test:integration:empty-managed-inventory-observation-equivalence´
+#[test]
+fn empty_managed_inventory_observation_equivalence() -> TestResult {
+    let run = || -> TestResult<(u64, usize)> {
+        let mut budget = Budget::new(Limits {
+            work: 1,
+            ..Limits::default()
+        })?;
+        let inventory = ManagedInventory::check(Vec::new(), &mut budget)?;
+        Ok((budget.usage().work, inventory.backing_bytes()))
+    };
+    let events = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let enabled =
+        crate::observer_dispatch::with_observer(Enabled(std::sync::Arc::clone(&events)), run)?;
+    assert!(events.load(std::sync::atomic::Ordering::Relaxed) > 0);
+    let disabled =
+        crate::observer_dispatch::with_observer(tracing::subscriber::NoSubscriber::new(), run)?;
+    assert_eq!(enabled, disabled);
+    assert_eq!(enabled, (1, 0));
+    let mut below = Budget::new(Limits {
+        work: 0,
+        ..Limits::default()
+    })?;
+    assert!(matches!(
+        ManagedInventory::check(Vec::new(), &mut below),
+        Err(AdmissionError::Algebra(_))
+    ));
+    assert_eq!(below.usage().work, 0);
     Ok(())
 }
 
@@ -703,6 +808,165 @@ fn frozen_symbol_schema_is_send_and_sync() {
     require_send_sync::<nrz_bindings::SymbolSchema>();
     require_send_sync::<nrz_cas::domain::FrozenEnvironment>();
     require_send_sync::<nrz_cas::Cas>();
+}
+
+/// Schema matching prepays the requested descriptor after its entry, including a mismatch.
+/// ´test:integration:schema-request-extent-and-prior-spend´
+#[test]
+fn schema_request_extent_and_prior_spend() -> TestResult {
+    let descriptor = Descriptor::ratio();
+    let schema = nrz_bindings::SymbolSchema::freeze(
+        &descriptor,
+        [1, 1],
+        [false, false],
+        &mut Budget::new(Limits::default())?,
+    )?;
+    let extent = descriptor
+        .logical_extent()
+        .ok_or("descriptor extent overflow")?;
+    let at = Location::new("prior request work");
+    let mut exact = Budget::new(Limits {
+        work: 4 + extent,
+        ..Limits::default()
+    })?;
+    exact.work(3, at)?;
+    assert!(schema.matches(&descriptor, [1, 1], [false, false], &mut exact)?);
+    assert_eq!(exact.usage().work, 4 + extent);
+    let mut short = Budget::new(Limits {
+        work: 3 + extent,
+        ..Limits::default()
+    })?;
+    short.work(3, at)?;
+    assert!(matches!(
+        schema.matches(&descriptor, [1, 1], [false, false], &mut short),
+        Err(AdmissionError::Algebra(_))
+    ));
+    assert_eq!(short.usage().work, 4);
+    let mut mismatch = Budget::new(Limits::default())?;
+    assert!(!schema.matches(&descriptor, [2, 1], [false, false], &mut mismatch)?);
+    assert_eq!(mismatch.usage().work, 1 + extent);
+    Ok(())
+}
+
+/// Requested schema extent is independent of an incumbent and admits deep kind structure.
+/// ´test:integration:schema-request-extent-independent-of-incumbent´
+#[test]
+fn schema_request_extent_independent_of_incumbent() -> TestResult {
+    let request = Descriptor::ratio();
+    let incumbent = Descriptor::new(
+        Kind::Ratio,
+        Measure::new(
+            "extended retained ratio",
+            nrz_bindings::Scale::Exact(Rational::one()),
+            Rational::zero(),
+        )?,
+        Role::Difference,
+    )?;
+    let freeze = |descriptor: &Descriptor| {
+        nrz_bindings::SymbolSchema::freeze(
+            descriptor,
+            [1, 1],
+            [false, false],
+            &mut Budget::new(Limits::default())?,
+        )
+    };
+    let smaller = freeze(&request)?;
+    let larger = freeze(&incumbent)?;
+    for (schema, equal) in [(&smaller, true), (&larger, false)] {
+        let mut budget = Budget::new(Limits::default())?;
+        assert_eq!(
+            schema.matches(&request, [1, 1], [false, false], &mut budget)?,
+            equal
+        );
+        assert_eq!(
+            budget.usage().work,
+            1 + request.logical_extent().ok_or("request extent")?
+        );
+    }
+    let mut kind = Kind::Ratio;
+    for _ in 0..24 {
+        kind = Kind::Uncertainty(UncertaintyMode::Radius, Box::new(kind), None);
+    }
+    let deep = Descriptor::new(kind, Measure::coherent(), Role::Difference)?;
+    let schema = freeze(&deep)?;
+    let mut budget = Budget::new(Limits::default())?;
+    assert!(schema.matches(&deep, [1, 1], [false, false], &mut budget)?);
+    assert_eq!(
+        budget.usage().work,
+        1 + deep.logical_extent().ok_or("deep extent")?
+    );
+    Ok(())
+}
+
+/// Parameter declaration spends its entry before rejecting an incomplete rectangle.
+/// ´test:integration:parameter-declaration-entry-before-shape´
+#[test]
+fn parameter_declaration_entry_before_shape() -> TestResult {
+    let mut budget = Budget::new(Limits::default())?;
+    assert!(matches!(
+        ParameterSymbol::declare([1, 1], Vec::new(), &mut budget),
+        Err(AdmissionError::RegionInventory)
+    ));
+    assert_eq!(budget.usage().work, 1);
+    let mut exhausted = Budget::new(Limits {
+        work: 0,
+        ..Limits::default()
+    })?;
+    assert!(matches!(
+        ParameterSymbol::declare([1, 1], Vec::new(), &mut exhausted),
+        Err(AdmissionError::Algebra(_))
+    ));
+    assert_eq!(exhausted.usage().work, 0);
+    Ok(())
+}
+
+/// Parameter entry observation leaves the exact refusal prefix unchanged.
+/// ´test:integration:parameter-declaration-observer-equivalence´
+#[test]
+fn parameter_declaration_observer_equivalence() -> TestResult {
+    let run = || -> TestResult<(bool, u64)> {
+        let mut budget = Budget::new(Limits {
+            work: 1,
+            ..Limits::default()
+        })?;
+        let refused = matches!(
+            ParameterSymbol::declare([1, 1], Vec::new(), &mut budget),
+            Err(AdmissionError::RegionInventory)
+        );
+        Ok((refused, budget.usage().work))
+    };
+    let events = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let observed =
+        crate::observer_dispatch::with_observer(Enabled(std::sync::Arc::clone(&events)), run)?;
+    assert!(events.load(std::sync::atomic::Ordering::Relaxed) > 0);
+    let silent =
+        crate::observer_dispatch::with_observer(tracing::subscriber::NoSubscriber::new(), run)?;
+    assert_eq!(observed, silent);
+    assert_eq!(observed, (true, 1));
+    Ok(())
+}
+
+/// Parameter entry refusal retains prior Work even when adding another entry would overflow.
+/// ´test:integration:parameter-declaration-overflow-and-shape-prefix´
+#[test]
+fn parameter_declaration_overflow_and_shape_prefix() -> TestResult {
+    let mut saturated = Budget::new(Limits {
+        work: u64::MAX,
+        ..Limits::default()
+    })?;
+    saturated.work(u64::MAX, Location::new("prior parameter owner"))?;
+    assert!(matches!(
+        ParameterSymbol::declare([0, 0], Vec::new(), &mut saturated),
+        Err(AdmissionError::Algebra(_))
+    ));
+    assert_eq!(saturated.usage().work, u64::MAX);
+    let mut large = Budget::new(Limits::default())?;
+    assert!(matches!(
+        ParameterSymbol::declare([u32::MAX, u32::MAX], Vec::new(), &mut large),
+        Err(AdmissionError::RegionInventory)
+    ));
+    assert_eq!(large.usage().work, 1);
+    Ok(())
 }
 
 /// A retained schema owns its freeze while each result pays only fresh graph admission.

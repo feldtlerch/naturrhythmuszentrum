@@ -367,7 +367,7 @@ fn energy<P: Scalar + 'static>(
             .map_err(|_| "energy recipe must have six checked operations")?;
     if with_joint {
         let mut below_declaration = Budget::new(Limits {
-            work: 20_458,
+            work: 21_864,
             ..Limits::default()
         })?;
         let declaration_refusal = heap
@@ -378,8 +378,8 @@ fn energy<P: Scalar + 'static>(
                 &mut below_declaration,
             )
             .expect_err("one-below declaration Work must refuse");
-        assert_exhausted(&declaration_refusal, BudgetKind::Work, 20_459);
-        assert_eq!(below_declaration.usage().work, 20_458);
+        assert_exhausted(&declaration_refusal, BudgetKind::Work, 21_865);
+        assert_eq!(below_declaration.usage().work, 21_864);
         let mut below_declaration_bytes = Budget::new(Limits {
             output_bytes: 2_263,
             ..Limits::default()
@@ -403,7 +403,7 @@ fn energy<P: Scalar + 'static>(
             &operations[3].inputs()[0],
             &mut declaration_budget,
         )?;
-        assert_eq!(declaration_budget.usage().work, 20_459);
+        assert_eq!(declaration_budget.usage().work, 21_865);
         assert_eq!(projection.declaration_bytes()?, 2_264);
         let attachment_bytes = if std::mem::size_of::<P>() == 4 {
             4_304
@@ -423,17 +423,17 @@ fn energy<P: Scalar + 'static>(
                 } if needed == attachment_bytes)
         ));
         let mut below_attachment = Budget::new(Limits {
-            work: 1_980,
+            work: 2_041,
             ..Limits::default()
         })?;
         let attachment_refusal = heap
             .attach_deterministic_reading(&projection, &mut below_attachment)
             .expect_err("one-below attachment Work must refuse");
-        assert_exhausted(&attachment_refusal, BudgetKind::Work, 1_981);
-        assert_eq!(below_attachment.usage().work, 1_980);
+        assert_exhausted(&attachment_refusal, BudgetKind::Work, 2_042);
+        assert_eq!(below_attachment.usage().work, 1_979);
         let mut attachment_budget = Budget::new(Limits::default())?;
         let value = heap.attach_deterministic_reading(&projection, &mut attachment_budget)?;
-        assert_eq!(attachment_budget.usage().work, 1_981);
+        assert_eq!(attachment_budget.usage().work, 2_042);
         heap.value_by_symbol(projection.symbols().value(), &value)?;
     }
     let owner = std::rc::Rc::new(operations.clone());
@@ -661,14 +661,14 @@ fn energy<P: Scalar + 'static>(
     }
     if with_joint {
         let mut below = Budget::new(Limits {
-            work: 125_695,
+            work: 130_523,
             ..Limits::default()
         })?;
         let bind_refusal = plan
             .bind(&heap, &inputs, &context, &mut below)
             .expect_err("one-below combined bind Work must refuse");
-        assert_exhausted(&bind_refusal, BudgetKind::Work, 125_696);
-        assert_eq!(below.usage().work, 125_695);
+        assert_exhausted(&bind_refusal, BudgetKind::Work, 130_524);
+        assert_eq!(below.usage().work, 130_523);
     }
     let mut budget = Budget::new(Limits::default())?;
     let bound = plan.bind(&heap, &inputs, &context, &mut budget);
@@ -678,7 +678,7 @@ fn energy<P: Scalar + 'static>(
     }
     let mut bound = bound?;
     if with_joint {
-        assert_eq!(budget.usage().work, 125_696);
+        assert_eq!(budget.usage().work, 130_524);
     }
     if attempt_root {
         bound.execute(&mut heap, &context, &mut budget)?;
@@ -705,14 +705,14 @@ fn energy<P: Scalar + 'static>(
     let mut last = None;
     let mut chain_limits = Limits::default();
     if with_joint {
-        chain_limits.work = 68_950;
+        chain_limits.work = 69_183;
     }
     let mut chain_budget = Budget::new(chain_limits)?;
     for _ in 0..6 {
         last = bound.advance_energy(7, &mut heap, &context, &mut chain_budget)?;
     }
     if with_joint {
-        assert_eq!(chain_budget.usage().work, 68_950);
+        assert_eq!(chain_budget.usage().work, 69_183);
     }
     let result = last.ok_or("energy result")?;
     let output = result.output().first().ok_or("energy output")?;
@@ -895,7 +895,7 @@ fn energy<P: Scalar + 'static>(
             &mut Budget::new(Limits::default())?,
         )?;
         let mut below_chain = Budget::new(Limits {
-            work: 68_949,
+            work: 69_182,
             ..Limits::default()
         })?;
         let mut refused = None;
@@ -903,7 +903,7 @@ fn energy<P: Scalar + 'static>(
             match refusal.advance_energy(7, &mut refusal_heap, &context, &mut below_chain) {
                 Ok(Some(_)) => {}
                 Err(error) => {
-                    assert_exhausted(&error, BudgetKind::Work, 68_950);
+                    assert_exhausted(&error, BudgetKind::Work, 69_183);
                     refused = Some(error);
                     break;
                 }
@@ -911,7 +911,7 @@ fn energy<P: Scalar + 'static>(
             }
         }
         let saved_request_error = refused.ok_or("expected final Work refusal")?;
-        assert_eq!(below_chain.usage().work, 68_949);
+        assert_eq!(below_chain.usage().work, 69_182);
         assert!(refusal.energy_output(7, 5, 0).is_none());
         assert!(refusal.energy_output(7, 0, 0).is_some());
         assert!(
@@ -1251,7 +1251,7 @@ fn lc_physics_projected_statistical_target_refuses() -> TestResult {
             &mut heap,
             &ArithmeticContext::new()?,
             &mut Budget::new(Limits {
-                work: 1_986,
+                work: 3_036,
                 ..Limits::default()
             })?,
         );
@@ -1389,7 +1389,7 @@ fn prefix_retirement<P: Scalar + 'static>() -> TestResult {
             )
             .map_err(|error| format!("unretired bind {attempt}: {error:?}"))?;
         let mut budget = Budget::new(Limits {
-            work: 1_986,
+            work: 3_036,
             ..Limits::default()
         })?;
         let refusal = bound.advance_energy(7, &mut heap, &context, &mut budget);
@@ -1415,7 +1415,7 @@ fn prefix_retirement<P: Scalar + 'static>() -> TestResult {
             )
             .map_err(|error| format!("retired bind {attempt}: {error:?}"))?;
         let mut budget = Budget::new(Limits {
-            work: 1_986,
+            work: 3_036,
             ..Limits::default()
         })?;
         assert!(

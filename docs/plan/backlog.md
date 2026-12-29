@@ -354,7 +354,7 @@ Completed: Physical coordinates, batches, question declaration, association, att
 
 **Step (Implement bindings admission symbolic Work)** · `step:nrz:backlog-work-bindings-admission-pilot`
 
-Implement (`sec:nrz:work-observation-bindings-admission`) across the 15 local sites with request-only schema comparison, bounded inventory intake and explicit selected-reading child ownership. Reconcile transitive caller figures, storage controls and mirrored observations in parallel with LC closing, adding no prerequisite.
+Completed: The 15 direct bindings admission sites use checked request-derived Work under (`sec:nrz:work-observation-bindings-admission`). Inventory intake, parameter entries, requested schema comparison, selected-reading constructors, companion attachment and restored projection retain their charged children and concrete storage checks. Scoped controls cover exact and refused prefixes, semantic authority, storage independence and observer equivalence. Bindings, matrix and physics caller figures and owning guides are reconciled under (`rule:nrz:reviewed-figure-changes`), without adding an LC closing prerequisite.
 
 **Step (Implement LC omega symbolic Work)** · `step:nrz:backlog-work-lc-omega-pilot`
 

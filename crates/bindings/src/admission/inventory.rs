@@ -2,7 +2,10 @@
 //! Ordered semantic channels and their checked original target incidences.
 
 use super::{AdmissionError, ParameterEntry, ParameterSymbol, QuantitySymbol, SymbolKind};
-use nrz_cas::{Handle, Location, limits::Budget};
+use nrz_cas::{
+    Handle, Location,
+    limits::{Budget, BudgetKind},
+};
 
 /// A graph-backed mathematical channel, independent of its numerical occupation.
 #[derive(Clone, Debug)]
@@ -128,96 +131,120 @@ impl ManagedInventory {
     ///
     /// # Errors
     /// Refuses missing, extra, reordered or substituted targets and invalid entry ranges.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "intake, validation and backing accounting share one checked boundary"
+    )]
     pub fn check(
         channels: Vec<ManagedChannel>,
         budget: &mut Budget,
     ) -> Result<Self, AdmissionError> {
-        budget.work(1, Location::new("managed companion inventory entry"))?;
-        let mut visits = 0_u64;
-        visits = visits
-            .checked_add(u64::try_from(channels.len()).map_err(|_| AdmissionError::ResourceLimit)?)
-            .ok_or(AdmissionError::ResourceLimit)?;
-        for channel in &channels {
-            visits = visits
-                .checked_add(
-                    u64::try_from(channel.targets.len())
-                        .map_err(|_| AdmissionError::ResourceLimit)?,
-                )
-                .ok_or(AdmissionError::ResourceLimit)?;
-            for targets in &channel.targets {
-                visits = visits
-                    .checked_add(
-                        u64::try_from(targets.len()).map_err(|_| AdmissionError::ResourceLimit)?,
-                    )
+        let mut comparisons = 0_u64;
+        let result: Result<Self, AdmissionError> = (|| {
+            let at = Location::new("managed companion inventory");
+            budget.work(1, at)?;
+            let channels_count =
+                u64::try_from(channels.len()).map_err(|_| AdmissionError::ResourceLimit)?;
+            budget.check(BudgetKind::Vertices, channels_count, at)?;
+            let mut rows = 0_u64;
+            let mut target_occurrences = 0_u64;
+            for channel in &channels {
+                let channel_rows = u64::try_from(channel.targets.len())
+                    .map_err(|_| AdmissionError::ResourceLimit)?;
+                budget.check(BudgetKind::MatrixEntries, channel_rows, at)?;
+                rows = rows
+                    .checked_add(channel_rows)
                     .ok_or(AdmissionError::ResourceLimit)?;
-            }
-        }
-        budget.work(visits, Location::new("managed companion inventory"))?;
-        for channel in &channels {
-            let [rows, columns] = channel.symbol.shape();
-            let entries = usize::try_from(u64::from(rows) * u64::from(columns))
-                .map_err(|_| AdmissionError::ResourceLimit)?;
-            if channel.targets.len() != entries {
-                return Err(AdmissionError::RegionInventory);
-            }
-            for (entry, targets) in channel.targets.iter().enumerate() {
-                let expected = expected_targets(&channel.symbol, channel.role, entry)?;
-                if targets.len() != expected.iter().flatten().count() {
-                    return Err(AdmissionError::CompanionMismatch);
+                budget.check(BudgetKind::Edges, rows, at)?;
+                for targets in &channel.targets {
+                    target_occurrences = target_occurrences
+                        .checked_add(
+                            u64::try_from(targets.len())
+                                .map_err(|_| AdmissionError::ResourceLimit)?,
+                        )
+                        .ok_or(AdmissionError::ResourceLimit)?;
+                    budget.check(BudgetKind::Edges, target_occurrences, at)?;
                 }
-                for (actual, (node, target_entry)) in
-                    targets.iter().zip(expected.into_iter().flatten())
-                {
-                    let (actual_symbol, actual_entry) = match actual {
-                        ManagedTarget::Local { channel, entry } => {
-                            let selected = channels
-                                .get(*channel)
-                                .ok_or(AdmissionError::RegionInventory)?;
-                            (&selected.symbol, *entry)
-                        }
-                        ManagedTarget::External { symbol, entry } => (symbol, *entry),
-                    };
-                    let [target_rows, target_columns] = actual_symbol.shape();
-                    let target_count = u64::from(target_rows) * u64::from(target_columns);
-                    if u64::try_from(actual_entry).map_err(|_| AdmissionError::ResourceLimit)?
-                        >= target_count
-                        || actual_symbol.node() != node
-                        || actual_entry != target_entry
-                    {
+            }
+            let remainder = channels_count
+                .checked_add(rows)
+                .and_then(|total| total.checked_add(target_occurrences))
+                .ok_or(AdmissionError::ResourceLimit)?;
+            budget.work(remainder, at)?;
+            for channel in &channels {
+                let [rows, columns] = channel.symbol.shape();
+                let entries = usize::try_from(u64::from(rows) * u64::from(columns))
+                    .map_err(|_| AdmissionError::ResourceLimit)?;
+                if channel.targets.len() != entries {
+                    return Err(AdmissionError::RegionInventory);
+                }
+                for (entry, targets) in channel.targets.iter().enumerate() {
+                    let expected = expected_targets(&channel.symbol, channel.role, entry)?;
+                    if targets.len() != expected.iter().flatten().count() {
                         return Err(AdmissionError::CompanionMismatch);
+                    }
+                    for (actual, (node, target_entry)) in
+                        targets.iter().zip(expected.into_iter().flatten())
+                    {
+                        comparisons = comparisons.saturating_add(1);
+                        let (actual_symbol, actual_entry) = match actual {
+                            ManagedTarget::Local { channel, entry } => {
+                                let selected = channels
+                                    .get(*channel)
+                                    .ok_or(AdmissionError::RegionInventory)?;
+                                (&selected.symbol, *entry)
+                            }
+                            ManagedTarget::External { symbol, entry } => (symbol, *entry),
+                        };
+                        let [target_rows, target_columns] = actual_symbol.shape();
+                        let target_count = u64::from(target_rows) * u64::from(target_columns);
+                        if u64::try_from(actual_entry).map_err(|_| AdmissionError::ResourceLimit)?
+                            >= target_count
+                            || actual_symbol.node() != node
+                            || actual_entry != target_entry
+                        {
+                            return Err(AdmissionError::CompanionMismatch);
+                        }
                     }
                 }
             }
-        }
-        let mut backing_bytes = channels
-            .capacity()
-            .checked_mul(size_of::<ManagedChannel>())
-            .ok_or(AdmissionError::ResourceLimit)?;
-        for channel in &channels {
-            backing_bytes = backing_bytes
-                .checked_add(
-                    channel
-                        .targets
-                        .capacity()
-                        .checked_mul(size_of::<Vec<ManagedTarget>>())
-                        .ok_or(AdmissionError::ResourceLimit)?,
-                )
+            let mut backing_bytes = channels
+                .capacity()
+                .checked_mul(size_of::<ManagedChannel>())
                 .ok_or(AdmissionError::ResourceLimit)?;
-            for targets in &channel.targets {
+            for channel in &channels {
                 backing_bytes = backing_bytes
                     .checked_add(
-                        targets
+                        channel
+                            .targets
                             .capacity()
-                            .checked_mul(size_of::<ManagedTarget>())
+                            .checked_mul(size_of::<Vec<ManagedTarget>>())
                             .ok_or(AdmissionError::ResourceLimit)?,
                     )
                     .ok_or(AdmissionError::ResourceLimit)?;
+                for targets in &channel.targets {
+                    backing_bytes = backing_bytes
+                        .checked_add(
+                            targets
+                                .capacity()
+                                .checked_mul(size_of::<ManagedTarget>())
+                                .ok_or(AdmissionError::ResourceLimit)?,
+                        )
+                        .ok_or(AdmissionError::ResourceLimit)?;
+                }
             }
-        }
-        Ok(Self {
-            channels,
-            backing_bytes,
-        })
+            Ok(Self {
+                channels,
+                backing_bytes,
+            })
+        })();
+        tracing::event!(name: "nrz.layout", target: "nrz::work", tracing::Level::TRACE,
+            family = "bindings.admission", operation = "managed companion inventory",
+            tariff_revision = 1_u64, phase = "validation", action = "identity-comparison",
+            count = comparisons, unit = "comparisons",
+            outcome = if result.is_ok() { "completed" } else { "refused" },
+            complete = true, loss = false);
+        result
     }
 
     /// Ordered original channel records, before any native occupation is attached.

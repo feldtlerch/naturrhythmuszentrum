@@ -219,7 +219,7 @@ fn complex_copies_fine_import_budget_refusal_is_atomic() -> TestResult {
         &mut measured,
     )?;
     let needed = measured.usage().work;
-    assert_eq!(needed, 1_224_703);
+    assert_eq!(needed, 1_224_950);
     let mut heap = Heap::new(HeapLimits::default())?;
     let result = heap.import_readings(
         prepared.graph,

@@ -409,3 +409,75 @@ fn radius_reading_uses_absolute_map_without_origin() -> TestResult {
     assert_eq!(bounds.map(), &map(4, 1, &[2, 0, 0, 0], &[0])?);
     Ok(())
 }
+
+/// A companion request stopped by the vertex ceiling keeps only its entry Work.
+/// ´test:integration:selected-companion-vertex-refusal-prefix´
+#[test]
+fn selected_companion_vertex_refusal_prefix() -> TestResult {
+    use nrz_bindings::BindingSymbols;
+    use nrz_cas::limits::{Budget, Limits};
+    let mut case = block()?;
+    let targets = [case.whole.clone()];
+    let parameters = CompanionParameters::new(
+        &case.fixture.cas,
+        &case.fixture.context,
+        &case.fixture.symbol("radii")?,
+        CompanionReadingKind::Radius(CompanionKind::DeterministicBound),
+        &targets,
+        &mut ledger()?,
+    )?;
+    let symbol = case.fixture.symbol("bounds")?;
+    let companion = CompanionReading::define(
+        &mut case.fixture.cas,
+        &symbol,
+        &parameters,
+        &targets,
+        &mut ledger()?,
+    )?;
+    let selected =
+        BindingSymbols::declare(&Descriptor::ratio(), [1, 1], [false, false], &mut ledger()?)?;
+    let mut budget = Budget::new(Limits {
+        work: 1,
+        vertices: 0,
+        ..Limits::default()
+    })?;
+    assert!(
+        selected
+            .with_reading_companions(&[&companion], &mut budget)
+            .is_err()
+    );
+    assert_eq!(budget.usage().work, 1);
+    Ok(())
+}
+
+/// Repeated family meanings retain distinct original positions during restoration.
+/// ´test:integration:restored-reading-repeated-family-positions´
+#[test]
+fn restored_reading_repeated_family_positions() -> TestResult {
+    use nrz_bindings::BindingSymbols;
+    use std::rc::Rc;
+    let case = block()?;
+    assert_eq!(case.whole.entries()[0], case.whole.entries()[3]);
+    let graph = Rc::new(case.fixture.cas);
+    let mut work = Vec::new();
+    for (copy, position) in case.copies.iter().zip([0, 3]) {
+        let mut budget = ledger()?;
+        let restored = BindingSymbols::restored_reading(
+            Rc::clone(&graph),
+            &case.whole,
+            copy,
+            &[position],
+            &mut budget,
+        )?;
+        assert_eq!(
+            restored
+                .value()
+                .source()
+                .and_then(nrz_bindings::QuantitySymbol::reading),
+            Some(copy)
+        );
+        work.push(budget.usage().work);
+    }
+    assert_eq!(work[0], work[1]);
+    Ok(())
+}

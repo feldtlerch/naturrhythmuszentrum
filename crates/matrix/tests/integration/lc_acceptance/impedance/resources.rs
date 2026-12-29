@@ -14,7 +14,7 @@ use nrz_scalar::Scalar;
 #[test]
 fn lc_original_driven_publication_work_boundaries() -> TestResult {
     let work = [measured::<f32>()?, measured::<f64>()?];
-    assert_eq!(work, [[9_595, 4_087_275], [9_595, 4_087_275]]);
+    assert_eq!(work, [[9_962, 4_087_630], [9_962, 4_087_630]]);
     twins::<f32>(work[0][0])?;
     twins::<f64>(work[1][0])
 }

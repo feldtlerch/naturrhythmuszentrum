@@ -31,7 +31,7 @@ pub enum HeapError {
     IncompatibleOverlap,
     /// Exact value, companion or result symbol admission refused.
     #[error("binding symbols: {0}")]
-    Symbols(nrz_bindings::AdmissionError),
+    Symbols(#[source] nrz_bindings::AdmissionError),
     /// The handle belongs to a different heap.
     #[error("handle belongs to another heap")]
     ForeignHandle,

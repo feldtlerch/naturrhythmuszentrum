@@ -283,29 +283,41 @@ impl ParameterSymbol {
         entries: Vec<ParameterEntry>,
         budget: &mut Budget,
     ) -> Result<Self, AdmissionError> {
-        let count = u64::from(shape[0]) * u64::from(shape[1]);
-        let actual = u64::try_from(entries.len()).map_err(|_| AdmissionError::ResourceLimit)?;
-        if count != actual {
-            return Err(AdmissionError::RegionInventory);
-        }
-        let at = Location::new("parameter declaration");
-        budget.check(BudgetKind::MatrixEntries, count, at)?;
-        budget.check(
-            BudgetKind::StagedPayloadBytes,
-            count.saturating_mul(
-                u64::try_from(std::mem::size_of::<ParameterEntry>())
-                    .map_err(|_| AdmissionError::ResourceLimit)?,
-            ),
-            at,
-        )?;
-        budget.work(count, at)?;
-        let (graph, node) = super::parameter_graph::declare(shape, budget)?;
-        Ok(Self(Rc::new(Data {
-            graph,
-            node,
-            shape,
-            entries,
-        })))
+        let mut comparisons = 0_u64;
+        let result: Result<Self, AdmissionError> = (|| {
+            let at = Location::new("parameter declaration");
+            budget.work(1, at)?;
+            let count = u64::from(shape[0]) * u64::from(shape[1]);
+            let actual = u64::try_from(entries.len()).map_err(|_| AdmissionError::ResourceLimit)?;
+            comparisons = 1;
+            if count != actual {
+                return Err(AdmissionError::RegionInventory);
+            }
+            budget.check(BudgetKind::MatrixEntries, count, at)?;
+            budget.check(
+                BudgetKind::StagedPayloadBytes,
+                count.saturating_mul(
+                    u64::try_from(std::mem::size_of::<ParameterEntry>())
+                        .map_err(|_| AdmissionError::ResourceLimit)?,
+                ),
+                at,
+            )?;
+            budget.work(count, at)?;
+            let (graph, node) = super::parameter_graph::declare(shape, budget)?;
+            Ok(Self(Rc::new(Data {
+                graph,
+                node,
+                shape,
+                entries,
+            })))
+        })();
+        tracing::event!(name: "nrz.layout", target: "nrz::work", tracing::Level::TRACE,
+            family = "bindings.admission", operation = "parameter declaration",
+            tariff_revision = 1_u64, phase = "validation", action = "shape-comparison",
+            count = comparisons, unit = "comparisons",
+            outcome = if result.is_ok() { "completed" } else { "refused" },
+            complete = true, loss = false);
+        result
     }
     /// Actual mathematical CAS node; physical meaning remains in this sealed bindings record.
     #[must_use]

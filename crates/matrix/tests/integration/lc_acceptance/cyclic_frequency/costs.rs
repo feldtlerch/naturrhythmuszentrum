@@ -14,8 +14,8 @@ use nrz_scalar::{ArithmeticContext, Scalar};
 #[test]
 fn lc_frequency_publication_boundaries() -> TestResult {
     let prepared = prepared()?;
-    boundaries::<f32>(&prepared, 3_792, [918_800, 460_792])?;
-    boundaries::<f64>(&prepared, 3_792, [919_032, 460_992])
+    boundaries::<f32>(&prepared, 4_217, [918_800, 460_792])?;
+    boundaries::<f64>(&prepared, 4_217, [919_032, 460_992])
 }
 
 /// Reused frequency and companion identities debit their twelve proposed nodes once.
@@ -67,14 +67,14 @@ fn lc_frequency_freshness_work_is_local() -> TestResult {
 }
 
 fn boundaries<P: Scalar + 'static>(prepared: &Prepared, work: u64, bytes: [u64; 2]) -> TestResult {
-    for (kind, required, prefix) in [(0, work, work - 1), (1, bytes[0], 218), (2, bytes[1], 12)] {
+    for (kind, required, prefix) in [(0, work, 4_114), (1, bytes[0], 218), (2, bytes[1], 12)] {
         assert_eq!(attempt::<P>(prepared, kind, required, 0)?, (true, work));
         assert_eq!(
             attempt::<P>(prepared, kind, required - 1, 0)?,
             (false, prefix)
         );
     }
-    assert_eq!(attempt::<P>(prepared, 0, work, 1)?, (false, work));
+    assert_eq!(attempt::<P>(prepared, 0, work, 1)?, (false, 4_115));
     Ok(())
 }
 

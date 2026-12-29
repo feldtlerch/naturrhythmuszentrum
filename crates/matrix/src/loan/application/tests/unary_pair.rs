@@ -2256,9 +2256,9 @@ fn unary_pair_reciprocal_builder_work_boundaries() -> TestResult {
         }
         for root in [LocalUnaryMember::Square, LocalUnaryMember::Reciprocal] {
             let expected = match (fixed, root) {
-                (_, LocalUnaryMember::Square) => 17_025,
-                (false, LocalUnaryMember::Reciprocal) => 18_177,
-                (true, LocalUnaryMember::Reciprocal) => 17_313,
+                (_, LocalUnaryMember::Square) => 17_028,
+                (false, LocalUnaryMember::Reciprocal) => 18_180,
+                (true, LocalUnaryMember::Reciprocal) => 17_316,
                 (_, LocalUnaryMember::PositiveRoot) => {
                     return Err("unexpected root in reciprocal builder source list".into());
                 }
@@ -2309,7 +2309,7 @@ fn unary_pair_reciprocal_builder_work_boundaries() -> TestResult {
 #[test]
 fn unary_pair_positive_root_builder_work_boundaries() -> TestResult {
     let expected = [
-        39_597, 26_647, 26_868, 26_916, 52_714, 26_647, 26_868, 26_916,
+        39_597, 26_650, 26_871, 26_919, 52_714, 26_650, 26_871, 26_919,
     ];
     for (fixed_index, fixed) in [false, true].into_iter().enumerate() {
         for short in [false, true] {
@@ -2407,7 +2407,7 @@ fn unary_pair_continuation_builder_work_boundary() -> TestResult {
             .map_err(|(error, _)| format!("continuation check: {error}"))?;
             Ok(symbolic.usage().work - before)
         })?;
-    assert_eq!(spent, 12_070);
+    assert_eq!(spent, 12_073);
     for (allowance, success) in [(spent, true), (spent - 1, false)] {
         let (_, _, used) =
             continuation_setup_using(false, |pin, operation, destination, demand, _| {
@@ -2437,8 +2437,8 @@ fn unary_pair_continuation_builder_work_boundary() -> TestResult {
         if success {
             assert_eq!(used, 7 + allowance);
         } else {
-            // The grouped final append charge leaves 12,037 from this call plus seven prior.
-            assert_eq!(used, 12_044);
+            // The grouped final append charge leaves 12,040 from this call plus seven prior.
+            assert_eq!(used, 12_047);
         }
     }
     Ok(())

@@ -19,11 +19,16 @@ fn lc_angular_frequency_cold_warm_work_boundaries() -> TestResult {
 }
 
 fn pipeline_boundaries<P: Scalar + 'static>(prepared: &Prepared) -> TestResult {
-    for (cold, required) in [(true, 3_201_704), (false, 129_616)] {
+    for (cold, required) in [(true, 3_204_868), (false, 132_780)] {
         for (available, prior, success, consumed) in [
             (required, 0, true, required),
-            (required - 1, 0, false, required - 1),
-            (required, 1, false, required),
+            (
+                required - 1,
+                0,
+                false,
+                if cold { 3_204_757 } else { 132_669 },
+            ),
+            (required, 1, false, if cold { 3_204_758 } else { 132_670 }),
         ] {
             let mut budget = limited(0, available)?;
             budget.work(prior, Location::new("prior angular-frequency owner"))?;
@@ -101,7 +106,7 @@ fn lc_angular_frequency_atomic_publication_boundaries() -> TestResult {
 }
 
 fn publication_boundaries<P: Scalar + 'static>(prepared: &Prepared, bytes: [u64; 2]) -> TestResult {
-    for (kind, required, prefix) in [(0, 1_915, 1_914), (1, bytes[0], 360), (2, bytes[1], 2)] {
+    for (kind, required, prefix) in [(0, 2_088, 1_977), (1, bytes[0], 360), (2, bytes[1], 2)] {
         for (available, success) in [(required, true), (required - 1, false)] {
             publication_attempt::<P>(
                 prepared,
@@ -109,11 +114,11 @@ fn publication_boundaries<P: Scalar + 'static>(prepared: &Prepared, bytes: [u64;
                 available,
                 0,
                 success,
-                if success { 1_915 } else { prefix },
+                if success { 2_088 } else { prefix },
             )?;
         }
     }
-    publication_attempt::<P>(prepared, 0, 1_915, 1, false, 1_915)
+    publication_attempt::<P>(prepared, 0, 2_088, 1, false, 1_978)
 }
 
 fn publication_attempt<P: Scalar + 'static>(

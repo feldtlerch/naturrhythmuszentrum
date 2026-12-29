@@ -337,6 +337,64 @@ fn selected_reading_pair(
     ])
 }
 
+/// Selected reading construction retains one request ledger across its charged children.
+/// ´test:integration:selected-reading-exact-work-neighbours´
+#[test]
+fn selected_reading_exact_work_neighbours() -> TestResult {
+    let descriptor = LcQuantity::InitialPhase.descriptor()?;
+    let mut measured = Budget::new(Limits::default())?;
+    let _symbols = selected_reading_symbols(&descriptor, &mut measured)?;
+    let exact = measured.usage().work;
+    assert_eq!(exact, 2_274);
+    let mut admitted = Budget::new(Limits {
+        work: exact,
+        ..Limits::default()
+    })?;
+    let _admitted_symbols = selected_reading_symbols(&descriptor, &mut admitted)?;
+    assert_eq!(admitted.usage().work, exact);
+    let mut refused = Budget::new(Limits {
+        work: exact - 1,
+        ..Limits::default()
+    })?;
+    assert!(selected_reading_symbols(&descriptor, &mut refused).is_err());
+    assert_eq!(refused.usage().work, 2_244);
+    Ok(())
+}
+
+/// Noncoherent selected input prepays its own occurrence extent before identity checks.
+/// ´test:integration:point-selected-reading-work-neighbours´
+#[test]
+fn point_selected_reading_work_neighbours() -> TestResult {
+    let mut setup = Budget::new(Limits::default())?;
+    let coherent = LcQuantity::VoltageAmplitude.descriptor()?;
+    let scaled = Descriptor::new(
+        coherent.kind().clone(),
+        Measure::new(
+            "double volts",
+            Scale::Exact(nrz_cas::Rational::from_ratio(2, 1, &mut setup)?),
+            nrz_cas::Rational::zero(),
+        )?,
+        Role::Difference,
+    )?;
+    let mut measured = Budget::new(Limits::default())?;
+    let _symbols = selected_reading_symbols(&scaled, &mut measured)?;
+    let exact = measured.usage().work;
+    assert_eq!(exact, 2_321);
+    let mut admitted = Budget::new(Limits {
+        work: exact,
+        ..Limits::default()
+    })?;
+    let _admitted_symbols = selected_reading_symbols(&scaled, &mut admitted)?;
+    assert_eq!(admitted.usage().work, exact);
+    let mut refused = Budget::new(Limits {
+        work: exact - 1,
+        ..Limits::default()
+    })?;
+    assert!(selected_reading_symbols(&scaled, &mut refused).is_err());
+    assert_eq!(refused.usage().work, 2_251);
+    Ok(())
+}
+
 /// Distinct checked rows and explicit broadcasts share one indexed receiver.
 /// ´test:integration:numerical-input-entry-roles´
 #[test]

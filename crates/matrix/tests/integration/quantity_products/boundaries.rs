@@ -12,9 +12,9 @@ use nrz_matrix::{Heap, HeapLimits, KernelError, OperationError, Quantity, Quanti
 fn quantity_products_work_boundaries() -> TestResult {
     for (divide, warm, required, refused) in [
         (false, false, 10_883, 10_755),
-        (false, true, 7_903, 7_775),
+        (false, true, 7_904, 7_776),
         (true, false, 11_429, 11_301),
-        (true, true, 8_451, 8_323),
+        (true, true, 8_452, 8_324),
     ] {
         for admitted in [false, true] {
             work_case(divide, warm, required, refused, admitted)?;

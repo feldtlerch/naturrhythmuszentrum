@@ -238,7 +238,7 @@ fn lc_acceptance_companion_replacement_refuses_atomically() -> TestResult {
     Ok(())
 }
 
-/// Only selecting the two scalar radius maps charges their six exact map-entry checks.
+/// Each selected source pays its reached reading constructor and radius-map comparison Work.
 /// ´test:integration:lc-acceptance-companion-selection-cost-boundary´
 #[test]
 fn lc_acceptance_companion_selection_cost_boundary() -> TestResult {
@@ -247,11 +247,21 @@ fn lc_acceptance_companion_selection_cost_boundary() -> TestResult {
     let (mut heap, sources) = fixture
         .import([[0.25_f64, 0.0, 0.0], [0.0625, 0.0, 0.0]])
         .map_err(|e| format!("selection import: {e:?}"))?;
-    let mut resources = ledger().map_err(|e| format!("selection ledger: {e:?}"))?;
-    heap.select_reading(&sources[0], &mut resources)
-        .map_err(|e| format!("measured selection: {e:?}"))?;
-    assert_eq!(resources.usage().work, 6);
-    for (limit, prior, success) in [(6, 0, true), (5, 0, false), (6, 1, false)] {
+    for (source, needed) in [(0, 1_412), (1, 1_468)] {
+        for limit in [needed, needed - 1] {
+            let mut resources = super::costs::policy(0, limit, 0)
+                .map_err(|e| format!("selection policy: {e:?}"))?;
+            assert_eq!(
+                heap.select_reading(&sources[source], &mut resources)
+                    .is_ok(),
+                limit == needed
+            );
+            if limit == needed {
+                assert_eq!(resources.usage().work, needed);
+            }
+        }
+    }
+    for (limit, prior, success) in [(1_468, 0, true), (1_467, 0, false), (1_468, 1, false)] {
         let mut resources = super::costs::policy(0, limit, prior)
             .map_err(|e| format!("selection policy: {e:?}"))?;
         assert_eq!(

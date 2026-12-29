@@ -351,7 +351,10 @@ fn lc_physics_shared_voltage_rebound_retirement() -> TestResult {
 /// ´test:integration:lc-physics-shared-voltage-rebound-late-phase-refusal´
 #[test]
 fn lc_physics_shared_voltage_rebound_late_phase_refusal() -> TestResult {
-    for (binary32, binary64) in [(595_886, 596_030), (595_885, 596_029)] {
+    for (binary32, binary64, spent32, spent64) in [
+        (597_883, 598_027, 597_883, 598_027),
+        (597_882, 598_026, 597_853, 597_997),
+    ] {
         assert_eq!(
             exercise_with_late_phase::<f32>(
                 Mode::Nominal,
@@ -363,7 +366,7 @@ fn lc_physics_shared_voltage_rebound_late_phase_refusal() -> TestResult {
                 0,
                 1
             )?,
-            binary32
+            spent32
         );
         assert_eq!(
             exercise_with_late_phase::<f64>(
@@ -376,7 +379,7 @@ fn lc_physics_shared_voltage_rebound_late_phase_refusal() -> TestResult {
                 0,
                 1
             )?,
-            binary64
+            spent64
         );
     }
     Ok(())
@@ -820,8 +823,8 @@ fn exercise_with_late_phase<P: Scalar + 'static>(
         let execution_work = budget.usage().work;
         if let Some(limit) = late_phase {
             let phase_exact = match P::PRECISION {
-                Precision::F32 => 595_886,
-                Precision::F64 => 596_030,
+                Precision::F32 => 597_883,
+                Precision::F64 => 598_027,
             };
             assert!(limit == phase_exact || limit + 1 == phase_exact);
             let expected = if limit == phase_exact {

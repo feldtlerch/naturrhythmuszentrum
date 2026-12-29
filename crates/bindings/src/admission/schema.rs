@@ -4,8 +4,8 @@
 use std::sync::Arc;
 
 use super::{AdmissionError, BindingSymbols, graph};
-use crate::{Descriptor, Dimension, Kind};
-use nrz_cas::{Location, Rational, domain::FrozenEnvironment, limits::Budget};
+use crate::Descriptor;
+use nrz_cas::{Location, domain::FrozenEnvironment, limits::Budget};
 
 /// One checked physical and mathematical declaration schema, reusable across fresh graph owners.
 #[derive(Clone, Debug)]
@@ -79,107 +79,91 @@ impl SymbolSchema {
         companions: [bool; 2],
         budget: &mut Budget,
     ) -> Result<bool, AdmissionError> {
-        budget.work(1, AT)?;
-        if shape != self.0.shape || companions != self.0.companions {
-            return Ok(false);
-        }
-        descriptor_equal(&self.0.quantity, quantity, budget)
-    }
-}
-
-/// Names are literal identity fields; comparison never interprets their spelling.
-fn names_equal(left: &str, right: &str, budget: &mut Budget) -> Result<bool, AdmissionError> {
-    let bytes =
-        u64::try_from(left.len().min(right.len())).map_err(|_| AdmissionError::ResourceLimit)?;
-    budget.work(bytes.saturating_add(1), AT)?;
-    Ok(left == right)
-}
-
-/// Rational identity compares normalized components, without an arithmetic ordering proof.
-fn rational_equal(
-    left: &Rational,
-    right: &Rational,
-    budget: &mut Budget,
-) -> Result<bool, AdmissionError> {
-    let a = left.component_bits();
-    let b = right.component_bits();
-    budget.work(
-        a.0.min(b.0)
-            .div_ceil(8)
-            .saturating_add(a.1.min(b.1).div_ceil(8))
-            .saturating_add(1),
-        AT,
-    )?;
-    Ok(left == right)
-}
-
-/// Fixed SI axes keep their complete normalized rational exponents.
-fn dimensions_equal(
-    left: &Dimension,
-    right: &Dimension,
-    budget: &mut Budget,
-) -> Result<bool, AdmissionError> {
-    for (left, right) in left.exponents().iter().zip(right.exponents()) {
-        if !rational_equal(left, right, budget)? {
-            return Ok(false);
-        }
-    }
-    Ok(true)
-}
-
-/// All admitted kind trees already obey bindings' finite nesting bound.
-fn kinds_equal(left: &Kind, right: &Kind, budget: &mut Budget) -> Result<bool, AdmissionError> {
-    budget.work(1, AT)?;
-    match (left, right) {
-        (Kind::Ratio, Kind::Ratio) | (Kind::Angle, Kind::Angle) => Ok(true),
-        (Kind::Named(a, ad), Kind::Named(b, bd)) => {
-            if !names_equal(a, b, budget)? {
+        let mut comparisons = 0_u64;
+        let result: Result<bool, AdmissionError> = (|| {
+            budget.work(1, AT)?;
+            let extent = quantity
+                .logical_extent()
+                .ok_or(AdmissionError::ResourceLimit)?;
+            budget.work(extent, AT)?;
+            comparisons = 1;
+            if shape != self.0.shape || companions != self.0.companions {
                 return Ok(false);
             }
-            dimensions_equal(ad, bd, budget)
-        }
-        (Kind::Count(a, ad), Kind::Count(b, bd)) => {
-            let names = names_equal(a, b, budget)?;
-            Ok(names && ad == bd)
-        }
-        (Kind::Uncertainty(a, av, ax), Kind::Uncertainty(b, bv, bx)) => {
-            if a != b || !kinds_equal(av, bv, budget)? {
-                return Ok(false);
-            }
-            match (ax, bx) {
-                (Some(a), Some(b)) => kinds_equal(a, b, budget),
-                (None, None) => Ok(true),
-                (Some(_), None) | (None, Some(_)) => Ok(false),
-            }
-        }
-        _ => Ok(false),
+            comparisons = 2;
+            Ok(self.0.quantity == *quantity)
+        })();
+        tracing::event!(name: "nrz.layout", target: "nrz::work", tracing::Level::TRACE,
+            family = "bindings.admission", operation = "symbol schema compatibility",
+            tariff_revision = 1_u64, phase = "validation", action = "identity-comparison",
+            count = comparisons, unit = "comparisons",
+            outcome = if result.is_ok() { "completed" } else { "refused" },
+            complete = true, loss = false);
+        result
     }
 }
 
-/// Descriptor identity retains dimensions, kind, measure name, exact scale/origin and affine role.
-fn descriptor_equal(
-    left: &Descriptor,
-    right: &Descriptor,
-    budget: &mut Budget,
-) -> Result<bool, AdmissionError> {
-    budget.work(1, AT)?;
-    if left.role() != right.role()
-        || !dimensions_equal(left.dimension(), right.dimension(), budget)?
-    {
-        return Ok(false);
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nrz_cas::limits::Limits;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    use tracing::{Event, Metadata, Subscriber, span};
+
+    struct LayoutEvents(Arc<AtomicUsize>);
+
+    impl Subscriber for LayoutEvents {
+        fn enabled(&self, _: &Metadata<'_>) -> bool {
+            true
+        }
+        fn new_span(&self, _: &span::Attributes<'_>) -> span::Id {
+            span::Id::from_u64(1)
+        }
+        fn record(&self, _: &span::Id, _: &span::Record<'_>) {}
+        fn record_follows_from(&self, _: &span::Id, _: &span::Id) {}
+        fn event(&self, event: &Event<'_>) {
+            if event.metadata().name() == "nrz.layout" && event.metadata().target() == "nrz::work" {
+                self.0.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        fn enter(&self, _: &span::Id) {}
+        fn exit(&self, _: &span::Id) {}
     }
-    if !kinds_equal(left.kind(), right.kind(), budget)? {
-        return Ok(false);
+
+    /// Schema comparison emits a bounded exit while observer scopes preserve the ledger.
+    /// ´test:unit:schema-comparison-observer-equivalence´
+    #[test]
+    fn schema_comparison_observer_equivalence() -> Result<(), Box<dyn std::error::Error>> {
+        let descriptor = Descriptor::ratio();
+        let schema = SymbolSchema::freeze(
+            &descriptor,
+            [1, 1],
+            [false, false],
+            &mut Budget::new(Limits::default())?,
+        )?;
+        let run = || -> Result<(bool, u64, u64), Box<dyn std::error::Error>> {
+            let mut exact = Budget::new(Limits::default())?;
+            let matched = schema.matches(&descriptor, [1, 1], [false, false], &mut exact)?;
+            let mut refused = Budget::new(Limits {
+                work: 1,
+                ..Limits::default()
+            })?;
+            assert!(matches!(
+                schema.matches(&descriptor, [1, 1], [false, false], &mut refused),
+                Err(AdmissionError::Algebra(_))
+            ));
+            Ok((matched, exact.usage().work, refused.usage().work))
+        };
+        let events = Arc::new(AtomicUsize::new(0));
+        let enabled =
+            crate::observer_dispatch::with_observer(LayoutEvents(Arc::clone(&events)), run)?;
+        assert!(events.load(Ordering::Relaxed) > 0);
+        let disabled =
+            crate::observer_dispatch::with_observer(tracing::subscriber::NoSubscriber::new(), run)?;
+        assert_eq!(enabled, disabled);
+        Ok(())
     }
-    if !names_equal(left.measure().name(), right.measure().name(), budget)? {
-        return Ok(false);
-    }
-    if !left
-        .measure()
-        .scale()
-        .structurally_equal(right.measure().scale(), budget)?
-    {
-        return Ok(false);
-    }
-    rational_equal(left.measure().offset(), right.measure().offset(), budget)
 }

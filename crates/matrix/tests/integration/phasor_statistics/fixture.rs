@@ -859,7 +859,7 @@ fn operand<P: Scalar>(
 /// ´test:integration:driven-entries-admission-work-boundary´
 #[test]
 fn driven_entries_admission_work_boundary() -> TestResult {
-    let needed = 9_337_006;
+    let needed = 9_338_293;
     for (work, success) in [(16_000_000, true), (needed, true), (needed - 1, false)] {
         let mut admission = Budget::new(nrz_bindings::Limits { work, ..policy() })?;
         let result = build::<f64>(
@@ -881,5 +881,27 @@ fn driven_entries_admission_work_boundary() -> TestResult {
             assert_eq!(admission.usage().work, needed);
         }
     }
+    Ok(())
+}
+
+/// Whole-base admission retains its independent caller Work boundary.
+/// ´test:integration:driven-whole-base-admission-work-boundary´
+#[test]
+fn driven_whole_base_admission_work_boundary() -> TestResult {
+    let needed = 16_067;
+    let mut admission = Budget::new(nrz_bindings::Limits {
+        work: 16_000_000,
+        ..policy()
+    })?;
+    let result = build::<f64>(
+        &mut fresh_budget()?,
+        false,
+        DependencyPolicy::WholeBase,
+        Some(&mut admission),
+        false,
+        false,
+    )?;
+    assert_eq!(result.bindings.len(), 17);
+    assert_eq!(admission.usage().work, needed);
     Ok(())
 }

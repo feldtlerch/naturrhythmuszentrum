@@ -302,3 +302,198 @@ fn restored_reading_symbols_refuse_substituted_family() -> TestResult {
     );
     Ok(())
 }
+
+/// Selected companion attachment charges two Work for an empty slice.
+/// ´test:integration:selected-companion-empty-slice-boundary´
+#[test]
+fn selected_companion_empty_slice_boundary() -> TestResult {
+    use crate::testing::readings::state_case;
+    use nrz_bindings::BindingSymbols;
+    use nrz_cas::limits::Limits;
+    use std::rc::Rc;
+    let case = state_case(0)?;
+    let graph = Rc::new(case.fixture.cas);
+    let selected = BindingSymbols::from_reading(graph, &case.component, &mut ledger()?)?;
+    let mut exact = nrz_cas::limits::Budget::new(Limits {
+        work: 2,
+        ..Limits::default()
+    })?;
+    let attached = selected.clone().with_reading_companions(&[], &mut exact)?;
+    assert!(attached.bound().is_none());
+    assert_eq!(exact.usage().work, 2);
+    let mut short = nrz_cas::limits::Budget::new(Limits {
+        work: 1,
+        ..Limits::default()
+    })?;
+    assert!(selected.with_reading_companions(&[], &mut short).is_err());
+    assert_eq!(short.usage().work, 1);
+    Ok(())
+}
+
+/// Restored projection prepays its local request before rejecting a reordered position.
+/// ´test:integration:restored-reading-reordered-position-prefix´
+#[test]
+fn restored_reading_reordered_position_prefix() -> TestResult {
+    use crate::testing::readings::state_case;
+    use nrz_bindings::{AdmissionError, BindingSymbols};
+    use nrz_cas::limits::{Budget, Limits};
+    use std::rc::Rc;
+    let case = state_case(0)?;
+    let graph = Rc::new(case.fixture.cas);
+    let run = |budget: &mut Budget| {
+        BindingSymbols::restored_reading(
+            Rc::clone(&graph),
+            &case.whole,
+            &case.component,
+            &[1],
+            budget,
+        )
+    };
+    let mut measured = Budget::new(Limits::default())?;
+    assert!(matches!(
+        run(&mut measured),
+        Err(AdmissionError::ValueMismatch)
+    ));
+    let needed = measured.usage().work;
+    assert!(needed > 1);
+    let mut exact = Budget::new(Limits {
+        work: needed,
+        ..Limits::default()
+    })?;
+    assert!(matches!(
+        run(&mut exact),
+        Err(AdmissionError::ValueMismatch)
+    ));
+    assert_eq!(exact.usage().work, needed);
+    let mut short = Budget::new(Limits {
+        work: needed - 1,
+        ..Limits::default()
+    })?;
+    assert!(matches!(run(&mut short), Err(AdmissionError::Algebra(_))));
+    assert_eq!(short.usage().work, 1);
+    Ok(())
+}
+
+/// Both selected constructors retain their full local Work on a semantic refusal.
+/// ´test:integration:selected-constructor-post-remainder-refusal´
+#[test]
+fn selected_constructor_post_remainder_refusal() -> TestResult {
+    use crate::testing::readings::state_case;
+    use nrz_bindings::BindingSymbols;
+    use nrz_cas::limits::{Budget, Limits};
+    use std::rc::Rc;
+    let case = state_case(0)?;
+    let graph = Rc::new(case.fixture.cas);
+    for route in 0..2 {
+        let run = |budget: &mut Budget| {
+            if route == 0 {
+                BindingSymbols::from_reading(Rc::clone(&graph), &case.whole, budget)
+            } else {
+                BindingSymbols::from_numerical_point_reading(
+                    Rc::clone(&graph),
+                    &case.component,
+                    budget,
+                )
+            }
+        };
+        let mut measured = Budget::new(Limits::default())?;
+        assert!(run(&mut measured).is_err());
+        let needed = measured.usage().work;
+        let mut syntax = Budget::new(Limits::default())?;
+        let reading = if route == 0 {
+            &case.whole
+        } else {
+            &case.component
+        };
+        graph.describe_syntax(reading.node(), &mut syntax)?;
+        let prefix = 1 + syntax.usage().work;
+        assert!(needed > prefix);
+        let mut exact = Budget::new(Limits {
+            work: needed,
+            ..Limits::default()
+        })?;
+        assert!(run(&mut exact).is_err());
+        assert_eq!(exact.usage().work, needed);
+        let mut short = Budget::new(Limits {
+            work: needed - 1,
+            ..Limits::default()
+        })?;
+        assert!(run(&mut short).is_err());
+        assert_eq!(short.usage().work, prefix);
+    }
+    Ok(())
+}
+
+/// Selected, companion and restored admission keep identical receipts under observation.
+/// ´test:integration:selected-admission-observer-equivalence´
+#[test]
+fn selected_admission_observer_equivalence() -> TestResult {
+    use crate::testing::readings::state_case;
+    use nrz_bindings::BindingSymbols;
+    use nrz_cas::limits::{Budget, Limits};
+    use std::rc::Rc;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    struct Enabled(Arc<AtomicUsize>);
+    impl tracing::Subscriber for Enabled {
+        fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+            true
+        }
+        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+        fn event(&self, event: &tracing::Event<'_>) {
+            if event.metadata().target() == "nrz::work" && event.metadata().name() == "nrz.layout" {
+                self.0.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        fn enter(&self, _: &tracing::span::Id) {}
+        fn exit(&self, _: &tracing::span::Id) {}
+    }
+    let run = || -> TestResult<[(bool, u64); 3]> {
+        let case = state_case(0)?;
+        let graph = Rc::new(case.fixture.cas);
+        let mut constructor = Budget::new(Limits::default())?;
+        let refused = BindingSymbols::from_numerical_point_reading(
+            Rc::clone(&graph),
+            &case.component,
+            &mut constructor,
+        )
+        .is_err();
+        let selected = BindingSymbols::from_reading(
+            Rc::clone(&graph),
+            &case.component,
+            &mut Budget::new(Limits::default())?,
+        )?;
+        let mut companion = Budget::new(Limits::default())?;
+        let attached = selected
+            .with_reading_companions(&[], &mut companion)
+            .is_ok();
+        let mut restored = Budget::new(Limits::default())?;
+        let mismatched = BindingSymbols::restored_reading(
+            graph,
+            &case.whole,
+            &case.component,
+            &[1],
+            &mut restored,
+        )
+        .is_err();
+        Ok([
+            (refused, constructor.usage().work),
+            (attached, companion.usage().work),
+            (mismatched, restored.usage().work),
+        ])
+    };
+    let events = Arc::new(AtomicUsize::new(0));
+    let observed = crate::observer_dispatch::with_observer(Enabled(Arc::clone(&events)), run)?;
+    assert!(events.load(Ordering::Relaxed) > 0);
+    let silent =
+        crate::observer_dispatch::with_observer(tracing::subscriber::NoSubscriber::new(), run)?;
+    assert_eq!(observed, silent);
+    assert_eq!(observed[1], (true, 2));
+    Ok(())
+}

@@ -237,10 +237,10 @@ fn work_refusal(error: &(dyn std::error::Error + 'static), limit: u64, needed: u
 
 /// A warm store still admits a fresh complete graph owner for each result.
 /// ´test:integration:quantity-warm-conversion-work-boundary´
-/// ´claim:matrix:quantity-warm-conversion-work´ Cold and warm conversions cost 8,736 and 5,743 caller Work and retain distinct complete output symbols.
+/// ´claim:matrix:quantity-warm-conversion-work´ Cold and warm conversions cost 8,736 and 5,744 caller Work and retain distinct complete output symbols.
 #[test]
 fn quantity_warm_conversion_work_boundary() -> TestResult {
-    for limit in [14_479, 14_478] {
+    for limit in [14_480, 14_479] {
         let mut fixture = Fixture::new()?;
         let target = fixture.point.descriptor().coherent();
         let mut budget = Budget::new(Limits {
@@ -257,9 +257,9 @@ fn quantity_warm_conversion_work_boundary() -> TestResult {
             fixture
                 .context
                 .convert(&mut fixture.heap, &fixture.point, &target, &mut budget);
-        if limit == 14_479 {
+        if limit == 14_480 {
             let second = result?;
-            assert_eq!(budget.usage().work - 8_736, 5_743);
+            assert_eq!(budget.usage().work - 8_736, 5_744);
             assert_eq!(first.descriptor(), second.descriptor());
             assert_ne!(first.symbol().node(), second.symbol().node());
             assert_ne!(
@@ -298,7 +298,7 @@ fn quantity_warm_conversion_work_boundary() -> TestResult {
             let Err(fault) = result else {
                 panic!("one-below warm conversion must refuse");
             };
-            work_refusal(&fault, 14_478, 14_479)?;
+            work_refusal(&fault, 14_479, 14_480)?;
             assert_eq!(fixture.heap.provenance_usage(), usage);
         }
         assert_eq!(budget.usage().work, limit);
@@ -309,10 +309,10 @@ fn quantity_warm_conversion_work_boundary() -> TestResult {
 
 /// Array entry work increases without repeating environment freezing for a compatible schema.
 /// ´test:integration:quantity-array-conversion-work-boundary´
-/// ´claim:matrix:quantity-array-conversion-work´ Four-entry conversions cost 8,736 cold or 5,715 warm caller Work and refuse atomically one unit below.
+/// ´claim:matrix:quantity-array-conversion-work´ Four-entry conversions cost 8,739 cold or 5,719 warm caller Work and refuse atomically one unit below.
 #[test]
 fn quantity_array_conversion_work_boundary() -> TestResult {
-    for (warm, needed) in [(false, 8_739), (true, 5_718)] {
+    for (warm, needed) in [(false, 8_739), (true, 5_719)] {
         for limit in [needed, needed - 1] {
             let context = super::context()?;
             let mut heap = Heap::new(HeapLimits::default())?;
