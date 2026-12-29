@@ -7,6 +7,10 @@ pub use clock::LcClockProjection;
 mod capacitance;
 pub use aliases::{LcAliasProjection, LcNumericalAlias};
 pub use capacitance::LcCapacitanceProjection;
+mod finite_union;
+pub use finite_union::{
+    LcFiniteUnionAssurance, LcJointFiniteUnionProjection, LcNumericalFiniteUnionBranch,
+};
 mod horizon;
 mod lower;
 pub use horizon::LcHorizonProjection;
@@ -22,7 +26,7 @@ use nrz_bindings::readings::algebra::{
     Fault, Location, Rational,
     limits::{BudgetKind, BudgetUsage},
 };
-use nrz_bindings::{Budget, LcForwardArc, LcForwardCover, LcRelationError};
+use nrz_bindings::{Budget, LcForwardArc, LcForwardCover, LcJointOriginalError, LcRelationError};
 use nrz_scalar::{ArithmeticContext, ArithmeticFailure, Enclosure, LiteralLimits, Scalar};
 use std::rc::Rc;
 
@@ -35,6 +39,12 @@ pub enum LcProjectionError {
     /// Exact cover materialization or declaration checking refused.
     #[error("LC forward declaration: {0}")]
     Declaration(#[from] LcRelationError),
+    /// Physical original or checked finite union refused.
+    #[error("LC joint original: {0}")]
+    Joint(#[from] LcJointOriginalError),
+    /// A finite child or future coordinate is outside its admitted domain.
+    #[error("LC finite union domain mismatch")]
+    Domain,
     /// Cumulative exact or numerical owner resources refused.
     #[error("LC forward resources: {0}")]
     Resources(#[from] Fault),

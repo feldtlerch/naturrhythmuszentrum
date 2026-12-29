@@ -8,7 +8,9 @@ mod storage;
 mod timing;
 mod union_bridge;
 
-pub use finite_union::{LcJointFiniteUnion, LcJointFiniteUnionBranch, LcJointFiniteUnionRequest};
+pub use finite_union::{
+    LcJointFiniteUnion, LcJointFiniteUnionBranch, LcJointFiniteUnionRay, LcJointFiniteUnionRequest,
+};
 
 pub use union_bridge::{
     LcJointProvedUnionBranchBridge, LcJointUnionBranchBridge, LcJointUnionBranchRequest,
@@ -243,6 +245,17 @@ impl LcJointOriginal {
             .check_expected(&self.cas, &self.question, budget)?;
         drop(self.timing_receipt.apply(&self.cas, &rebuilt, budget)?);
         Ok(())
+    }
+
+    /// Conservative retained original and receiving-store ownership for numerical lowering.
+    #[must_use]
+    pub fn retained_payload_bytes(&self) -> u64 {
+        storage::literal_bytes(&self.timing, &self.reference)
+            .saturating_mul(4)
+            .saturating_add(self.cas.counts().payload_bytes)
+            .saturating_add(self.timing_receipt.retained_payload_bytes())
+            .saturating_add(size_of::<Self>() as u64)
+            .saturating_add(4_096)
     }
 
     /// The authenticated complete mathematical question, for an independent expected-claim check.

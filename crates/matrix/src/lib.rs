@@ -79,8 +79,9 @@ pub use prepared_sincos::{
 };
 mod quantity;
 pub use lc_relation::{
-    LcAliasProjection, LcCapacitanceProjection, LcClockProjection, LcForwardProjection,
-    LcHorizonProjection, LcNumericalAlias, LcNumericalArc, LcNumericalQuantity, LcNumericalTail,
+    LcAliasProjection, LcCapacitanceProjection, LcClockProjection, LcFiniteUnionAssurance,
+    LcForwardProjection, LcHorizonProjection, LcJointFiniteUnionProjection, LcNumericalAlias,
+    LcNumericalArc, LcNumericalFiniteUnionBranch, LcNumericalQuantity, LcNumericalTail,
     LcNumericalTime, LcPairsProjection, LcProjectionError, LcQuiescentProjection, LcTimeProjection,
 };
 pub use quantity::{

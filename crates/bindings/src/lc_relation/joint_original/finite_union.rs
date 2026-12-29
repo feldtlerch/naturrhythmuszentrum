@@ -54,6 +54,27 @@ pub struct LcJointFiniteUnion {
     receipt: LcFutureUnionReceipt,
     /// Optional proved reverse bridges in leaf order.
     lifting: Vec<Option<nrz_cas::enclosure::ProducedBridge>>,
+    /// Preflighted direct owner allowance, excluding the physical source.
+    bytes: u64,
+}
+
+/// Authenticated exact ray lines for one original finite-union leaf.
+#[derive(Clone, Copy, Debug)]
+pub struct LcJointFiniteUnionRay<'a> {
+    /// Ordered Integer selector values for this leaf.
+    pub turns: &'a [nrz_cas::Rational],
+    /// Original future coordinate form.
+    pub form: nrz_cas::enclosure::lc_future_ray::FutureRayForm,
+    /// Rational beginning of this child's certified ray.
+    pub reference: &'a nrz_cas::Rational,
+    /// Exact affine-pi safe reference.
+    pub safe_reference: &'a PiAffine,
+    /// Lower rate and intercept.
+    pub lower: &'a [PiAffine; 2],
+    /// Upper rate and intercept.
+    pub upper: &'a [PiAffine; 2],
+    /// A proved reverse direction is retained for this leaf.
+    pub lifting: bool,
 }
 
 impl LcJointFiniteUnion {
@@ -73,6 +94,62 @@ impl LcJointFiniteUnion {
     #[must_use]
     pub fn lifting(&self) -> &[Option<nrz_cas::enclosure::ProducedBridge>] {
         &self.lifting
+    }
+
+    /// Conservative direct retained owner allowance, excluding the physical source.
+    #[must_use]
+    pub fn retained_payload_bytes(&self) -> u64 {
+        self.bytes
+            .saturating_add(size_of::<Self>() as u64)
+            .saturating_add(self.expected.heap_bytes())
+    }
+
+    /// Conservative physical source ownership for downstream numerical lowering.
+    #[must_use]
+    pub fn source_payload_bytes(&self) -> u64 {
+        self.source.retained_payload_bytes()
+    }
+
+    /// Borrow one checked child ray after authenticating the physical owner and graph.
+    /// # Errors
+    /// Refuses a foreign owner, invalid child or exhausted caller ledger.
+    pub fn branch_ray<'a>(
+        &'a self,
+        original: &'a LcJointOriginal,
+        index: usize,
+        budget: &mut Budget,
+    ) -> Result<LcJointFiniteUnionRay<'a>, LcJointOriginalError> {
+        self.check_owner(original, budget)?;
+        let (request, proposal) = self.receipt.child_ray(original.store(), index, budget)?;
+        let low = proposal
+            .vertices
+            .get(proposal.low as usize)
+            .ok_or(LcJointOriginalError::Mismatch)?;
+        let high = proposal
+            .vertices
+            .get(proposal.high as usize)
+            .ok_or(LcJointOriginalError::Mismatch)?;
+        let width = self.expected.selectors.len();
+        let start = index
+            .checked_mul(width)
+            .ok_or(LcJointOriginalError::Mismatch)?;
+        let end = start
+            .checked_add(width)
+            .ok_or(LcJointOriginalError::Mismatch)?;
+        let turns = self
+            .expected
+            .values
+            .get(start..end)
+            .ok_or(LcJointOriginalError::Mismatch)?;
+        Ok(LcJointFiniteUnionRay {
+            turns,
+            form: request.form,
+            reference: &request.reference,
+            safe_reference: &request.safe_reference,
+            lower: &low.point,
+            upper: &high.point,
+            lifting: self.lifting.get(index).and_then(Option::as_ref).is_some(),
+        })
     }
 
     /// Authenticate this finite inventory against its original and receiving store.
@@ -406,6 +483,7 @@ impl LcJointOriginal {
                 expected,
                 receipt,
                 lifting,
+                bytes: output_bytes,
             })
         })
     }

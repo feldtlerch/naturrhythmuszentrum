@@ -3,6 +3,7 @@
 
 use super::{AnonymousLemma, Cas, Edge, EdgeIndex, LogicalId, Undo, Vertex, VertexKind};
 use crate::budget::{Budget, BudgetKind};
+use crate::enclosure::lc_future_ray::{FutureRayProposal, FutureRayRequest};
 use crate::enclosure::lc_future_union::ExpectedUnionRequest;
 use crate::graph::{CheckedFutureRay, Handle, StoredKey, size};
 use crate::{Fault, InvalidCode, Location};
@@ -97,6 +98,46 @@ impl Cas {
             }
         }
         Ok(&node.claim)
+    }
+
+    /// Borrow one authenticated child ray through the retained dependency edge.
+    pub(crate) fn lc_future_union_child<'a>(
+        &'a self,
+        handle: &Handle,
+        index: usize,
+        budget: &mut Budget,
+    ) -> Result<(&'a FutureRayRequest, &'a FutureRayProposal), Fault> {
+        self.lc_future_union_claim(handle, budget)?;
+        let id = self.checked(handle, budget)?;
+        let Vertex::AnonymousLemma(node) = self.state.node(id, budget)? else {
+            return Err(invalid());
+        };
+        let AnonymousLemma::LcFutureUnion(node) = node.as_ref() else {
+            return Err(invalid());
+        };
+        let child = node.children.get(index).ok_or_else(invalid)?;
+        let (_, request, proposal, _) = self.checked_future_ray_handle(child, budget)?;
+        if node.claim.children.get(index) != Some(request) {
+            return Err(invalid());
+        }
+        Ok((request, proposal))
+    }
+
+    /// Direct retained residence of an authenticated union judgment.
+    pub(crate) fn lc_future_union_retained_bytes(
+        &self,
+        handle: &Handle,
+        budget: &mut Budget,
+    ) -> Result<u64, Fault> {
+        self.lc_future_union_claim(handle, budget)?;
+        let id = self.checked(handle, budget)?;
+        let Vertex::AnonymousLemma(node) = self.state.node(id, budget)? else {
+            return Err(invalid());
+        };
+        let AnonymousLemma::LcFutureUnion(node) = node.as_ref() else {
+            return Err(invalid());
+        };
+        Ok(node.bytes)
     }
 
     /// Borrow the canonical portable transcript only after graph authentication.

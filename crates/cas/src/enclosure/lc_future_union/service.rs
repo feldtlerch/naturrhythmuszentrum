@@ -4,6 +4,7 @@
 use super::{AT, wire};
 use crate::budget::{Budget, BudgetKind};
 use crate::enclosure::lc_affine_fibre::PiAffine;
+use crate::enclosure::lc_future_ray::FutureRayProposal;
 use crate::enclosure::lc_future_ray::{self, FutureRayRequest};
 use crate::enclosure::lc_joint::Question;
 use crate::{Cas, Fault, Handle, InvalidCode, Rational};
@@ -36,7 +37,8 @@ pub struct ExpectedUnionRequest {
 
 impl ExpectedUnionRequest {
     /// Heap retained by a cloned complete claim, including exact number limbs.
-    pub(crate) fn heap_bytes(&self) -> u64 {
+    #[must_use]
+    pub fn heap_bytes(&self) -> u64 {
         use std::mem::size_of;
         let question = [
             self.question.variables.len(),
@@ -144,6 +146,27 @@ impl Receipt {
             return Err(Fault::invalid(InvalidCode::ForeignHandle, AT));
         }
         cas.lc_future_union_claim(&self.judgment, budget)
+    }
+
+    /// Borrow one authenticated child ray without copying its proposal.
+    /// # Errors
+    /// Refuses a foreign receipt, invalid dependency or out-of-range child.
+    pub fn child_ray<'a>(
+        &self,
+        cas: &'a Cas,
+        index: usize,
+        budget: &mut Budget,
+    ) -> Result<(&'a FutureRayRequest, &'a FutureRayProposal), Fault> {
+        self.claim(cas, budget)?;
+        cas.lc_future_union_child(&self.judgment, index, budget)
+    }
+
+    /// Direct retained bytes of this authenticated union judgment.
+    /// # Errors
+    /// Refuses a foreign receipt, invalid graph or exhausted ledger.
+    pub fn retained_payload_bytes(&self, cas: &Cas, budget: &mut Budget) -> Result<u64, Fault> {
+        self.claim(cas, budget)?;
+        cas.lc_future_union_retained_bytes(&self.judgment, budget)
     }
 
     /// Export the canonical portable dependency and inventory transcript.

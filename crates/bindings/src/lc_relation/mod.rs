@@ -56,8 +56,8 @@ pub use joint_elements::{
 };
 pub use joint_original::{
     LcJointBranchBridge, LcJointBranchBridgeRequest, LcJointBridgeDirection, LcJointFiniteUnion,
-    LcJointFiniteUnionBranch, LcJointFiniteUnionRequest, LcJointOriginal, LcJointOriginalError,
-    LcJointOriginalRequest, LcJointOriginalSource, LcJointProvedBranchBridge,
+    LcJointFiniteUnionBranch, LcJointFiniteUnionRay, LcJointFiniteUnionRequest, LcJointOriginal,
+    LcJointOriginalError, LcJointOriginalRequest, LcJointOriginalSource, LcJointProvedBranchBridge,
     LcJointProvedUnionBranchBridge, LcJointUnionBranchBridge, LcJointUnionBranchRequest,
 };
 mod pairs;
