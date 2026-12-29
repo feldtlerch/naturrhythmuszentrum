@@ -68,13 +68,13 @@ pub use lc_future_fibre_map::{
 pub use lc_future_union::{
     CheckedRelativeConclusion, CheckedRelativeRay, CheckedUnionGap, CheckedUnionRay,
     CheckedUnionRayConclusion, CheckedUnionWindow, CheckedUnionWindowConclusion,
-    ExpectedUnionRequest, Receipt as LcFutureUnionReceipt, StagedSelectorLevel, StagedSelectorTree,
-    StagedUnionConstructionRequest, UnionBridgeClaim, UnionBridgeCoordinates, UnionBridgeEvidence,
-    UnionBridgeObservation, UnionConstructionRequest, UnionCoverEdge, UnionCoverForm,
-    UnionCoverNode, UnionGapSelector, UnionGrowthClaim, UnionGrowthProposal,
-    UnionInitialRestriction, UnionProof, UnionQuestion, UnionRelativeClaim,
-    UnionRelativePeriodProposal, UnionRootBranchBinding, UnionWindowClaim, UnionWindowProposal,
-    UnionWrapRange,
+    ExpectedUnionRequest, FutureUnionVerdictReceipt, Receipt as LcFutureUnionReceipt,
+    StagedSelectorLevel, StagedSelectorTree, StagedUnionConstructionRequest, UnionBridgeClaim,
+    UnionBridgeCoordinates, UnionBridgeEvidence, UnionBridgeObservation, UnionConstructionRequest,
+    UnionCoverEdge, UnionCoverForm, UnionCoverNode, UnionGapSelector, UnionGrowthClaim,
+    UnionGrowthProposal, UnionInitialRestriction, UnionProof, UnionQuestion, UnionRelativeClaim,
+    UnionRelativePeriodProposal, UnionRootBranchBinding, UnionVerdictRequest, UnionWindowClaim,
+    UnionWindowProposal, UnionWrapRange,
 };
 pub use lc_joint::CheckedJointQuestion;
 pub mod lc_root;
@@ -255,7 +255,7 @@ pub use model::{
 pub use power::{PowerEvidence, PowerRoute};
 
 /// Closed formal register; no unimplemented analytic schema grants authority.
-pub const ENCLOSURE_SCHEMAS: [crate::emptiness::LemmaSchema; 20] = [
+pub const ENCLOSURE_SCHEMAS: [crate::emptiness::LemmaSchema; 21] = [
     crate::emptiness::LemmaSchema {
         name: "enclosure.rational-inclusion",
         label: "thm:cas:enclosure-rational-inclusion",
@@ -335,6 +335,7 @@ pub const ENCLOSURE_SCHEMAS: [crate::emptiness::LemmaSchema; 20] = [
     lc_future_ray::SCHEMA,
     lc_future_fibre_map::SCHEMA,
     lc_future_union::SCHEMA,
+    lc_future_union::VERDICT_SCHEMA,
     lc_root::SCHEMA,
     lc_source_substitution::SCHEMA,
     crate::trig::taylor::SCHEMA,

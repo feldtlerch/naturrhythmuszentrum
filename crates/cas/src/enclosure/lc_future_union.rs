@@ -25,9 +25,11 @@ pub(crate) mod fixture;
 pub(crate) mod growth;
 mod inventory;
 mod physical;
+mod portable;
 mod relative;
 mod service;
 mod staged;
+pub use portable::{FutureUnionVerdictReceipt, UnionVerdictRequest};
 mod verdict;
 pub(crate) mod window;
 pub(crate) mod wire;
@@ -60,6 +62,16 @@ pub(crate) const SCHEMA: crate::proof::LemmaSchema = crate::proof::LemmaSchema {
     standing: crate::proof::Standing::Lemma(crate::proof::LemmaProvenance::CasChecked),
     statement: "The complete original root is covered by its ordered checked future children through authenticated forward maps. Physical lifting and finite or whole-ray conclusions require their separate checked premises.",
     premises: "Original question and source scope, complete ordered cover, independently checked child future rays, typed original-to-child maps and selector facts; stronger conclusions require exact lifting, finite-face, gap or tail evidence.",
+};
+
+/// A checked verdict over a complete authenticated inventory.
+pub(crate) const VERDICT_SCHEMA: crate::proof::LemmaSchema = crate::proof::LemmaSchema {
+    name: "lc-future-union-verdict",
+    label: "thm:cas:lc-future-union-verdict",
+    version: 1,
+    standing: crate::proof::Standing::Lemma(crate::proof::LemmaProvenance::CasChecked),
+    statement: "Complete scoped circular coverage or exclusion follows from independently checked faces and the requested tail or recurrence law. A recurring outer gap implies infinite eventual physical horizon conditional on inhabitation. Feasibility stays open.",
+    premises: "Authenticated complete union, ordered total Lifts for physical coverage, exact window and face proposals, checked growth or relative recurrence when requested.",
 };
 
 #[cfg(test)]

@@ -33,6 +33,11 @@ impl<'a> Encoder<'a> {
         self.bytes.len()
     }
 
+    /// Allocated buffer retained across a nested check.
+    pub(crate) const fn capacity(&self) -> usize {
+        self.bytes.capacity()
+    }
+
     /// Canonical numerator and denominator magnitude bits emitted so far.
     pub(crate) const fn rational_bits(&self) -> u64 {
         self.rational_bits

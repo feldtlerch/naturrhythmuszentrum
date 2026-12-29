@@ -5,6 +5,7 @@ mod enclosure;
 mod lc_future_fibre_map;
 mod lc_future_ray;
 mod lc_future_union;
+mod lc_future_union_verdict;
 pub use lc_future_ray::CheckedFutureRay;
 mod lc_joint;
 mod lc_root;
@@ -53,6 +54,8 @@ pub(crate) enum AnonymousLemma {
     LcFutureFibreMap(Box<lc_future_fibre_map::LcFutureFibreMapLemma>),
     /// Complete checked original future-union inventory.
     LcFutureUnion(Box<lc_future_union::LcFutureUnionLemma>),
+    /// Independent scoped union verdict with checked portable dependencies.
+    LcFutureUnionVerdict(Box<lc_future_union_verdict::LcFutureUnionVerdictLemma>),
     /// One already checked immutable future-ray theorem owned by this graph.
     LcFutureRay(Box<lc_future_ray::LcFutureRayLemma>),
     /// Checked original-source substitution of a particular published root proof.
@@ -72,6 +75,7 @@ impl AnonymousLemma {
             Self::LcJoint(node) => node.key.len(),
             Self::LcFutureFibreMap(node) => node.key.len(),
             Self::LcFutureUnion(node) => node.key.len(),
+            Self::LcFutureUnionVerdict(node) => node.key.len(),
             Self::LcFutureRay(node) => node.key.len(),
             Self::LcSourceSubstitution(node) => node.key.len(),
             Self::Scalar(node) => node.inventory.key.len(),
@@ -97,6 +101,7 @@ impl AnonymousLemma {
             Self::LcJoint(node) => Ok(node.bytes),
             Self::LcFutureFibreMap(node) => Ok(node.bytes),
             Self::LcFutureUnion(node) => Ok(node.bytes),
+            Self::LcFutureUnionVerdict(node) => Ok(node.bytes),
             Self::LcFutureRay(node) => Ok(node.bytes),
             Self::LcSourceSubstitution(node) => Ok(node.bytes),
         }
@@ -113,6 +118,7 @@ impl AnonymousLemma {
             Self::LcJoint(node) => out.raw(&node.key[1..]),
             Self::LcFutureFibreMap(node) => out.raw(&node.key[1..]),
             Self::LcFutureUnion(node) => out.raw(&node.key[1..]),
+            Self::LcFutureUnionVerdict(node) => out.raw(&node.key[1..]),
             Self::LcFutureRay(node) => out.raw(&node.key[1..]),
             Self::LcSourceSubstitution(node) => out.raw(&node.key[1..]),
             Self::Scalar(node) => {

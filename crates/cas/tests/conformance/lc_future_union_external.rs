@@ -15,7 +15,7 @@ use nrz_cas::enclosure::{
     StagedBridgeScale, StagedSelectorLevel, StagedSelectorTree, StagedUnionConstructionRequest,
     UnionBridgeClaim, UnionBridgeCoordinates, UnionBridgeEvidence, UnionConstructionRequest,
     UnionCoverEdge, UnionCoverForm, UnionCoverNode, UnionInitialRestriction, UnionQuestion,
-    UnionRootBranchBinding,
+    UnionRootBranchBinding, UnionVerdictRequest,
 };
 use nrz_cas::limits::{Budget, Limits};
 use nrz_cas::pi_bounds::PiBoundCertificate;
@@ -1901,6 +1901,95 @@ fn external_clipped_union_constructs_and_replays() -> TestResult {
         receipt.claim(&sender, &mut budget()?)?
     );
     let wire = receipt.certificate(&sender, &mut budget()?)?;
+    portable_controls(
+        &mut sender,
+        &receipt,
+        &built,
+        UnionVerdictRequest::Window(
+            &growth.window,
+            nrz_cas::enclosure::UnionWindowClaim::OuterFull,
+        ),
+    )?;
+    portable_controls(
+        &mut sender,
+        &receipt,
+        &built,
+        UnionVerdictRequest::GrowthRay(&growth, nrz_cas::enclosure::UnionGrowthClaim::OuterFullRay),
+    )?;
+
+    let physical = |lifts| {
+        UnionVerdictRequest::Window(
+            &growth.window,
+            nrz_cas::enclosure::UnionWindowClaim::PhysicalFull { lifts },
+        )
+    };
+    let physical_parent = sender.construct_lc_future_union_verdict(
+        &receipt,
+        &built.expected,
+        physical(&built.lifts),
+        &mut budget()?,
+    )?;
+    let physical_ray = UnionVerdictRequest::GrowthRay(
+        &growth,
+        nrz_cas::enclosure::UnionGrowthClaim::PhysicalFullRay {
+            lifts: &built.lifts,
+        },
+    );
+    let lifted = sender.construct_lc_future_union_verdict(
+        &receipt,
+        &built.expected,
+        physical_ray,
+        &mut budget()?,
+    )?;
+    let lifted_bytes = sender.export_lc_future_union_verdict(&lifted, &mut budget()?)?;
+    receiver.check_lc_future_union_verdict(
+        &independent.expected,
+        UnionVerdictRequest::GrowthRay(
+            &growth,
+            nrz_cas::enclosure::UnionGrowthClaim::PhysicalFullRay {
+                lifts: &independent.lifts,
+            },
+        ),
+        &lifted_bytes,
+        &mut budget()?,
+    )?;
+    let physical_bytes = sender.export_lc_future_union_verdict(&physical_parent, &mut budget()?)?;
+    let mut reversed = independent.lifts.clone();
+    reversed.reverse();
+    for wrong in [&reversed[..], &independent.lifts[..1], &built.lifts[..]] {
+        assert!(
+            receiver
+                .check_lc_future_union_verdict(
+                    &independent.expected,
+                    physical(wrong),
+                    &physical_bytes,
+                    &mut budget()?
+                )
+                .is_err()
+        );
+    }
+    let mut changed = physical_bytes.clone();
+    changed[16 + wire.len() + 4] ^= 1;
+    assert!(
+        receiver
+            .check_lc_future_union_verdict(
+                &independent.expected,
+                physical(&independent.lifts),
+                &changed,
+                &mut budget()?
+            )
+            .is_err()
+    );
+    let physical_copy = receiver.check_lc_future_union_verdict(
+        &independent.expected,
+        physical(&independent.lifts),
+        &physical_bytes,
+        &mut budget()?,
+    )?;
+    assert_eq!(
+        receiver.export_lc_future_union_verdict(&physical_copy, &mut budget()?)?,
+        physical_bytes
+    );
     let imported = receiver.check_lc_future_union(&independent.expected, &wire, &mut budget()?)?;
     assert_eq!(
         imported.claim(&receiver, &mut budget()?)?,
@@ -2584,6 +2673,27 @@ fn fixed_rate_union_gap_recurs() -> TestResult {
         )
         .is_err()
     );
+    let finite = UnionVerdictRequest::Window(
+        &proposal.fundamental,
+        nrz_cas::enclosure::UnionWindowClaim::OuterGap {
+            witness: nrz_cas::enclosure::UnionGapSelector::Singleton(0),
+        },
+    );
+    let gap =
+        cas.construct_lc_future_union_verdict(&receipt, &built.expected, finite, &mut budget()?)?;
+    let bytes = cas.export_lc_future_union_verdict(&gap, &mut budget()?)?;
+    cas.check_lc_future_union_verdict(&built.expected, finite, &bytes, &mut budget()?)?;
+    portable_controls(
+        &mut cas,
+        &receipt,
+        &built,
+        UnionVerdictRequest::RelativePeriod(
+            &proposal,
+            nrz_cas::enclosure::UnionRelativeClaim::RecurringOuterGap {
+                witness: nrz_cas::enclosure::UnionGapSelector::Singleton(0),
+            },
+        ),
+    )?;
     Ok(())
 }
 
@@ -2718,4 +2828,248 @@ fn zero_width_branch_gap_recurs() -> TestResult {
         .is_err()
     );
     Ok(())
+}
+
+/// Exercise each public operation with a fresh owner and prior spend.
+fn portable_boundary(
+    request: UnionVerdictRequest<'_>,
+    bytes: &[u8],
+    operation: u8,
+    limits: Limits,
+) -> TestResult<(bool, u64)> {
+    let mut store = Cas::new(Limits::blind_cubic())?;
+    let built = prepare_union_with_selectors(
+        &mut store,
+        false,
+        matches!(request, UnionVerdictRequest::RelativePeriod(..)),
+        false,
+    )?;
+    let mut ledger = Budget::new(limits)?;
+    ledger.work(17, Location::new("portable prior"))?;
+    let inventory = bytes.get(16..).ok_or("short frame")?;
+    let length = usize::try_from(u64::from_le_bytes(bytes[8..16].try_into()?))?;
+    let mut prefix = (
+        store.retained_judgment_count(),
+        store.retained_judgment_bytes(),
+    );
+    let ok = if operation == 2 {
+        match store.check_lc_future_union_verdict(&built.expected, request, bytes, &mut ledger) {
+            Ok(verified) => {
+                assert_eq!(
+                    store.export_lc_future_union_verdict(&verified, &mut budget()?)?,
+                    bytes
+                );
+                true
+            }
+            Err(_) => false,
+        }
+    } else {
+        let child =
+            store.check_lc_future_union(&built.expected, &inventory[..length], &mut budget()?)?;
+        if operation == 0 {
+            prefix = (
+                store.retained_judgment_count(),
+                store.retained_judgment_bytes(),
+            );
+            store
+                .construct_lc_future_union_verdict(&child, &built.expected, request, &mut ledger)
+                .is_ok()
+        } else {
+            let parent = store.construct_lc_future_union_verdict(
+                &child,
+                &built.expected,
+                request,
+                &mut budget()?,
+            )?;
+            prefix = (
+                store.retained_judgment_count(),
+                store.retained_judgment_bytes(),
+            );
+            store
+                .export_lc_future_union_verdict(&parent, &mut ledger)
+                .is_ok()
+        }
+    };
+    assert!(ledger.usage().work >= 17);
+    if !ok {
+        assert_eq!(
+            prefix,
+            (
+                store.retained_judgment_count(),
+                store.retained_judgment_bytes()
+            )
+        );
+    }
+    Ok((ok, ledger.usage().work))
+}
+
+/// Recheck portable boundaries with independently elaborated questions.
+fn portable_controls(
+    cas: &mut Cas,
+    receipt: &nrz_cas::enclosure::LcFutureUnionReceipt,
+    built: &PreparedUnion,
+    request: UnionVerdictRequest<'_>,
+) -> TestResult {
+    let parent =
+        cas.construct_lc_future_union_verdict(receipt, &built.expected, request, &mut budget()?)?;
+    let wire = observed_verdict(cas, receipt, &built.expected, request, &parent)?;
+    let mut fresh = Cas::new(Limits::blind_cubic())?;
+    let other = prepare_union_with_selectors(
+        &mut fresh,
+        false,
+        matches!(request, UnionVerdictRequest::RelativePeriod(..)),
+        false,
+    )?;
+    assert!(
+        fresh
+            .export_lc_future_union_verdict(&parent, &mut budget()?)
+            .is_err()
+    );
+    assert!(
+        fresh
+            .check_lc_future_union_verdict(&built.expected, request, &wire, &mut budget()?)
+            .is_err()
+    );
+    let prefix = (
+        fresh.retained_judgment_count(),
+        fresh.retained_judgment_bytes(),
+    );
+    let child = receipt.certificate(cas, &mut budget()?)?;
+    assert_eq!(&wire[16..16 + child.len()], child);
+    for offset in [
+        0,
+        7,
+        8,
+        15,
+        16,
+        16 + child.len() - 1,
+        16 + child.len() + 8,
+        wire.len() - 4,
+        wire.len() - 1,
+    ] {
+        let mut altered = wire.clone();
+        altered[offset] ^= 1;
+        assert!(
+            fresh
+                .check_lc_future_union_verdict(&other.expected, request, &altered, &mut budget()?)
+                .is_err()
+        );
+        assert_eq!(
+            (
+                fresh.retained_judgment_count(),
+                fresh.retained_judgment_bytes()
+            ),
+            prefix
+        );
+    }
+    let mut trailing = wire.clone();
+    trailing.push(0);
+    for altered in [&wire[..wire.len() - 1], &trailing] {
+        assert!(
+            fresh
+                .check_lc_future_union_verdict(&other.expected, request, altered, &mut budget()?)
+                .is_err()
+        );
+    }
+    let accepted =
+        fresh.check_lc_future_union_verdict(&other.expected, request, &wire, &mut budget()?)?;
+    assert_eq!(
+        fresh.export_lc_future_union_verdict(&accepted, &mut budget()?)?,
+        wire
+    );
+
+    portable_limits(request, &wire)
+}
+
+/// Pin only admission ledgers measured for the three scoped fixtures.
+fn portable_limits(request: UnionVerdictRequest<'_>, wire: &[u8]) -> TestResult {
+    let rows = match request {
+        UnionVerdictRequest::Window(..) => [
+            [38_126_230, 413_679, 1_666_822],
+            [66_142, 479_801, 66_122],
+            [56_053_320, 413_679, 1_666_822],
+        ],
+        UnionVerdictRequest::GrowthRay(..) => [
+            [55_942_466, 413_695, 1_666_822],
+            [66_150, 479_825, 66_130],
+            [73_869_556, 413_695, 1_666_822],
+        ],
+        UnionVerdictRequest::RelativePeriod(..) => [
+            [76_791_202, 401_831, 1_627_862],
+            [64_826, 466_637, 64_806],
+            [93_976_204, 401_831, 1_627_862],
+        ],
+    };
+    for (op, row) in (0_u8..).zip(rows) {
+        for (slot, exact) in row.into_iter().enumerate() {
+            for (limit, expected_ok) in [(exact, true), (exact - 1, false)] {
+                let mut limits = Limits::blind_cubic();
+                match slot {
+                    0 => limits.work = limit,
+                    1 => limits.output_bytes = limit,
+                    _ => limits.staged_payload_bytes = limit,
+                }
+                let (ok, spent) = portable_boundary(request, wire, op, limits)?;
+                assert_eq!(ok, expected_ok, "operation {op} resource {slot}");
+                if ok {
+                    assert_eq!(spent, row[0]);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Check successful inspection and refusal before reading any verdict.
+fn observed_verdict(
+    cas: &mut Cas,
+    receipt: &nrz_cas::enclosure::LcFutureUnionReceipt,
+    expected: &ExpectedUnionRequest,
+    request: UnionVerdictRequest<'_>,
+    parent: &nrz_cas::enclosure::FutureUnionVerdictReceipt,
+) -> TestResult<Vec<u8>> {
+    let prefix = cas.retained_judgment_count();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let wire = tracing::subscriber::with_default(
+        Recorder(Arc::clone(&seen)),
+        || -> TestResult<Vec<u8>> {
+            tracing::callsite::rebuild_interest_cache();
+            let same =
+                cas.construct_lc_future_union_verdict(receipt, expected, request, &mut budget()?)?;
+            assert_eq!(parent.judgment(), same.judgment());
+            assert_eq!(cas.retained_judgment_count(), prefix);
+            let bytes = cas.export_lc_future_union_verdict(parent, &mut budget()?)?;
+            for offset in [0, 7] {
+                let mut changed = bytes.clone();
+                changed[offset] ^= 1;
+                let refused = cas
+                    .check_lc_future_union_verdict(expected, request, &changed, &mut budget()?)
+                    .expect_err("unknown verdict version");
+                assert_eq!(
+                    refused.kind,
+                    nrz_cas::FaultKind::Invalid(nrz_cas::InvalidCode::UnsupportedVersion)
+                );
+            }
+            Ok(bytes)
+        },
+    )?;
+    let events = seen
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    for (op, result) in [
+        ("construct portable verdict", "completed"),
+        ("export portable verdict", "completed"),
+        ("replay portable verdict", "refused"),
+    ] {
+        assert!(
+            events
+                .iter()
+                .any(|e| e.get("operation").is_some_and(|x| x.contains(op))
+                    && e["outcome"].contains(result)
+                    && e["unit"].contains("records")
+                    && (result != "refused" || e["count"] == "0"))
+        );
+    }
+    drop(events);
+    Ok(wire)
 }
