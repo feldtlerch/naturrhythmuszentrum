@@ -100,11 +100,11 @@ pub(crate) struct OpenTimeGapWitness {
 
 /// A producer's outward integer wrap range for one checked child image.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct WrapRange {
+pub struct WrapRange {
     /// First included integer band.
-    pub(crate) first: Rational,
+    pub first: Rational,
     /// Last included integer band.
-    pub(crate) last: Rational,
+    pub last: Rational,
 }
 
 /// Exact requested time window and finite wrap proposal, without child claims.
@@ -1953,6 +1953,233 @@ mod tests {
                         crate::error::InvalidCode::UnsupportedCertificate,
                     )
         ));
+        Ok(())
+    }
+
+    fn textbook_pi(base: i64, pi: i64, b: &mut Budget) -> Result<PiAffine, crate::Fault> {
+        Ok(PiAffine {
+            base: Rational::from_ratio(base, 1, b)?,
+            pi: Rational::from_ratio(pi, 1, b)?,
+        })
+    }
+
+    fn textbook_image(
+        lower: PiAffine,
+        upper: PiAffine,
+        slope: Rational,
+        wrap: i64,
+        owns_upper: bool,
+        b: &mut Budget,
+    ) -> Result<ImageLine, crate::Fault> {
+        Ok(ImageLine {
+            lower: EndpointLine {
+                intercept: lower,
+                slope: slope.clone(),
+            },
+            upper: EndpointLine {
+                intercept: upper,
+                slope,
+            },
+            k: Rational::from_ratio(wrap, 1, b)?,
+            owns_lower: true,
+            owns_upper,
+        })
+    }
+
+    /// A closed static fundamental window is full and its phase laws transport exactly.
+    /// ´test:unit:lc-future-union-textbook-full-period´
+    #[test]
+    fn textbook_full_period_geometry() -> TestResult {
+        use super::super::relative::check_relative_period;
+        let b = &mut budget()?;
+        let authority = pi(b)?;
+        let zero = textbook_pi(0, 0, b)?;
+        let one = textbook_pi(1, 0, b)?;
+        let half = textbook_pi(0, 1, b)?;
+        let tau = textbook_pi(0, 2, b)?;
+        let flat = Rational::zero();
+        let images = [
+            textbook_image(zero.clone(), half.clone(), flat.clone(), 0, true, b)?,
+            textbook_image(half, tau, flat.clone(), 0, false, b)?,
+        ];
+        let lines = [
+            [images[0].lower.clone(), images[0].upper.clone()],
+            [images[1].lower.clone(), images[1].upper.clone()],
+        ];
+        assert_eq!(
+            check_relative_period(
+                &lines,
+                &zero,
+                &one,
+                &zero,
+                &[flat.clone(), flat],
+                &authority,
+                b
+            )?,
+            one
+        );
+        let piece = check_piece(
+            &images,
+            &zero,
+            &one,
+            &[zero.clone(), one.clone()],
+            &authority,
+            b,
+        )?;
+        assert!(
+            piece
+                .strata
+                .iter()
+                .all(|face| face.as_ref().is_some_and(Faces::outer_full))
+        );
+        for repetition in 0..=2 {
+            let time = textbook_pi(repetition, 0, b)?;
+            for image in &images {
+                assert_eq!(image.lower.at(&time, b)?, image.lower.intercept);
+                assert_eq!(image.upper.at(&time, b)?, image.upper.intercept);
+            }
+        }
+        Ok(())
+    }
+
+    /// Distinct constant rates are full initially but retain a recurring outer gap.
+    /// ´test:unit:lc-future-union-textbook-distinct-rate-gap´
+    #[test]
+    fn textbook_distinct_rate_recurring_gap() -> TestResult {
+        use super::super::relative::check_relative_period;
+        let b = &mut budget()?;
+        let authority = pi(b)?;
+        let zero = textbook_pi(0, 0, b)?;
+        let half = PiAffine {
+            base: Rational::zero(),
+            pi: Rational::from_ratio(1, 2, b)?,
+        };
+        let pi_point = textbook_pi(0, 1, b)?;
+        let tau = textbook_pi(0, 2, b)?;
+        let one = Rational::one();
+        let two = Rational::from_ratio(2, 1, b)?;
+        let first = textbook_image(zero.clone(), pi_point.clone(), one.clone(), 0, true, b)?;
+        let second = textbook_image(pi_point, tau.clone(), two, 0, false, b)?;
+        let lines = [
+            [first.lower.clone(), first.upper.clone()],
+            [second.lower.clone(), second.upper.clone()],
+        ];
+        assert_eq!(
+            check_relative_period(
+                &lines,
+                &zero,
+                &tau,
+                &PiAffine::rational(one),
+                &[Rational::zero(), Rational::one()],
+                &authority,
+                b
+            )?,
+            tau
+        );
+        assert!(faces_at(&[first.clone(), second.clone()], &zero, &authority, b)?.outer_full());
+        let mut shifted = second;
+        shifted.k = Rational::one();
+        let gap = faces_at(&[first.clone(), shifted.clone()], &half, &authority, b)?;
+        assert!(!gap.outer_full());
+        assert_ne!(gap.gaps.len(), 0);
+        let later = PiAffine {
+            base: Rational::zero(),
+            pi: Rational::from_ratio(5, 2, b)?,
+        };
+        let mut later_first = first;
+        later_first.k = Rational::one();
+        shifted.k = Rational::from_ratio(3, 1, b)?;
+        let repeated = faces_at(&[later_first, shifted], &later, &authority, b)?;
+        assert_eq!(gap.gaps, repeated.gaps);
+        Ok(())
+    }
+
+    /// Two moving images first touch to fill at pi; one image fills at two pi.
+    /// ´test:unit:lc-future-union-textbook-pi-horizons´
+    #[test]
+    fn textbook_pi_and_two_pi_horizons() -> TestResult {
+        let b = &mut budget()?;
+        let authority = pi(b)?;
+        let zero = textbook_pi(0, 0, b)?;
+        let half = PiAffine {
+            base: Rational::zero(),
+            pi: Rational::from_ratio(1, 2, b)?,
+        };
+        let pi_point = textbook_pi(0, 1, b)?;
+        let tau = textbook_pi(0, 2, b)?;
+        let first = ImageLine {
+            lower: EndpointLine {
+                intercept: zero.clone(),
+                slope: Rational::one(),
+            },
+            upper: EndpointLine {
+                intercept: zero,
+                slope: Rational::from_ratio(2, 1, b)?,
+            },
+            k: Rational::zero(),
+            owns_lower: true,
+            owns_upper: false,
+        };
+        let second = ImageLine {
+            lower: EndpointLine {
+                intercept: pi_point.clone(),
+                slope: Rational::one(),
+            },
+            upper: EndpointLine {
+                intercept: pi_point.clone(),
+                slope: Rational::from_ratio(2, 1, b)?,
+            },
+            k: Rational::zero(),
+            owns_lower: true,
+            owns_upper: false,
+        };
+        let before = faces_at(&[first.clone(), second.clone()], &half, &authority, b)?;
+        assert!(!before.outer_full());
+        assert_ne!(before.gaps.len(), 0);
+        let mut wrapped = second;
+        wrapped.k = Rational::one();
+        assert!(faces_at(&[first.clone(), wrapped], &pi_point, &authority, b)?.outer_full());
+        let mut single = first;
+        single.k = Rational::one();
+        assert!(faces_at(&[single], &tau, &authority, b)?.outer_full());
+        Ok(())
+    }
+
+    /// Two exact-rate points leave a gap despite a lifted hull wider than a turn.
+    /// ´test:unit:lc-future-union-textbook-wide-hull-points´
+    #[test]
+    fn textbook_wide_hull_points_remain_gapped() -> TestResult {
+        use super::super::relative::check_relative_period;
+        let b = &mut budget()?;
+        let authority = pi(b)?;
+        let zero = textbook_pi(0, 0, b)?;
+        let three_pi = textbook_pi(0, 3, b)?;
+        let tau = textbook_pi(0, 2, b)?;
+        let one = Rational::one();
+        let first = textbook_image(zero.clone(), zero.clone(), one.clone(), 0, true, b)?;
+        let second = textbook_image(three_pi.clone(), three_pi, one.clone(), 1, true, b)?;
+        let lines = [
+            [first.lower.clone(), first.upper.clone()],
+            [second.lower.clone(), second.upper.clone()],
+        ];
+        check_relative_period(
+            &lines,
+            &zero,
+            &tau,
+            &PiAffine::rational(one),
+            &[Rational::zero(), Rational::zero()],
+            &authority,
+            b,
+        )?;
+        let gap = faces_at(&[first.clone(), second.clone()], &zero, &authority, b)?;
+        assert!(!gap.outer_full());
+        assert_ne!(gap.gaps.len(), 0);
+        let mut later_first = first;
+        later_first.k = Rational::one();
+        let mut later_second = second;
+        later_second.k = Rational::from_ratio(2, 1, b)?;
+        let repeated = faces_at(&[later_first, later_second], &tau, &authority, b)?;
+        assert_eq!(gap.gaps, repeated.gaps);
         Ok(())
     }
 }

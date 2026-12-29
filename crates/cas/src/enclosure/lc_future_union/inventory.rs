@@ -301,6 +301,16 @@ enum BranchRefs<'a> {
 }
 
 impl CheckedInventoryView<'_> {
+    /// Whether the original cover retains an unresolved rest cell.
+    pub(super) const fn has_rest(&self) -> bool {
+        !self.dispositions.rest.is_empty()
+    }
+
+    /// Borrow the already authenticated endpoint laws in child order.
+    pub(super) const fn lines(&self) -> &[[EndpointLine; 2]] {
+        self.lines
+    }
+
     /// Resolve one covered leaf from the checked traversal order.
     pub(super) fn leaf_binding(
         &self,

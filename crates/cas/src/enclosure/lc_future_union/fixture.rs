@@ -787,6 +787,100 @@ pub(crate) fn clipped_shared_inventory(
     exact_bytes.work(17, super::AT)?;
     let receipt = cas.construct_lc_future_union(&public_request, &mut exact_bytes)?;
     assert_eq!(exact_bytes.usage().work, 21_179_637);
+    let public_window = super::UnionWindowProposal {
+        start: start.clone(),
+        end: end.clone(),
+        wraps: wraps.to_vec(),
+        cuts: cuts.to_vec(),
+        max_copies: 4,
+    };
+    let outer = cas.check_lc_future_union_window(
+        &receipt,
+        &expected,
+        &public_window,
+        super::UnionWindowClaim::OuterFull,
+        &mut budget()?,
+    )?;
+    assert_eq!(
+        outer.conclusion,
+        super::CheckedUnionWindowConclusion::OuterFull
+    );
+    let physical = cas.check_lc_future_union_window(
+        &receipt,
+        &expected,
+        &public_window,
+        super::UnionWindowClaim::PhysicalFull { lifts },
+        &mut budget()?,
+    )?;
+    assert_eq!(
+        physical.conclusion,
+        super::CheckedUnionWindowConclusion::PhysicalFull
+    );
+    assert!(
+        cas.check_lc_future_union_window(
+            &receipt,
+            &expected,
+            &public_window,
+            super::UnionWindowClaim::PhysicalFull { lifts: &[] },
+            &mut budget()?,
+        )
+        .is_err()
+    );
+    let growing = super::UnionGrowthProposal {
+        window: public_window.clone(),
+        tail_leaf: 1,
+    };
+    let outer_ray = cas.check_lc_future_union_growth_ray(
+        &receipt,
+        &expected,
+        &growing,
+        super::UnionGrowthClaim::OuterFullRay,
+        &mut budget()?,
+    )?;
+    assert_eq!(
+        outer_ray.conclusion,
+        super::CheckedUnionRayConclusion::OuterFullRay
+    );
+    let physical_ray = cas.check_lc_future_union_growth_ray(
+        &receipt,
+        &expected,
+        &growing,
+        super::UnionGrowthClaim::PhysicalFullRay { lifts },
+        &mut budget()?,
+    )?;
+    assert_eq!(
+        physical_ray.conclusion,
+        super::CheckedUnionRayConclusion::PhysicalFullRay
+    );
+    assert!(
+        cas.check_lc_future_union_growth_ray(
+            &receipt,
+            &expected,
+            &growing,
+            super::UnionGrowthClaim::PhysicalFullRay { lifts: &[] },
+            &mut budget()?,
+        )
+        .is_err()
+    );
+    let nonconstant = super::UnionRelativePeriodProposal {
+        fundamental: public_window.clone(),
+        period: PiAffine {
+            base: Rational::zero(),
+            pi: Rational::from_ratio(2, 1, &mut budget()?)?,
+        },
+        drift: PiAffine::rational(Rational::one()),
+        windings: vec![Rational::zero(), Rational::one()],
+    };
+    assert!(
+        cas.check_lc_future_union_relative_period(
+            &receipt,
+            &expected,
+            &nonconstant,
+            super::UnionRelativeClaim::OuterFullRay,
+            &mut budget()?,
+        )
+        .is_err()
+    );
     let mut short_physical_work = Budget::new(Limits {
         work: 38_390_295,
         ..Limits::blind_cubic()

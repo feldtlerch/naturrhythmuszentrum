@@ -26,6 +26,47 @@ use nrz_cas::syntax::{
 };
 use nrz_cas::{Cas, Fault, Handle, Location, Rational, Reference};
 
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+use tracing::field::{Field as TraceField, Visit};
+use tracing::span::{Attributes, Id, Record};
+use tracing::subscriber::Interest;
+use tracing::{Event, Metadata, Subscriber};
+
+struct Fields(BTreeMap<String, String>);
+impl Visit for Fields {
+    fn record_debug(&mut self, field: &TraceField, value: &dyn std::fmt::Debug) {
+        self.0.insert(field.name().to_owned(), format!("{value:?}"));
+    }
+}
+struct Recorder(Arc<Mutex<Vec<BTreeMap<String, String>>>>);
+impl Subscriber for Recorder {
+    fn register_callsite(&self, metadata: &'static Metadata<'static>) -> Interest {
+        if self.enabled(metadata) {
+            Interest::sometimes()
+        } else {
+            Interest::never()
+        }
+    }
+    fn enabled(&self, metadata: &Metadata<'_>) -> bool {
+        metadata.target() == "nrz::work" && metadata.name() == "nrz.layout"
+    }
+    fn new_span(&self, _: &Attributes<'_>) -> Id {
+        Id::from_u64(1)
+    }
+    fn record(&self, _: &Id, _: &Record<'_>) {}
+    fn record_follows_from(&self, _: &Id, _: &Id) {}
+    fn event(&self, event: &Event<'_>) {
+        let mut fields = Fields(BTreeMap::new());
+        event.record(&mut fields);
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(fields.0);
+    }
+    fn enter(&self, _: &Id) {}
+    fn exit(&self, _: &Id) {}
+}
 fn budget() -> Result<Budget, Fault> {
     Budget::new(Limits::blind_cubic())
 }
@@ -317,6 +358,7 @@ struct PreparedUnion {
     checked_children: Vec<nrz_cas::enclosure::CheckedFutureRay>,
     bridge_paths: Vec<BridgePath>,
     bridges: Vec<nrz_cas::enclosure::ProducedBridge>,
+    lifts: Vec<Handle>,
     bindings: Vec<Vec<u8>>,
     cover: Vec<UnionCoverNode>,
     authorities: Vec<VerifiedWitness>,
@@ -406,14 +448,19 @@ fn publish_bridge(
 }
 
 fn prepare_union(cas: &mut Cas) -> TestResult<PreparedUnion> {
-    prepare_union_with_selectors(cas, false)
+    prepare_union_with_selectors(cas, false, false, false)
 }
 
 #[expect(
     clippy::too_many_lines,
     reason = "source-frame fixture keeps both selector forms aligned"
 )]
-fn prepare_union_with_selectors(cas: &mut Cas, two_selectors: bool) -> TestResult<PreparedUnion> {
+fn prepare_union_with_selectors(
+    cas: &mut Cas,
+    two_selectors: bool,
+    fixed_rate: bool,
+    zero_width: bool,
+) -> TestResult<PreparedUnion> {
     let mut environment = Environment::default();
     for name in ["a", "alpha", "d", "s", "t", "delta", "k", "r", "z"]
         .into_iter()
@@ -465,10 +512,18 @@ fn prepare_union_with_selectors(cas: &mut Cas, two_selectors: bool) -> TestResul
     let FutureRaySource::Timing(root_source, _) = &mut root_request.branches[0].source else {
         return Err("timing source".into());
     };
-    let rate_bounds = [Rational::one(), q(2, 1)?];
+    let rate_bounds = if fixed_rate {
+        [Rational::one(), Rational::one()]
+    } else {
+        [Rational::one(), q(2, 1)?]
+    };
     let initial_bounds = [Rational::zero(), q(6, 1)?];
     let time_bounds = [Rational::one(), Rational::one()];
-    let phase_bounds = [q(-2, 1)?, q(2, 1)?];
+    let phase_bounds = if zero_width {
+        [q(-2, 1)?, Rational::one()]
+    } else {
+        [q(-2, 1)?, q(2, 1)?]
+    };
     root_source.nominal = vec![Rational::one()];
     root_source.rate.clone_from(&rate_bounds);
     root_source.rate_declarations = vec![rate_bounds];
@@ -625,6 +680,7 @@ fn prepare_union_with_selectors(cas: &mut Cas, two_selectors: bool) -> TestResul
     let mut checked_children = Vec::new();
     let mut bridge_paths = Vec::new();
     let mut bridges = Vec::new();
+    let mut lifts = Vec::new();
     let mut leaves = Vec::new();
     let mut equalities = Vec::new();
     for (index, fibre) in fibres.iter().enumerate() {
@@ -636,7 +692,9 @@ fn prepare_union_with_selectors(cas: &mut Cas, two_selectors: bool) -> TestResul
         };
         source.observations[0].lift = i64::try_from(turn_value)?;
         source.observations[0].lift_domain = [i64::try_from(turn_value)?; 2];
-        source.initial = if turn_value == 0 {
+        source.initial = if zero_width && turn_value == 0 {
+            [Rational::zero(), Rational::zero()]
+        } else if turn_value == 0 {
             [Rational::zero(), Rational::one()]
         } else {
             [q(2, 1)?, q(6, 1)?]
@@ -891,7 +949,7 @@ fn prepare_union_with_selectors(cas: &mut Cas, two_selectors: bool) -> TestResul
         } else {
             (931_742, 169_135, 108_843)
         };
-        let forward = if two_selectors {
+        let forward = if two_selectors || fixed_rate {
             cas.construct_lc_future_union_bridge(&proposal, &mut budget()?)
                 .map_err(|fault| -> Box<dyn std::error::Error> {
                     format!("bridge proof {index}: {fault:?}").into()
@@ -899,7 +957,7 @@ fn prepare_union_with_selectors(cas: &mut Cas, two_selectors: bool) -> TestResul
         } else {
             publish_bridge(cas, &proposal, forward_work, forward_staged, forward_output)?
         };
-        if !two_selectors {
+        if !two_selectors && !fixed_rate {
             let staged = cas.construct_staged_lc_future_union_bridge(
                 StagedBridgeProofProposal {
                     bridge: empty,
@@ -1000,14 +1058,19 @@ fn prepare_union_with_selectors(cas: &mut Cas, two_selectors: bool) -> TestResul
             } else {
                 (1_017_245, 215_474, 133_553)
             };
-            let lifting = publish_bridge(
-                cas,
-                &lifting_proposal,
-                lifting_work,
-                lifting_staged,
-                lifting_output,
-            )?;
+            let lifting = if fixed_rate {
+                cas.construct_lc_future_union_bridge(&lifting_proposal, &mut budget()?)?
+            } else {
+                publish_bridge(
+                    cas,
+                    &lifting_proposal,
+                    lifting_work,
+                    lifting_staged,
+                    lifting_output,
+                )?
+            };
             assert_eq!(lifting.claim().direction, 1);
+            lifts.push(lifting.judgment().clone());
         }
         children.push(child);
         child_handles.push(checked.handle().clone());
@@ -1063,6 +1126,7 @@ fn prepare_union_with_selectors(cas: &mut Cas, two_selectors: bool) -> TestResul
             checked_children,
             bridge_paths,
             bridges,
+            lifts,
             bindings,
             cover: Vec::new(),
             authorities: Vec::new(),
@@ -1194,6 +1258,7 @@ fn prepare_union_with_selectors(cas: &mut Cas, two_selectors: bool) -> TestResul
         checked_children,
         bridge_paths,
         bridges,
+        lifts,
         bindings,
         cover,
         authorities,
@@ -1469,6 +1534,351 @@ fn external_clipped_union_constructs_and_replays() -> TestResult {
     exact.work(17, nrz_cas::Location::new("prior external union"))?;
     let receipt = sender.construct_lc_future_union(&request, &mut exact)?;
     assert_eq!(exact.usage().work, 20_352_373);
+    let start = built.expected.start.clone();
+    let end = PiAffine::rational(q(18, 5)?);
+    let window = nrz_cas::enclosure::UnionWindowProposal {
+        start: start.clone(),
+        end: end.clone(),
+        wraps: vec![
+            nrz_cas::enclosure::UnionWrapRange {
+                first: Rational::zero(),
+                last: Rational::one(),
+            },
+            nrz_cas::enclosure::UnionWrapRange {
+                first: Rational::one(),
+                last: q(2, 1)?,
+            },
+        ],
+        cuts: vec![
+            start.clone(),
+            PiAffine {
+                base: q(-9, 1)?,
+                pi: q(4, 1)?,
+            },
+            end.clone(),
+        ],
+        max_copies: 4,
+    };
+    let window_prior = Location::new("prior scoped union window");
+    let mut measured_window = budget()?;
+    measured_window.work(17, window_prior)?;
+    let outer = sender.check_lc_future_union_window(
+        &receipt,
+        &built.expected,
+        &window,
+        nrz_cas::enclosure::UnionWindowClaim::OuterFull,
+        &mut measured_window,
+    )?;
+    let window_work = measured_window.usage().work;
+    assert_eq!(window_work, 37_662_433);
+    for (limit, expected_ok) in [(window_work, true), (window_work - 1, false)] {
+        let mut attempt = Budget::new(Limits {
+            work: limit,
+            ..Limits::blind_cubic()
+        })?;
+        attempt.work(17, window_prior)?;
+        let result = sender.check_lc_future_union_window(
+            &receipt,
+            &built.expected,
+            &window,
+            nrz_cas::enclosure::UnionWindowClaim::OuterFull,
+            &mut attempt,
+        );
+        if expected_ok {
+            result?;
+            assert_eq!(attempt.usage().work, window_work);
+        } else {
+            assert!(matches!(
+                result,
+                Err(Fault {
+                    kind: nrz_cas::FaultKind::Exhausted {
+                        budget: nrz_cas::limits::BudgetKind::Work,
+                        ..
+                    },
+                    ..
+                })
+            ));
+            assert!(attempt.usage().work >= 17);
+        }
+    }
+    for (kind, exact_bytes) in [
+        (nrz_cas::limits::BudgetKind::OutputBytes, 17_321_u64),
+        (
+            nrz_cas::limits::BudgetKind::StagedPayloadBytes,
+            1_468_364_u64,
+        ),
+    ] {
+        for (limit, expected_ok) in [(exact_bytes, true), (exact_bytes - 1, false)] {
+            let mut limits = Limits::blind_cubic();
+            match kind {
+                nrz_cas::limits::BudgetKind::OutputBytes => limits.output_bytes = limit,
+                nrz_cas::limits::BudgetKind::StagedPayloadBytes => {
+                    limits.staged_payload_bytes = limit;
+                }
+                _ => unreachable!(),
+            }
+            let mut attempt = Budget::new(limits)?;
+            attempt.work(17, window_prior)?;
+            let result = sender.check_lc_future_union_window(
+                &receipt,
+                &built.expected,
+                &window,
+                nrz_cas::enclosure::UnionWindowClaim::OuterFull,
+                &mut attempt,
+            );
+            if expected_ok {
+                result?;
+            } else {
+                assert!(matches!(
+                    result,
+                    Err(Fault {
+                        kind: nrz_cas::FaultKind::Exhausted { budget, .. },
+                        ..
+                    }) if budget == kind
+                ));
+                assert!(attempt.usage().work >= 17);
+            }
+        }
+    }
+    assert_eq!(
+        outer.conclusion,
+        nrz_cas::enclosure::CheckedUnionWindowConclusion::OuterFull
+    );
+    let growth = nrz_cas::enclosure::UnionGrowthProposal {
+        window: window.clone(),
+        tail_leaf: 1,
+    };
+    let prior = Location::new("prior scoped union verdict");
+    let mut measured = budget()?;
+    measured.work(17, prior)?;
+    let ray = sender.check_lc_future_union_growth_ray(
+        &receipt,
+        &built.expected,
+        &growth,
+        nrz_cas::enclosure::UnionGrowthClaim::OuterFullRay,
+        &mut measured,
+    )?;
+    let exact_work = measured.usage().work;
+    let mut short_work = Budget::new(Limits {
+        work: exact_work - 1,
+        ..Limits::blind_cubic()
+    })?;
+    short_work.work(17, prior)?;
+    assert!(matches!(
+        sender.check_lc_future_union_growth_ray(
+            &receipt,
+            &built.expected,
+            &growth,
+            nrz_cas::enclosure::UnionGrowthClaim::OuterFullRay,
+            &mut short_work,
+        ),
+        Err(Fault {
+            kind: nrz_cas::FaultKind::Exhausted {
+                budget: nrz_cas::limits::BudgetKind::Work,
+                ..
+            },
+            ..
+        })
+    ));
+    assert!(short_work.usage().work >= 17);
+    assert_eq!(exact_work, 55_478_621);
+    let mut exact_work_budget = Budget::new(Limits {
+        work: exact_work,
+        ..Limits::blind_cubic()
+    })?;
+    exact_work_budget.work(17, prior)?;
+    sender.check_lc_future_union_growth_ray(
+        &receipt,
+        &built.expected,
+        &growth,
+        nrz_cas::enclosure::UnionGrowthClaim::OuterFullRay,
+        &mut exact_work_budget,
+    )?;
+    assert_eq!(exact_work_budget.usage().work, exact_work);
+    for (kind, exact_bytes) in [
+        (nrz_cas::limits::BudgetKind::OutputBytes, 17_321_u64),
+        (
+            nrz_cas::limits::BudgetKind::StagedPayloadBytes,
+            1_468_364_u64,
+        ),
+    ] {
+        for (limit, expected_ok) in [(exact_bytes, true), (exact_bytes - 1, false)] {
+            let mut limits = Limits::blind_cubic();
+            match kind {
+                nrz_cas::limits::BudgetKind::OutputBytes => limits.output_bytes = limit,
+                nrz_cas::limits::BudgetKind::StagedPayloadBytes => {
+                    limits.staged_payload_bytes = limit;
+                }
+                _ => unreachable!(),
+            }
+            let mut attempt = Budget::new(limits)?;
+            attempt.work(17, prior)?;
+            let result = sender.check_lc_future_union_growth_ray(
+                &receipt,
+                &built.expected,
+                &growth,
+                nrz_cas::enclosure::UnionGrowthClaim::OuterFullRay,
+                &mut attempt,
+            );
+            if expected_ok {
+                result?;
+            } else {
+                assert!(matches!(
+                    result,
+                    Err(Fault {
+                        kind: nrz_cas::FaultKind::Exhausted { budget, .. },
+                        ..
+                    }) if budget == kind
+                ));
+                assert!(attempt.usage().work >= 17);
+            }
+        }
+    }
+    assert_eq!(
+        ray.conclusion,
+        nrz_cas::enclosure::CheckedUnionRayConclusion::OuterFullRay
+    );
+    assert_eq!(ray.start, start);
+    assert_eq!(ray.join, end);
+    let mut changed_expected = built.expected.clone();
+    changed_expected.branches.reverse();
+    assert!(
+        sender
+            .check_lc_future_union_window(
+                &receipt,
+                &changed_expected,
+                &window,
+                nrz_cas::enclosure::UnionWindowClaim::OuterFull,
+                &mut budget()?,
+            )
+            .is_err()
+    );
+    let mut short_wrap = window.clone();
+    short_wrap.max_copies = 0;
+    assert!(
+        sender
+            .check_lc_future_union_window(
+                &receipt,
+                &built.expected,
+                &short_wrap,
+                nrz_cas::enclosure::UnionWindowClaim::OuterFull,
+                &mut budget()?,
+            )
+            .is_err()
+    );
+    let mut altered_wrap = window.clone();
+    altered_wrap.wraps[0].first = q(-1, 1)?;
+    assert!(
+        sender
+            .check_lc_future_union_window(
+                &receipt,
+                &built.expected,
+                &altered_wrap,
+                nrz_cas::enclosure::UnionWindowClaim::OuterFull,
+                &mut budget()?,
+            )
+            .is_err()
+    );
+    assert!(
+        sender
+            .check_lc_future_union_window(
+                &receipt,
+                &built.expected,
+                &window,
+                nrz_cas::enclosure::UnionWindowClaim::PhysicalFull { lifts: &[] },
+                &mut budget()?,
+            )
+            .is_err()
+    );
+    let mut disabled = budget()?;
+    disabled.work(17, Location::new("prior unobserved window"))?;
+    let unobserved = sender.check_lc_future_union_window(
+        &receipt,
+        &built.expected,
+        &window,
+        nrz_cas::enclosure::UnionWindowClaim::OuterFull,
+        &mut disabled,
+    )?;
+    let mut disabled_refusal = budget()?;
+    disabled_refusal.work(17, Location::new("prior unobserved window"))?;
+    let refused = sender
+        .check_lc_future_union_window(
+            &receipt,
+            &built.expected,
+            &window,
+            nrz_cas::enclosure::UnionWindowClaim::PhysicalFull { lifts: &[] },
+            &mut disabled_refusal,
+        )
+        .err()
+        .ok_or("missing Lift accepted")?;
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let mut enabled = budget()?;
+    enabled.work(17, Location::new("prior observed window"))?;
+    let mut enabled_refusal = budget()?;
+    enabled_refusal.work(17, Location::new("prior observed window"))?;
+    let (observed, observed_refusal) =
+        tracing::subscriber::with_default(Recorder(Arc::clone(&seen)), || {
+            tracing::callsite::rebuild_interest_cache();
+            let result = sender.check_lc_future_union_window(
+                &receipt,
+                &built.expected,
+                &window,
+                nrz_cas::enclosure::UnionWindowClaim::OuterFull,
+                &mut enabled,
+            );
+            let refusal = sender.check_lc_future_union_window(
+                &receipt,
+                &built.expected,
+                &window,
+                nrz_cas::enclosure::UnionWindowClaim::PhysicalFull { lifts: &[] },
+                &mut enabled_refusal,
+            );
+            (result, refusal)
+        });
+    assert_eq!(unobserved, observed?);
+    assert_eq!(
+        refused.kind,
+        observed_refusal.err().ok_or("Lift accepted")?.kind
+    );
+    assert_eq!(disabled.usage().work, enabled.usage().work);
+    assert_eq!(disabled_refusal.usage().work, enabled_refusal.usage().work);
+    let events: Vec<_> = seen
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .filter(|fields| {
+            fields
+                .get("operation")
+                .is_some_and(|value| value.contains("check finite union window"))
+        })
+        .cloned()
+        .collect();
+    assert_eq!(events.len(), 2);
+    for (fields, outcome) in events.into_iter().zip(["completed", "refused"]) {
+        assert_eq!(fields.len(), 10);
+        assert!(fields["outcome"].contains(outcome));
+        assert!(fields["complete"].contains("true"));
+        assert!(fields["loss"].contains("false"));
+    }
+    assert!(
+        sender
+            .check_lc_future_union_relative_period(
+                &receipt,
+                &built.expected,
+                &nrz_cas::enclosure::UnionRelativePeriodProposal {
+                    fundamental: window,
+                    period: PiAffine {
+                        base: Rational::zero(),
+                        pi: q(2, 1)?,
+                    },
+                    drift: PiAffine::rational(Rational::one()),
+                    windings: vec![Rational::zero(), Rational::one()],
+                },
+                nrz_cas::enclosure::UnionRelativeClaim::OuterFullRay,
+                &mut budget()?,
+            )
+            .is_err()
+    );
     let staged = sender.construct_staged_lc_future_union(
         &StagedUnionConstructionRequest {
             expected: &built.expected,
@@ -1590,7 +2000,7 @@ fn staged_selector_tree_rolls_back_and_replays() -> TestResult {
 )]
 fn two_selector_physical_union_constructs_and_replays() -> TestResult {
     let mut sender = Cas::new(Limits::blind_cubic())?;
-    let built = prepare_union_with_selectors(&mut sender, true)?;
+    let built = prepare_union_with_selectors(&mut sender, true, false, false)?;
     let (selector, range, equalities) = built.secondary.as_ref().ok_or("second selector")?;
     let tree = StagedSelectorTree {
         header: built.header.clone(),
@@ -1694,7 +2104,7 @@ fn two_selector_physical_union_constructs_and_replays() -> TestResult {
     let wire = sender.export_lc_future_union(&receipt, &mut budget()?)?;
     assert_eq!(exact.usage().work, 56_387_004);
     let mut receiver = Cas::new(Limits::blind_cubic())?;
-    let independent = prepare_union_with_selectors(&mut receiver, true)?;
+    let independent = prepare_union_with_selectors(&mut receiver, true, false, false)?;
     let replayed = receiver.check_lc_future_union(&independent.expected, &wire, &mut budget()?)?;
     assert_eq!(
         replayed.claim(&receiver, &mut budget()?)?,
@@ -1706,7 +2116,7 @@ fn two_selector_physical_union_constructs_and_replays() -> TestResult {
 /// Run one isolated four-branch staged attempt with a caller ledger.
 fn four_branch_attempt(limits: Limits, mutation: u8) -> TestResult<(Result<(), Fault>, u64)> {
     let mut sender = Cas::new(Limits::blind_cubic())?;
-    let mut built = prepare_union_with_selectors(&mut sender, true)?;
+    let mut built = prepare_union_with_selectors(&mut sender, true, false, false)?;
     let (selector, range, equalities) = built.secondary.as_ref().ok_or("second selector")?;
     let mut tree = StagedSelectorTree {
         header: built.header.clone(),
@@ -1864,47 +2274,6 @@ fn two_selector_staged_refusals() -> TestResult {
 /// ´test:integration:lc-future-union-staged-layout-outcomes´
 #[test]
 fn staged_union_layout_outcomes() -> TestResult {
-    use std::collections::BTreeMap;
-    use std::sync::{Arc, Mutex};
-    use tracing::field::{Field, Visit};
-    use tracing::span::{Attributes, Id, Record};
-    use tracing::subscriber::Interest;
-    use tracing::{Event, Metadata, Subscriber};
-
-    struct Fields(BTreeMap<String, String>);
-    impl Visit for Fields {
-        fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
-            self.0.insert(field.name().to_owned(), format!("{value:?}"));
-        }
-    }
-    struct Recorder(Arc<Mutex<Vec<BTreeMap<String, String>>>>);
-    impl Subscriber for Recorder {
-        fn register_callsite(&self, metadata: &'static Metadata<'static>) -> Interest {
-            if self.enabled(metadata) {
-                Interest::sometimes()
-            } else {
-                Interest::never()
-            }
-        }
-        fn enabled(&self, metadata: &Metadata<'_>) -> bool {
-            metadata.target() == "nrz::work" && metadata.name() == "nrz.layout"
-        }
-        fn new_span(&self, _: &Attributes<'_>) -> Id {
-            Id::from_u64(1)
-        }
-        fn record(&self, _: &Id, _: &Record<'_>) {}
-        fn record_follows_from(&self, _: &Id, _: &Id) {}
-        fn event(&self, event: &Event<'_>) {
-            let mut fields = Fields(BTreeMap::new());
-            event.record(&mut fields);
-            self.0
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .push(fields.0);
-        }
-        fn enter(&self, _: &Id) {}
-        fn exit(&self, _: &Id) {}
-    }
     let seen = Arc::new(Mutex::new(Vec::new()));
     tracing::subscriber::with_default(Recorder(Arc::clone(&seen)), || -> TestResult {
         tracing::callsite::rebuild_interest_cache();
@@ -1956,5 +2325,397 @@ fn staged_union_layout_outcomes() -> TestResult {
             assert!(fields[name].contains(value), "{name}: {}", fields[name]);
         }
     }
+    Ok(())
+}
+
+/// A fixed-rate complete union has a checked recurring outer gap.
+/// ´test:integration:lc-future-union-relative-recurring-gap´
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one authenticated source proves the period and its resource neighbours"
+)]
+fn fixed_rate_union_gap_recurs() -> TestResult {
+    let mut cas = Cas::new(Limits::blind_cubic())?;
+    let built = prepare_union_with_selectors(&mut cas, false, true, false)?;
+    let bindings: Vec<_> = built
+        .bindings
+        .iter()
+        .map(|bytes| UnionRootBranchBinding::Own(bytes))
+        .collect();
+    let evidence: Vec<_> = built
+        .bridges
+        .iter()
+        .enumerate()
+        .map(|(index, bridge)| {
+            Ok(UnionBridgeEvidence {
+                child: u32::try_from(index)?,
+                claim: bridge.claim().clone(),
+                transcript: bridge.transcript(),
+                paths: bridge.references(),
+            })
+        })
+        .collect::<Result<_, std::num::TryFromIntError>>()?;
+    let authority_refs: Vec<_> = built.authorities.iter().collect();
+    let selector_refs: Vec<_> = built.selectors.iter().collect();
+    let receipt = cas.construct_lc_future_union(
+        &UnionConstructionRequest {
+            expected: &built.expected,
+            children: &built.children,
+            root_bindings: &bindings,
+            bridges: &evidence,
+            cover: &built.cover,
+            cover_authorities: &authority_refs,
+            selector_facts: &selector_refs,
+        },
+        &mut budget()?,
+    )?;
+    assert_eq!(receipt.claim(&cas, &mut budget()?)?, &built.expected);
+    let start = built.expected.start.clone();
+    let period = PiAffine {
+        base: Rational::zero(),
+        pi: q(2, 1)?,
+    };
+    let end = PiAffine {
+        base: start.base.clone(),
+        pi: q(2, 1)?,
+    };
+    let fundamental = nrz_cas::enclosure::UnionWindowProposal {
+        start: start.clone(),
+        end: end.clone(),
+        wraps: vec![
+            nrz_cas::enclosure::UnionWrapRange {
+                first: Rational::zero(),
+                last: Rational::one(),
+            },
+            nrz_cas::enclosure::UnionWrapRange {
+                first: Rational::one(),
+                last: q(2, 1)?,
+            },
+        ],
+        cuts: vec![
+            start,
+            PiAffine {
+                base: q(-1, 1)?,
+                pi: q(2, 1)?,
+            },
+            PiAffine {
+                base: Rational::zero(),
+                pi: q(2, 1)?,
+            },
+            PiAffine {
+                base: q(-6, 1)?,
+                pi: q(4, 1)?,
+            },
+            PiAffine {
+                base: q(3, 1)?,
+                pi: q(2, 1)?,
+            },
+            end,
+        ],
+        max_copies: 4,
+    };
+    let proposal = nrz_cas::enclosure::UnionRelativePeriodProposal {
+        fundamental,
+        period,
+        drift: PiAffine::rational(Rational::one()),
+        windings: vec![Rational::zero(), Rational::zero()],
+    };
+    let prior = Location::new("prior relative union verdict");
+    let mut measured = budget()?;
+    measured.work(17, prior)?;
+    let checked = cas.check_lc_future_union_relative_period(
+        &receipt,
+        &built.expected,
+        &proposal,
+        nrz_cas::enclosure::UnionRelativeClaim::RecurringOuterGap {
+            witness: nrz_cas::enclosure::UnionGapSelector::Singleton(0),
+        },
+        &mut measured,
+    )?;
+    assert_eq!(checked.start, built.expected.start);
+    assert_eq!(checked.period, proposal.period);
+    assert!(matches!(
+        checked.conclusion,
+        nrz_cas::enclosure::CheckedRelativeConclusion::InfinitePhysicalHorizon(
+            nrz_cas::enclosure::CheckedUnionGap::Singleton { at, phase }
+        ) if at == built.expected.start && phase == PiAffine::rational(Rational::zero())
+    ));
+    let exact_work = measured.usage().work;
+    assert_eq!(exact_work, 76_336_289);
+    for (limit, expected_ok) in [(exact_work, true), (exact_work - 1, false)] {
+        let mut attempt = Budget::new(Limits {
+            work: limit,
+            ..Limits::blind_cubic()
+        })?;
+        attempt.work(17, prior)?;
+        let result = cas.check_lc_future_union_relative_period(
+            &receipt,
+            &built.expected,
+            &proposal,
+            nrz_cas::enclosure::UnionRelativeClaim::RecurringOuterGap {
+                witness: nrz_cas::enclosure::UnionGapSelector::Singleton(0),
+            },
+            &mut attempt,
+        );
+        if expected_ok {
+            result?;
+            assert_eq!(attempt.usage().work, exact_work);
+        } else {
+            assert!(matches!(
+                result,
+                Err(Fault {
+                    kind: nrz_cas::FaultKind::Exhausted {
+                        budget: nrz_cas::limits::BudgetKind::Work,
+                        ..
+                    },
+                    ..
+                })
+            ));
+            assert!(attempt.usage().work >= 17);
+        }
+    }
+    for (kind, exact_bytes) in [
+        (nrz_cas::limits::BudgetKind::OutputBytes, 16_456_u64),
+        (
+            nrz_cas::limits::BudgetKind::StagedPayloadBytes,
+            1_433_648_u64,
+        ),
+    ] {
+        for (limit, expected_ok) in [(exact_bytes, true), (exact_bytes - 1, false)] {
+            let mut limits = Limits::blind_cubic();
+            match kind {
+                nrz_cas::limits::BudgetKind::OutputBytes => limits.output_bytes = limit,
+                nrz_cas::limits::BudgetKind::StagedPayloadBytes => {
+                    limits.staged_payload_bytes = limit;
+                }
+                _ => unreachable!(),
+            }
+            let mut attempt = Budget::new(limits)?;
+            attempt.work(17, prior)?;
+            let result = cas.check_lc_future_union_relative_period(
+                &receipt,
+                &built.expected,
+                &proposal,
+                nrz_cas::enclosure::UnionRelativeClaim::RecurringOuterGap {
+                    witness: nrz_cas::enclosure::UnionGapSelector::Singleton(0),
+                },
+                &mut attempt,
+            );
+            if expected_ok {
+                result?;
+            } else {
+                assert!(matches!(
+                    result,
+                    Err(Fault {
+                        kind: nrz_cas::FaultKind::Exhausted { budget, .. },
+                        ..
+                    }) if budget == kind
+                ));
+                assert!(attempt.usage().work >= 17);
+            }
+        }
+    }
+    let mut changed_period = proposal.clone();
+    changed_period.period.pi = Rational::one();
+    assert!(
+        cas.check_lc_future_union_relative_period(
+            &receipt,
+            &built.expected,
+            &changed_period,
+            nrz_cas::enclosure::UnionRelativeClaim::RecurringOuterGap {
+                witness: nrz_cas::enclosure::UnionGapSelector::Singleton(0),
+            },
+            &mut budget()?,
+        )
+        .is_err()
+    );
+    let mut changed_drift = proposal.clone();
+    changed_drift.drift = PiAffine::rational(Rational::zero());
+    assert!(
+        cas.check_lc_future_union_relative_period(
+            &receipt,
+            &built.expected,
+            &changed_drift,
+            nrz_cas::enclosure::UnionRelativeClaim::RecurringOuterGap {
+                witness: nrz_cas::enclosure::UnionGapSelector::Singleton(0),
+            },
+            &mut budget()?,
+        )
+        .is_err()
+    );
+    let mut unresolved_period = proposal.clone();
+    unresolved_period.period = PiAffine {
+        base: q(-6283, 2000)?,
+        pi: Rational::one(),
+    };
+    assert!(matches!(
+        cas.check_lc_future_union_relative_period(
+            &receipt,
+            &built.expected,
+            &unresolved_period,
+            nrz_cas::enclosure::UnionRelativeClaim::RecurringOuterGap {
+                witness: nrz_cas::enclosure::UnionGapSelector::Singleton(0),
+            },
+            &mut budget()?,
+        ),
+        Err(Fault {
+            kind: nrz_cas::FaultKind::Invalid(nrz_cas::InvalidCode::PendingPremise),
+            ..
+        })
+    ));
+    assert!(
+        cas.check_lc_future_union_relative_period(
+            &receipt,
+            &built.expected,
+            &proposal,
+            nrz_cas::enclosure::UnionRelativeClaim::OuterFullRay,
+            &mut budget()?,
+        )
+        .is_err()
+    );
+    assert!(
+        cas.check_lc_future_union_relative_period(
+            &receipt,
+            &built.expected,
+            &proposal,
+            nrz_cas::enclosure::UnionRelativeClaim::PhysicalFullRay { lifts: &[] },
+            &mut budget()?,
+        )
+        .is_err()
+    );
+    Ok(())
+}
+
+/// A zero-width future branch leaves a recurring circular gap.
+/// ´test:integration:lc-future-union-zero-width-recurring-gap´
+#[expect(
+    clippy::too_many_lines,
+    reason = "authenticated source and whole-ray refusals share one fixture"
+)]
+#[test]
+fn zero_width_branch_gap_recurs() -> TestResult {
+    let mut cas = Cas::new(Limits::blind_cubic())?;
+    let built = prepare_union_with_selectors(&mut cas, false, true, true)?;
+    let bindings: Vec<_> = built
+        .bindings
+        .iter()
+        .map(|bytes| UnionRootBranchBinding::Own(bytes))
+        .collect();
+    let evidence: Vec<_> = built
+        .bridges
+        .iter()
+        .enumerate()
+        .map(|(index, bridge)| {
+            Ok(UnionBridgeEvidence {
+                child: u32::try_from(index)?,
+                claim: bridge.claim().clone(),
+                transcript: bridge.transcript(),
+                paths: bridge.references(),
+            })
+        })
+        .collect::<Result<_, std::num::TryFromIntError>>()?;
+    let authority_refs: Vec<_> = built.authorities.iter().collect();
+    let selector_refs: Vec<_> = built.selectors.iter().collect();
+    let receipt = cas.construct_lc_future_union(
+        &UnionConstructionRequest {
+            expected: &built.expected,
+            children: &built.children,
+            root_bindings: &bindings,
+            bridges: &evidence,
+            cover: &built.cover,
+            cover_authorities: &authority_refs,
+            selector_facts: &selector_refs,
+        },
+        &mut budget()?,
+    )?;
+    let FutureRaySource::Timing(source, _) = &built.expected.children[0].branches[0].source else {
+        return Err("timing child".into());
+    };
+    assert_eq!(source.initial, [Rational::zero(), Rational::zero()]);
+    assert_eq!(built.lifts.len(), 2);
+    let start = built.expected.start.clone();
+    let period = PiAffine {
+        base: Rational::zero(),
+        pi: q(2, 1)?,
+    };
+    let end = PiAffine {
+        base: start.base.clone(),
+        pi: q(2, 1)?,
+    };
+    let fundamental = nrz_cas::enclosure::UnionWindowProposal {
+        start: start.clone(),
+        end: end.clone(),
+        wraps: vec![
+            nrz_cas::enclosure::UnionWrapRange {
+                first: Rational::zero(),
+                last: Rational::one(),
+            },
+            nrz_cas::enclosure::UnionWrapRange {
+                first: Rational::one(),
+                last: q(2, 1)?,
+            },
+        ],
+        cuts: vec![
+            start,
+            PiAffine {
+                base: Rational::zero(),
+                pi: q(2, 1)?,
+            },
+            PiAffine {
+                base: q(-6, 1)?,
+                pi: q(4, 1)?,
+            },
+            PiAffine {
+                base: q(3, 1)?,
+                pi: q(2, 1)?,
+            },
+            end,
+        ],
+        max_copies: 4,
+    };
+    let proposal = nrz_cas::enclosure::UnionRelativePeriodProposal {
+        fundamental,
+        period,
+        drift: PiAffine::rational(Rational::one()),
+        windings: vec![Rational::zero(), Rational::zero()],
+    };
+    let checked = cas.check_lc_future_union_relative_period(
+        &receipt,
+        &built.expected,
+        &proposal,
+        nrz_cas::enclosure::UnionRelativeClaim::RecurringOuterGap {
+            witness: nrz_cas::enclosure::UnionGapSelector::Singleton(0),
+        },
+        &mut budget()?,
+    )?;
+    assert!(matches!(
+        checked.conclusion,
+        nrz_cas::enclosure::CheckedRelativeConclusion::InfinitePhysicalHorizon(
+            nrz_cas::enclosure::CheckedUnionGap::Singleton { .. }
+        )
+    ));
+    assert!(
+        cas.check_lc_future_union_relative_period(
+            &receipt,
+            &built.expected,
+            &proposal,
+            nrz_cas::enclosure::UnionRelativeClaim::OuterFullRay,
+            &mut budget()?,
+        )
+        .is_err()
+    );
+    assert!(
+        cas.check_lc_future_union_relative_period(
+            &receipt,
+            &built.expected,
+            &proposal,
+            nrz_cas::enclosure::UnionRelativeClaim::PhysicalFullRay {
+                lifts: &built.lifts,
+            },
+            &mut budget()?,
+        )
+        .is_err()
+    );
     Ok(())
 }

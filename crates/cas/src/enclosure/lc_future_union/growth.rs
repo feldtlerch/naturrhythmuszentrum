@@ -126,10 +126,6 @@ impl PendingOuterTail {
     }
 
     /// Borrow the first proved outer-full time.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "cited only by the pending union receipt owner")
-    )]
     pub(crate) const fn begin(&self) -> &PiAffine {
         &self.begin
     }
@@ -139,10 +135,6 @@ impl PendingOuterTail {
 ///
 /// # Errors
 /// Refuses a proposed sufficient start before the original question begins.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "cited only by the pending union receipt owner")
-)]
 pub(crate) fn check_tail_after_root(
     tail: &PendingOuterTail,
     root_start: &PiAffine,
