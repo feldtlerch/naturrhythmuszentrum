@@ -8,9 +8,14 @@ mod enclosure;
 mod index;
 mod integer_tuples;
 pub use integer_tuples::IntegerTupleDomain;
+mod pi_forward_cut;
 mod pi_horizon;
 mod pi_interval;
 mod pi_zero;
+pub use pi_forward_cut::{
+    ForwardArcEndpoint, ForwardCutDisposition, ForwardCutEnd, ForwardCutRelation,
+    ForwardEndpointCut, PiForwardCutArc, PiForwardCutCover, ReciprocalRootEndpoint,
+};
 pub use pi_horizon::{PiHorizonValue, PiWidthHorizon};
 pub use pi_interval::{PiAffineEndpoint, PiIntervalArc, PiIntervalCover};
 pub use pi_zero::{PiZeroBox, PiZeroFamily, PiZeroTail};

@@ -328,6 +328,10 @@ pub use exact_constant::{
     ConstantIdentity, ConstantIdentityKind, ExactConstant, PositiveConstant, PreparedConstant,
 };
 pub use graph::{Cas, Handle, LogicalId, Reference};
+pub use lattice::{
+    ForwardArcEndpoint, ForwardCutDisposition, ForwardCutEnd, ForwardCutRelation,
+    ForwardEndpointCut, PiForwardCutArc, PiForwardCutCover, ReciprocalRootEndpoint,
+};
 pub use number::Rational;
 pub use trig::allocation::{
     CheckedSincosWidth, SincosBinaryFormat, SincosWidthCheckpoint, SincosWidthClaim,
