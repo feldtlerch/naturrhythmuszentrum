@@ -132,11 +132,9 @@ impl<P: Scalar + 'static> LcForwardProjection<P> {
     ) -> Result<Self, LcProjectionError> {
         let before = budget.usage();
         budget.work(1, AT)?;
-        if context.revision() != pi.arithmetic_revision() {
-            return Err(LcProjectionError::Revision);
-        }
+        check_revision(context, pi.arithmetic_revision())?;
         let count = count(&cover, budget)?;
-        let bytes = payload::<P>(count, budget)?;
+        let bytes = payload::<P>(count, cover.uses_root_cuts(), budget)?;
         let retained = bytes
             .saturating_add(cover.retained_payload_bytes())
             .saturating_add(cover.relation().retained_payload_bytes())
@@ -156,7 +154,7 @@ impl<P: Scalar + 'static> LcForwardProjection<P> {
         })))
     }
 
-    /// Original complete exact relation and certified covering family.
+    /// Original exact relation and complete candidate family, including unresolved faces.
     #[must_use]
     pub fn cover(&self) -> &LcForwardCover {
         &self.0.cover
@@ -193,6 +191,17 @@ impl<P: Scalar + 'static> LcForwardProjection<P> {
     }
 }
 
+/// Compare the shared constant's arithmetic evidence before allocating any candidate.
+const fn check_revision(
+    context: &ArithmeticContext,
+    supplied: u32,
+) -> Result<(), LcProjectionError> {
+    if context.revision() != supplied {
+        return Err(LcProjectionError::Revision);
+    }
+    Ok(())
+}
+
 /// Exact index subtraction determines the complete finite materialization size.
 fn count(cover: &LcForwardCover, budget: &mut Budget) -> Result<usize, LcProjectionError> {
     let width = cover.cycles()[1]
@@ -208,20 +217,49 @@ fn count(cover: &LcForwardCover, budget: &mut Budget) -> Result<usize, LcProject
 }
 
 /// Preflight the complete native allocation and conservative exact rational arc payload.
-fn payload<P: Scalar>(count: usize, budget: &mut Budget) -> Result<u64, LcProjectionError> {
+fn payload<P: Scalar>(
+    count: usize,
+    roots: bool,
+    budget: &mut Budget,
+) -> Result<u64, LcProjectionError> {
     let count = u64::try_from(count).map_err(|_| LcProjectionError::Capacity)?;
+    // Five outer rationals plus two boxed substitutions of at most five rationals
+    // each. Outer tags can instead duplicate two affine coefficients per end.
+    let limb_count = if roots { 30 } else { 10 };
     let limbs = budget
         .limits()
         .component_bits
         .div_ceil(8)
-        .saturating_mul(10);
+        .saturating_mul(limb_count);
     let per_arc = u64::try_from(size_of::<LcNumericalArc<P>>())
         .map_err(|_| LcProjectionError::Capacity)?
         .saturating_add(limbs)
-        .saturating_add(2_048);
+        .saturating_add(if roots {
+            2_048 + size_of::<nrz_bindings::readings::algebra::lattice::PiForwardCutArc>() as u64
+        } else {
+            2_048
+        });
     let bytes = count.saturating_mul(per_arc).saturating_add(1_024);
     budget.check(BudgetKind::OutputBytes, bytes, AT)?;
     budget.check(BudgetKind::StagedPayloadBytes, bytes, AT)?;
     budget.work(count, AT)?;
     Ok(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ArithmeticContext, LcProjectionError, check_revision};
+
+    /// Mutate only the input evidence at the same admission boundary as construction.
+    /// ´test:unit:wrong-forward-arithmetic-revision´
+    #[test]
+    fn wrong_forward_arithmetic_revision() -> Result<(), nrz_scalar::ArithmeticFailure> {
+        let context = ArithmeticContext::new()?;
+        assert!(check_revision(&context, context.revision()).is_ok());
+        assert!(matches!(
+            check_revision(&context, context.revision().wrapping_add(1)),
+            Err(LcProjectionError::Revision)
+        ));
+        Ok(())
+    }
 }

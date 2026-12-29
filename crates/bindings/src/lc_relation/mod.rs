@@ -89,7 +89,9 @@ pub use waveform::{
 };
 
 pub use forward::{
-    LcBoxForwardCover, LcCertainty, LcDeterminacy, LcForwardArc, LcForwardCover, LcPhaseEndpoint,
+    ForwardArcEndpoint, ForwardCutDisposition, ForwardCutEnd, ForwardCutRelation,
+    ForwardEndpointCut, LcBoxForwardCover, LcCertainty, LcDeterminacy, LcForwardArc,
+    LcForwardCover, LcPhaseEndpoint, ReciprocalRootEndpoint,
 };
 pub use interval::LcInterval;
 pub use pairs::{

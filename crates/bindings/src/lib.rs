@@ -125,15 +125,16 @@ pub use error::UnitError;
 pub use evidence::{CheckedDeclarations, SnapshotError, SnapshotId};
 pub use kind::{CountDomain, Kind, UncertaintyMode};
 pub use lc_relation::{
-    LcAffineFutureRay, LcAliasCover, LcAliasLattice, LcAliasWitness, LcAmplitudeCover,
-    LcAmplitudeParameters, LcAmplitudeSamples, LcAmplitudeWitness, LcBoxForwardCover, LcBranch,
-    LcBranchObligation, LcCalibratedElements, LcCalibratedElementsCover,
-    LcCalibratedElementsParameters, LcCalibratedElementsWitness, LcCalibratedForwardCover,
-    LcCalibratedForwardWitness, LcCalibratedFuture, LcCapacitanceCover, LcCapacitanceParameters,
-    LcCertainty, LcClockCover, LcClockParameters, LcClockPhaseCover, LcClockPhaseParameters,
-    LcClockPhaseWitness, LcClockRefinement, LcClockRefinementInputs, LcClockRefinementState,
-    LcClockRefinementSuccess, LcClockWitness, LcConsistency, LcDeterminacy, LcElementCover,
-    LcElementParameters, LcElementSamples, LcElementWitness, LcEnergyCover,
+    ForwardArcEndpoint, ForwardCutDisposition, ForwardCutEnd, ForwardCutRelation,
+    ForwardEndpointCut, LcAffineFutureRay, LcAliasCover, LcAliasLattice, LcAliasWitness,
+    LcAmplitudeCover, LcAmplitudeParameters, LcAmplitudeSamples, LcAmplitudeWitness,
+    LcBoxForwardCover, LcBranch, LcBranchObligation, LcCalibratedElements,
+    LcCalibratedElementsCover, LcCalibratedElementsParameters, LcCalibratedElementsWitness,
+    LcCalibratedForwardCover, LcCalibratedForwardWitness, LcCalibratedFuture, LcCapacitanceCover,
+    LcCapacitanceParameters, LcCertainty, LcClockCover, LcClockParameters, LcClockPhaseCover,
+    LcClockPhaseParameters, LcClockPhaseWitness, LcClockRefinement, LcClockRefinementInputs,
+    LcClockRefinementState, LcClockRefinementSuccess, LcClockWitness, LcConsistency, LcDeterminacy,
+    LcElementCover, LcElementParameters, LcElementSamples, LcElementWitness, LcEnergyCover,
     LcEnergyOnlyCalibrationCover, LcEnergyOnlyCover, LcEnergyOnlyParameters, LcEnergyOnlySamples,
     LcEnergyOnlyWitness, LcEnergySamples, LcEnergyWitness, LcForwardArc, LcForwardCover,
     LcFreeDirection, LcHorizon, LcHorizonCoordinate, LcHorizonValue, LcImpossible, LcInput,
@@ -155,6 +156,7 @@ pub use lc_relation::{
     LcTimingCover, LcTimingOuterCover, LcUnresolvedBranches, LcValues, LcWaveformBinding,
     LcWaveformDeclaration, LcWaveformDeclarationToken, LcWaveformEmbedding, LcWaveformOccurrence,
     LcWaveformPosition, LcWaveformRatioCheck, LcWaveformRole, LcWitness, LcZeroTimes,
+    ReciprocalRootEndpoint,
 };
 pub use measure::{Conversion, Measure, Scale};
 pub use numerical_input::{

@@ -65,7 +65,14 @@ pub(in crate::loan) fn inventory_question(
         lower: Rational::parse("31/10", budget)?,
         upper: Rational::parse("22/7", budget)?,
     };
-    Ok(relation.forward_cover(time, cycles, &pi, budget)?)
+    Ok(relation.forward_cover(
+        time,
+        cycles,
+        [Rational::parse("1/4", budget)?, Rational::one()],
+        &pi,
+        0,
+        budget,
+    )?)
 }
 /// Fresh native roles never substitute for the retained original mathematical question.
 pub(super) fn setup<P: Scalar + 'static>()

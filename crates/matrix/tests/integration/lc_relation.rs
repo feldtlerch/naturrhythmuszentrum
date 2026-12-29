@@ -4,6 +4,7 @@
 mod finite_union;
 mod pairs;
 mod refusals;
+mod roots;
 mod support;
 mod time;
 
@@ -51,7 +52,10 @@ fn forward<P: Scalar + 'static>() -> TestResult {
         assert_eq!(arc.exact().index(), &number("0")?);
     }
     let exact = cover(["2", "2"], [0, 1])?;
-    assert_eq!(exact.lifted(), &[number("2")?, number("8")?]);
+    assert_eq!(
+        exact.lifted().each_ref().map(|e| e.rational()),
+        [Some(&number("2")?), Some(&number("8")?)]
+    );
     let native = LcForwardProjection::new(
         exact,
         pi,
@@ -123,14 +127,16 @@ fn lc_relation_forward_complete_cycle_range() -> TestResult {
     let exact = original.forward_cover(
         support::input(Q::Time(0), ["0", "0"])?,
         [number("-1")?, number("0")?],
+        [number("1/4")?, number("1")?],
         &support::pi_certificate()?,
+        0,
         &mut ledger()?,
     )?;
     assert_eq!(exact.cycles(), &[number("-1")?, number("0")?]);
     let final_arc = exact.arc(number("0")?, &mut ledger()?)?;
     assert_eq!(
         final_arc.endpoints().0.coefficients(),
-        (&number("0")?, &number("0")?)
+        Some((&number("0")?, &number("0")?))
     );
     assert!(final_arc.upper_included());
     Ok(())

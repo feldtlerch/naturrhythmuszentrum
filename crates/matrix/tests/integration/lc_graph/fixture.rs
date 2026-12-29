@@ -157,7 +157,14 @@ fn question(budget: &mut Budget) -> Result<LcForwardCover> {
         lower: Rational::parse("31/10", budget)?,
         upper: Rational::parse("22/7", budget)?,
     };
-    Ok(relation.forward_cover(time, cycles, &pi, budget)?)
+    Ok(relation.forward_cover(
+        time,
+        cycles,
+        [Rational::parse("1/4", budget)?, Rational::one()],
+        &pi,
+        0,
+        budget,
+    )?)
 }
 
 /// Portable bindings evidence is constructed from independently declared equivalent public originals.

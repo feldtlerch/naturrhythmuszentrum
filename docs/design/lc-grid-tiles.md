@@ -22,7 +22,7 @@ Answering one box over the whole L range costs 231 microseconds and 70,369 Work 
 
 **Observation (Rational-square admission defect)** · `obs:nrz:lc-grid-square-refusal`
 
-`LcRelation::forward_cover` returns `LcRelationError::Projection` when either extremal L*C product lacks a rational square root. Its private `inverse_root` in `crates/bindings/src/lc_relation/forward/rectangle.rs` constructs the exact positive root, then requires `as_rational()` before taking its reciprocal. A generic positive L by C grid is therefore refused almost everywhere by this adapter, despite the mathematical frequency being defined. The rational extremal-rate restriction is explicit in (`rule:nrz:lc-relation-forward-implementation`). This domain restriction and the repeated exact work of (`obs:nrz:lc-grid-forward-cost`) are separate defects: speeding up the square-only path does not supply general positive LC evaluation.
+The original independent rectangle required both extremal product roots to simplify to rationals. The signed forward adapter now retains reciprocal-root expressions under (`rule:nrz:lc-relation-forward-implementation`). The repeated exact work of (`obs:nrz:lc-grid-forward-cost`) remains a separate grid obligation.
 
 ## Shared indexed evaluation and finite tiles · `sec:nrz:lc-grid-tile-contract`
 

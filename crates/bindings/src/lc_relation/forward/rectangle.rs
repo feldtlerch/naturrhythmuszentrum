@@ -8,16 +8,16 @@ use crate::{Budget, LcInterval};
 use std::cmp::Ordering;
 
 /// Every admitted input is either one of these independent supports or positive energy.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(super) struct Rectangle {
     /// Exact positive inductance interval.
     inductance: [Rational; 2],
     /// Exact positive capacitance interval.
     capacitance: [Rational; 2],
     /// Original finite initial-phase interval on the declared lift.
-    phase: [Rational; 2],
-    /// Complete positive rate image of the element product, with rational extrema.
-    rate: [Rational; 2],
+    pub(super) phase: [Rational; 2],
+    /// Attained positive product extrema in increasing order.
+    pub(super) product: [Rational; 2],
     /// One exact positive energy satisfying every supplied energy bound.
     energy: Rational,
 }
@@ -51,10 +51,6 @@ impl Rectangle {
             inductance[0].mul(&capacitance[0], budget)?,
             inductance[1].mul(&capacitance[1], budget)?,
         ];
-        let rate = [
-            inverse_root(&product[1], budget)?,
-            inverse_root(&product[0], budget)?,
-        ];
         let energy = energy.map_or_else(Rational::one, |range| range[1].clone());
         if energy.is_negative() || energy.is_zero() {
             return Err(LcRelationError::Projection);
@@ -63,20 +59,28 @@ impl Rectangle {
             inductance,
             capacitance,
             phase,
-            rate,
+            product,
             energy,
         })
     }
 
-    /// Positive multiplication and independent phase addition give the complete interval image.
+    /// Increasing time and decreasing reciprocal root select each signed corner.
     pub(super) fn lifted(
         &self,
         time: &[Rational; 2],
         budget: &mut Budget,
-    ) -> Result<[Rational; 2], LcRelationError> {
+    ) -> Result<[nrz_cas::lattice::ReciprocalRootEndpoint; 2], LcRelationError> {
+        let endpoint = |i: usize, j: usize, budget: &mut Budget| {
+            nrz_cas::lattice::ReciprocalRootEndpoint::check(
+                self.phase[i].clone(),
+                time[i].clone(),
+                self.product[j].clone(),
+                budget,
+            )
+        };
         Ok([
-            self.phase[0].add(&self.rate[0].mul(&time[0], budget)?, budget)?,
-            self.phase[1].add(&self.rate[1].mul(&time[1], budget)?, budget)?,
+            endpoint(0, usize::from(!time[0].is_negative()), budget)?,
+            endpoint(1, usize::from(time[1].is_negative()), budget)?,
         ])
     }
 
@@ -87,14 +91,26 @@ impl Rectangle {
         phase: Rational,
         budget: &mut Budget,
     ) -> Result<LcValues, LcRelationError> {
-        for (value, range) in [(&rate, &self.rate), (&phase, &self.phase)] {
-            if value.compare(&range[0], budget)? == Ordering::Less
-                || value.compare(&range[1], budget)? == Ordering::Greater
-            {
-                return Err(LcRelationError::Containment);
-            }
+        if rate.is_negative()
+            || rate.is_zero()
+            || phase.compare(&self.phase[0], budget)? == Ordering::Less
+            || phase.compare(&self.phase[1], budget)? == Ordering::Greater
+        {
+            return Err(LcRelationError::Containment);
         }
-        let product = Rational::one().div(&rate.pow(2, budget)?, budget)?;
+        let square = rate.pow(2, budget)?;
+        if square
+            .mul(&self.product[0], budget)?
+            .compare(&Rational::one(), budget)?
+            == Ordering::Greater
+            || square
+                .mul(&self.product[1], budget)?
+                .compare(&Rational::one(), budget)?
+                == Ordering::Less
+        {
+            return Err(LcRelationError::Containment);
+        }
+        let product = Rational::one().div(&square, budget)?;
         let proposed = product.div(&self.capacitance[1], budget)?;
         let inductance = if proposed.compare(&self.inductance[0], budget)? == Ordering::Less {
             self.inductance[0].clone()
@@ -119,13 +135,13 @@ impl Rectangle {
         })
     }
 
-    /// Conservative exact ownership includes every derived rate endpoint.
+    /// Conservative exact ownership includes every derived product endpoint.
     pub(super) fn bytes(&self) -> u64 {
         self.inductance
             .iter()
             .chain(&self.capacitance)
             .chain(&self.phase)
-            .chain(&self.rate)
+            .chain(&self.product)
             .chain(std::iter::once(&self.energy))
             .fold(256_u64, |bytes, value| {
                 bytes.saturating_add(storage::rational(value))
@@ -194,13 +210,6 @@ pub(super) fn intersect(
         return Err(LcRelationError::Projection);
     }
     Ok(left)
-}
-
-/// Existing positive-root normalization must establish rational extrema for this closed adapter.
-fn inverse_root(value: &Rational, budget: &mut Budget) -> Result<Rational, LcRelationError> {
-    let root = root(value.clone(), budget)?;
-    let rational = root.as_rational().ok_or(LcRelationError::Projection)?;
-    Ok(Rational::one().div(rational, budget)?)
 }
 
 /// Positive exact square roots retain the CAS strict real domain.

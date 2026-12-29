@@ -122,31 +122,51 @@ fn cover_bounds(
     ];
     let live = rational_bytes(product.iter());
     budget.with_retained_payload(live, AT, |budget| {
-        if bracket[0].is_negative()
-            || bracket[0].is_zero()
-            || bracket[0].compare(&bracket[1], budget)? == Ordering::Greater
-            || bracket[0].pow(2, budget)?.compare(&product[0], budget)? == Ordering::Greater
-            || bracket[1].pow(2, budget)?.compare(&product[1], budget)? == Ordering::Less
-        {
-            return Err(LcRelationError::Projection);
-        }
-        let rate = [
-            Rational::one().div(&bracket[1], budget)?,
-            Rational::one().div(&bracket[0], budget)?,
-        ];
-        let live = rational_bytes(rate.iter());
-        budget.with_retained_payload(live, AT, |budget| {
-            let products = four_products(&rate, times, budget)?;
-            let live = rational_bytes(products.iter());
-            let lifted = budget.with_retained_payload(live, AT, |budget| {
-                let (minimum, maximum) = extrema(&products, budget)?;
-                Ok::<_, LcRelationError>([
-                    phase[0].add(minimum, budget)?,
-                    phase[1].add(maximum, budget)?,
-                ])
-            })?;
-            Ok((rate, lifted))
-        })
+        validate(&product, bracket, budget)?;
+        signed_bounds(phase, times, bracket, budget)
+    })
+}
+
+/// Authenticate a standalone box or a rational floor cover without a cut owner.
+pub(super) fn validate(
+    product: &[Rational; 2],
+    bracket: &[Rational; 2],
+    budget: &mut Budget,
+) -> Result<(), LcRelationError> {
+    if bracket[0].is_negative()
+        || bracket[0].is_zero()
+        || bracket[0].compare(&bracket[1], budget)? == Ordering::Greater
+        || bracket[0].pow(2, budget)?.compare(&product[0], budget)? == Ordering::Greater
+        || bracket[1].pow(2, budget)?.compare(&product[1], budget)? == Ordering::Less
+    {
+        return Err(LcRelationError::Projection);
+    }
+    Ok(())
+}
+
+/// All four signed corners supply outer evidence before candidate enumeration.
+pub(super) fn signed_bounds(
+    phase: &[Rational; 2],
+    times: &[Rational; 2],
+    bracket: &[Rational; 2],
+    budget: &mut Budget,
+) -> Result<([Rational; 2], [Rational; 2]), LcRelationError> {
+    let rate = [
+        Rational::one().div(&bracket[1], budget)?,
+        Rational::one().div(&bracket[0], budget)?,
+    ];
+    let live = rational_bytes(rate.iter());
+    budget.with_retained_payload(live, AT, |budget| {
+        let products = four_products(&rate, times, budget)?;
+        let live = rational_bytes(products.iter());
+        let lifted = budget.with_retained_payload(live, AT, |budget| {
+            let (minimum, maximum) = extrema(&products, budget)?;
+            Ok::<_, LcRelationError>([
+                phase[0].add(minimum, budget)?,
+                phase[1].add(maximum, budget)?,
+            ])
+        })?;
+        Ok((rate, lifted))
     })
 }
 

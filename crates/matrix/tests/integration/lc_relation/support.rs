@@ -77,7 +77,9 @@ pub(super) fn cover(time: [&str; 2], cycles: [i64; 2]) -> TestResult<LcForwardCo
     Ok(relation(inputs()?)?.forward_cover(
         input(Q::Time(0), time)?,
         [integer(cycles[0])?, integer(cycles[1])?],
+        [number("1/4")?, number("1")?],
         &pi_certificate()?,
+        0,
         &mut ledger()?,
     )?)
 }

@@ -79,8 +79,14 @@ fn fixture_with_intervals(intervals: [[&str; 2]; 5], budget: &mut Budget) -> Tes
         lower: Rational::parse("31/10", budget)?,
         upper: Rational::parse("22/7", budget)?,
     };
-    let question =
-        relation.forward_cover(time, [Rational::zero(), Rational::zero()], &pi, budget)?;
+    let question = relation.forward_cover(
+        time,
+        [Rational::zero(), Rational::zero()],
+        [Rational::one(), Rational::from_ratio(3, 1, budget)?],
+        &pi,
+        0,
+        budget,
+    )?;
     let angle = LcQuantity::InitialPhase.descriptor()?;
     let radian = EntryMeaning::new(
         angle.clone(),
@@ -152,7 +158,9 @@ fn lc_omega_originals_identity_refusals() -> TestResult {
     let separate_question = f.question.relation().forward_cover(
         f.question.time().clone(),
         f.question.cycles().clone(),
+        [Rational::one(), Rational::from_ratio(3, 1, &mut budget)?],
         &pi,
+        0,
         &mut budget,
     )?;
     assert!(

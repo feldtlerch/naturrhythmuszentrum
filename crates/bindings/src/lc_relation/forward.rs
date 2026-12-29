@@ -1,16 +1,21 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Complete floor-cell images of the supported positive independent LC rectangle.
 
+mod arc;
+pub use arc::{LcForwardArc, LcPhaseEndpoint};
 mod box_coverage;
 mod rectangle;
 pub use box_coverage::LcBoxForwardCover;
 
 use super::{AT, LcInput, LcQuantity, LcRelation, LcRelationError, LcValues, LcWitness, storage};
 use crate::{Budget, ExactConstant};
-pub use nrz_cas::lattice::{PiAffineEndpoint as LcPhaseEndpoint, PiIntervalArc as LcForwardArc};
+pub use nrz_cas::lattice::{
+    ForwardArcEndpoint, ForwardCutDisposition, ForwardCutEnd, ForwardCutRelation,
+    ForwardEndpointCut, ReciprocalRootEndpoint,
+};
 use nrz_cas::{
     Rational,
-    lattice::PiIntervalCover,
+    lattice::{PiForwardCutCover, PiIntervalCover},
     limits::BudgetUsage,
     pi_bounds::{CheckedPiBounds, PiBoundCertificate},
 };
@@ -39,11 +44,11 @@ pub enum LcCertainty {
     Undecided,
 }
 
-/// A complete finite indexed union, retaining the exact positive rectangle and time query.
+/// Complete finite candidates for the exact positive rectangle and signed time query.
 ///
 /// Every integer in the inclusive cycle range is retained, without materializing a prefix.
-/// Positive multiplication, inversion and the continuous rectangle map prove that every
-/// lifted phase in the stored interval is attained. No live heap input is authenticated.
+/// The continuous rectangle map attains the interval between the original expressions.
+/// A retained outer candidate may still be empty. No live heap input is authenticated.
 #[derive(Clone, Debug)]
 pub struct LcForwardCover(Rc<ForwardData>);
 
@@ -57,19 +62,99 @@ struct ForwardData {
     /// Original deterministic duration query relative to the same epoch.
     time: LcInput,
     /// CAS-owned complete floor cover and independently checked Machin certificate.
-    mathematical: PiIntervalCover,
+    mathematical: Mathematical,
     /// Before/after checking counters on the caller's cumulative ledger.
     usage: [BudgetUsage; 2],
     /// Conservative new exact ownership, excluding the shared original relation.
     bytes: u64,
 }
 
+/// Only nonsquare products need sparse comparisons and proposal evidence.
+#[derive(Debug)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "square queries retain their affine evidence inline and avoid a second allocation"
+)]
+enum Mathematical {
+    /// A rational floor cover with its original signed substitutions.
+    Rational {
+        /// Exact rational floor evidence.
+        cover: PiIntervalCover,
+        /// Attained signed extrema with proved simplifications.
+        endpoints: [ReciprocalRootEndpoint; 2],
+    },
+    /// A complete candidate family with sparse exact cut evidence.
+    Cuts(Box<PiForwardCutCover>),
+}
+
+impl Mathematical {
+    /// Retain the rational route even for a loose caller bracket.
+    fn check(
+        rectangle: &Rectangle,
+        times: &[Rational; 2],
+        cycles: [Rational; 2],
+        bracket: [Rational; 2],
+        pi: &PiBoundCertificate,
+        max_proposals: u32,
+        budget: &mut Budget,
+    ) -> Result<Self, LcRelationError> {
+        let endpoints = rectangle.lifted(times, budget)?;
+        let [first, last] = &endpoints;
+        if let (Some(a), Some(b)) = (first.rational(), last.rational())
+            && rectangle.product[0].square_root_exact(budget)?.is_some()
+            && rectangle.product[1].square_root_exact(budget)?.is_some()
+        {
+            box_coverage::validate(&rectangle.product, &bracket, budget)?;
+            let cover = PiIntervalCover::check([a.clone(), b.clone()], cycles, pi, budget)?;
+            return Ok(Self::Rational { cover, endpoints });
+        }
+        // Division precedes CAS authentication. Reject inadmissible divisors first.
+        if bracket
+            .iter()
+            .any(|root| root.is_negative() || root.is_zero())
+        {
+            return Err(LcRelationError::Projection);
+        }
+        let (_, outer) = box_coverage::signed_bounds(&rectangle.phase, times, &bracket, budget)?;
+        let cuts = PiForwardCutCover::check(
+            endpoints,
+            rectangle.product.clone(),
+            [bracket.clone(), bracket],
+            outer,
+            cycles,
+            pi,
+            max_proposals,
+            budget,
+        )?;
+        Ok(Self::Cuts(Box::new(cuts)))
+    }
+
+    /// Count retained endpoint limbs outside the delegated rational cover.
+    fn bytes(&self) -> u64 {
+        match self {
+            Self::Rational { cover, endpoints } => {
+                endpoints
+                    .iter()
+                    .fold(cover.retained_payload_bytes(), |bytes, endpoint| {
+                        let (alpha, time, product) = endpoint.parts();
+                        bytes
+                            .saturating_add(storage::rational(alpha))
+                            .saturating_add(storage::rational(time))
+                            .saturating_add(storage::rational(product))
+                            .saturating_add(endpoint.rational().map_or(0, storage::rational))
+                    })
+            }
+            Self::Cuts(cuts) => cuts.retained_payload_bytes(),
+        }
+    }
+}
+
 impl LcRelation {
     /// Check the complete forward phase image of independent positive element boxes.
     ///
     /// This closed adapter accepts finite rational L/C/initial-phase boxes, optional
-    /// positive rational energy boxes, no observations, and nonnegative rational time.
-    /// The extremal rates must reduce to rationals in the existing exact root fragment.
+    /// positive rational energy boxes, no observations, and signed rational time.
+    /// The supplied positive bracket must enclose both extremal product roots.
     /// Proposed first/last floor indices are checked against the derived endpoints;
     /// they are not search bounds. Every intermediate index remains in the answer.
     /// # Errors
@@ -79,7 +164,9 @@ impl LcRelation {
         &self,
         time: LcInput,
         cycles: [Rational; 2],
+        bracket: [Rational; 2],
         pi: &PiBoundCertificate,
+        max_proposals: u32,
         budget: &mut Budget,
     ) -> Result<LcForwardCover, LcRelationError> {
         let before = budget.usage();
@@ -88,14 +175,39 @@ impl LcRelation {
             return Err(LcRelationError::Meaning);
         }
         let times = rectangle::bounds(time.interval(), budget)?;
-        if times[0].is_negative() {
-            return Err(LcRelationError::Projection);
-        }
-        let lifted = rectangle.lifted(&times, budget)?;
-        let mathematical = PiIntervalCover::check(lifted, cycles, pi, budget)?;
+        // Original inputs, intersected rectangle and query remain live through CAS
+        // validation. The adapter allowance includes the endpoint and corner records.
+        let live = self
+            .retained_payload_bytes()
+            .saturating_add(rectangle.bytes())
+            .saturating_add(time.interval().bytes())
+            .saturating_add(4_096);
+        let mathematical = budget.with_retained_payload(live, AT, |budget| {
+            Mathematical::check(
+                &rectangle,
+                &times,
+                cycles,
+                bracket,
+                pi,
+                max_proposals,
+                budget,
+            )
+        })?;
+        self.publish_forward(rectangle, time, mathematical, &before, budget)
+    }
+
+    /// Publish only after all simultaneous declarations and the checked family fit.
+    fn publish_forward(
+        &self,
+        rectangle: Rectangle,
+        time: LcInput,
+        mathematical: Mathematical,
+        before: &BudgetUsage,
+        budget: &Budget,
+    ) -> Result<LcForwardCover, LcRelationError> {
         let mut bytes = rectangle.bytes().saturating_add(time.interval().bytes());
         bytes = bytes
-            .saturating_add(mathematical.retained_payload_bytes())
+            .saturating_add(mathematical.bytes())
             .saturating_add(4_096);
         storage::retained(bytes.saturating_add(self.retained_payload_bytes()), budget)?;
         Ok(LcForwardCover(Rc::new(ForwardData {
@@ -103,7 +215,7 @@ impl LcRelation {
             rectangle,
             time,
             mathematical,
-            usage: [before, budget.usage()],
+            usage: [*before, budget.usage()],
             bytes,
         })))
     }
@@ -128,16 +240,48 @@ impl LcForwardCover {
         &self.0.time
     }
 
-    /// Exact lifted image before wrapping; the rectangle map realizes its entire interval.
+    /// Signed endpoint substitutions. The rectangle attains every intermediate phase.
     #[must_use]
-    pub fn lifted(&self) -> &[Rational; 2] {
-        self.0.mathematical.interval()
+    pub fn lifted(&self) -> &[ReciprocalRootEndpoint; 2] {
+        match &self.0.mathematical {
+            Mathematical::Rational { endpoints, .. } => endpoints,
+            Mathematical::Cuts(cuts) => cuts.endpoints(),
+        }
+    }
+
+    /// Rational outer evidence can exceed the tight candidate range. For product
+    /// in `[4, 5]`, zero phase, time `[-10, 10]` and bracket `[1, 3]`, these
+    /// bounds are `[-10, 10]`. Use `lifted()` for the attained endpoints.
+    #[must_use]
+    pub fn outer_lifted(&self) -> &[Rational; 2] {
+        match &self.0.mathematical {
+            Mathematical::Rational { cover, .. } => cover.interval(),
+            Mathematical::Cuts(cuts) => cuts.outer_lifted(),
+        }
+    }
+
+    /// Sparse face comparisons, including any unresolved frontier.
+    #[must_use]
+    pub fn cuts(&self) -> &[ForwardEndpointCut] {
+        match &self.0.mathematical {
+            Mathematical::Rational { .. } => &[],
+            Mathematical::Cuts(cuts) => cuts.cuts(),
+        }
+    }
+
+    /// Whether numerical allocation must allow for boxed reciprocal-root evidence.
+    #[must_use]
+    pub fn uses_root_cuts(&self) -> bool {
+        matches!(self.0.mathematical, Mathematical::Cuts(_))
     }
 
     /// Inclusive first/last indices of the complete integer family.
     #[must_use]
     pub fn cycles(&self) -> &[Rational; 2] {
-        self.0.mathematical.indices()
+        match &self.0.mathematical {
+            Mathematical::Rational { cover, .. } => cover.indices(),
+            Mathematical::Cuts(cuts) => cuts.candidate_cycles(),
+        }
     }
 
     /// Structural determination of this phase projection within the supplied uncertainty.
@@ -148,17 +292,23 @@ impl LcForwardCover {
 
     /// Exact covering and continuous-image existence are both checked for this restricted domain.
     #[must_use]
-    pub const fn certainty(&self) -> LcCertainty {
-        LcCertainty::Certified
+    pub fn certainty(&self) -> LcCertainty {
+        match &self.0.mathematical {
+            Mathematical::Cuts(cuts) if !cuts.all_cuts_resolved() => LcCertainty::Undecided,
+            _ => LcCertainty::Certified,
+        }
     }
 
     /// Exact pi evidence retained with the floor-cell cover.
     #[must_use]
     pub fn pi_bounds(&self) -> &CheckedPiBounds {
-        self.0.mathematical.pi_bounds()
+        match &self.0.mathematical {
+            Mathematical::Rational { cover, .. } => cover.pi_bounds(),
+            Mathematical::Cuts(cuts) => cuts.pi_bounds(),
+        }
     }
 
-    /// Materialize one arc after checking its exact membership in the complete index range.
+    /// Materialize one candidate after checking membership in the complete index range.
     /// # Errors
     /// Refuses nonintegers, out-of-range indices or exhausted caller resources.
     pub fn arc(
@@ -166,7 +316,44 @@ impl LcForwardCover {
         index: Rational,
         budget: &mut Budget,
     ) -> Result<LcForwardArc, LcRelationError> {
-        Ok(self.0.mathematical.arc(index, budget)?)
+        Ok(match &self.0.mathematical {
+            Mathematical::Rational { cover, .. } => LcForwardArc::affine(cover.arc(index, budget)?),
+            Mathematical::Cuts(cuts) => LcForwardArc::cut(cuts.arc(index, budget)?),
+        })
+    }
+
+    /// Recheck replacement evidence while retaining the complete original candidate range.
+    /// # Errors
+    /// Malformed evidence and exhausted resources leave this owner available.
+    pub fn refine(
+        &self,
+        bracket: [Rational; 2],
+        pi: &PiBoundCertificate,
+        max_proposals: u32,
+        budget: &mut Budget,
+    ) -> Result<Self, LcRelationError> {
+        let before = budget.usage();
+        let data = &self.0;
+        budget.with_retained_payload(data.bytes, AT, |budget| match &data.mathematical {
+            Mathematical::Rational { .. } => data.relation.forward_cover(
+                data.time.clone(),
+                self.cycles().clone(),
+                bracket,
+                pi,
+                max_proposals,
+                budget,
+            ),
+            Mathematical::Cuts(cuts) => {
+                let next = cuts.refine([bracket.clone(), bracket], pi, max_proposals, budget)?;
+                data.relation.publish_forward(
+                    data.rectangle.clone(),
+                    data.time.clone(),
+                    Mathematical::Cuts(Box::new(next)),
+                    &before,
+                    budget,
+                )
+            }
+        })
     }
 
     /// Check an exact parameter instance of the retained positive rectangle map.

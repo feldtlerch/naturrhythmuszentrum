@@ -22,7 +22,9 @@ fn lc_relation_forward_cover_refusals() -> TestResult {
             .forward_cover(
                 input(Q::Time(0), ["2", "2"])?,
                 [number("0")?, number("1")?],
+                [number("1/4")?, number("1")?],
                 &pi,
+                0,
                 &mut ledger()?
             )
             .is_err()
@@ -32,7 +34,9 @@ fn lc_relation_forward_cover_refusals() -> TestResult {
             .forward_cover(
                 input(Q::Time(0), ["2", "2"])?,
                 [number("0")?, number("1/2")?],
+                [number("1/4")?, number("1")?],
                 &support::pi_certificate()?,
+                0,
                 &mut ledger()?
             )
             .is_err()
@@ -61,13 +65,18 @@ fn lc_relation_forward_constraint_refusals() -> TestResult {
             original.forward_cover(
                 input(Q::Time(0), ["1/4", "1/4"])?,
                 [number("0")?, number("0")?],
+                [number("1/4")?, number("1")?],
                 &support::pi_certificate()?,
+                0,
                 &mut ledger()?
             ),
             Err(LcRelationError::Projection)
         ));
     }
-    assert!(cover(["-1", "1"], [0, 0]).is_err());
+    assert_eq!(
+        cover(["-1", "1"], [-1, 0])?.cycles(),
+        &[number("-1")?, number("0")?]
+    );
     let exact = cover(["2", "2"], [0, 1])?;
     assert!(
         exact
@@ -154,7 +163,9 @@ fn lc_relation_forward_coarse_pi_refusal() -> TestResult {
             .forward_cover(
                 input(Q::Time(0), ["20", "20"])?,
                 [number("3")?, number("12")?],
+                [number("1/4")?, number("1")?],
                 &pi,
+                0,
                 &mut ledger()?
             )
             .is_err()
