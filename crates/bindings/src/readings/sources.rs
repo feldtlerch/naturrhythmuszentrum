@@ -232,22 +232,30 @@ fn check_sources(
     sources: &[ReadingSource],
     budget: &mut Budget,
 ) -> Result<(), SourceError> {
-    for (index, source) in sources.iter().enumerate() {
-        budget.work(
-            u64::try_from(index + 1).map_err(|_| ReadingError::Shape)?,
-            support::AT,
-        )?;
-        if source.reading.family().context() != context {
-            return Err(SourceError::Declaration);
-        }
-        for earlier in &sources[..index] {
-            check_family(earlier, source, budget)?;
-            if earlier.reading.selected() == source.reading.selected() {
-                return Err(SourceError::Conflict);
+    let mut visits = 0_u64;
+    let result = (|| {
+        let work = u64::try_from(sources.len())
+            .map_err(|_| ReadingError::Shape)?
+            .checked_add(1)
+            .ok_or(ReadingError::Shape)?;
+        budget.work(work, support::AT)?;
+        for (index, source) in sources.iter().enumerate() {
+            visits = visits.saturating_add(1);
+            if source.reading.family().context() != context {
+                return Err(SourceError::Declaration);
+            }
+            for earlier in &sources[..index] {
+                visits = visits.saturating_add(1);
+                check_family(earlier, source, budget)?;
+                if earlier.reading.selected() == source.reading.selected() {
+                    return Err(SourceError::Conflict);
+                }
             }
         }
-    }
-    Ok(())
+        Ok(())
+    })();
+    support::layout("source validation", visits, "sources", &result);
+    result
 }
 
 /// Shared free coordinates retain the same complete original physical declaration.

@@ -43,32 +43,43 @@ impl PhysicalReading {
         coordinates: &[u32],
         budget: &mut Budget,
     ) -> Result<ReadingProjection, ReadingError> {
-        let mut entries = support::reserve(coordinates.len(), budget)?;
-        let mut ordered = support::reserve(coordinates.len(), budget)?;
-        for coordinate in coordinates {
+        let mut visits = 0_u64;
+        let result = (|| {
             budget.work(
-                u64::try_from(ordered.len()).map_err(|_| ReadingError::Shape)?,
+                u64::try_from(coordinates.len())
+                    .map_err(|_| ReadingError::Shape)?
+                    .checked_add(1)
+                    .ok_or(ReadingError::Shape)?,
                 support::AT,
             )?;
-            if ordered.contains(coordinate) {
-                return Err(ReadingError::Shape);
+            let mut entries = support::reserve(coordinates.len(), budget)?;
+            let mut ordered = support::reserve(coordinates.len(), budget)?;
+            for coordinate in coordinates {
+                if ordered.iter().any(|entry| {
+                    visits = visits.saturating_add(1);
+                    entry == coordinate
+                }) {
+                    return Err(ReadingError::Shape);
+                }
+                entries.push(
+                    self.entries
+                        .get(usize::try_from(*coordinate).map_err(|_| ReadingError::Shape)?)
+                        .ok_or(ReadingError::Shape)?
+                        .clone(),
+                );
+                ordered.push(*coordinate);
             }
-            entries.push(
-                self.entries
-                    .get(usize::try_from(*coordinate).map_err(|_| ReadingError::Shape)?)
-                    .ok_or(ReadingError::Shape)?
-                    .clone(),
-            );
-            ordered.push(*coordinate);
-        }
-        let node = projection_node(self, cas, coordinates, budget)?;
-        Ok(ReadingProjection {
-            space: ProjectionSpace::Value,
-            reading: self.clone(),
-            coordinates: ordered,
-            node,
-            entries,
-        })
+            let node = projection_node(self, cas, coordinates, budget)?;
+            Ok(ReadingProjection {
+                space: ProjectionSpace::Value,
+                reading: self.clone(),
+                coordinates: ordered,
+                node,
+                entries,
+            })
+        })();
+        support::layout("reading projection", visits, "comparisons", &result);
+        result
     }
 
     /// Project original selected entries, including every repeated or negated stored copy.
@@ -80,50 +91,61 @@ impl PhysicalReading {
         coordinates: &[u32],
         budget: &mut Budget,
     ) -> Result<ReadingProjection, ReadingError> {
-        let mut indices = support::reserve(coordinates.len(), budget)?;
-        let mut entries = support::reserve(coordinates.len(), budget)?;
-        let mut ordered = support::reserve(coordinates.len(), budget)?;
-        for coordinate in coordinates {
+        let mut visits = 0_u64;
+        let result = (|| {
             budget.work(
-                u64::try_from(ordered.len()).map_err(|_| ReadingError::Shape)?,
+                u64::try_from(coordinates.len())
+                    .map_err(|_| ReadingError::Shape)?
+                    .checked_add(1)
+                    .ok_or(ReadingError::Shape)?,
                 support::AT,
             )?;
-            if ordered.contains(coordinate) {
-                return Err(ReadingError::Shape);
+            let mut indices = support::reserve(coordinates.len(), budget)?;
+            let mut entries = support::reserve(coordinates.len(), budget)?;
+            let mut ordered = support::reserve(coordinates.len(), budget)?;
+            for coordinate in coordinates {
+                if ordered.iter().any(|entry| {
+                    visits = visits.saturating_add(1);
+                    entry == coordinate
+                }) {
+                    return Err(ReadingError::Shape);
+                }
+                let index = *self
+                    .selection
+                    .indices()
+                    .get(usize::try_from(*coordinate).map_err(|_| ReadingError::Shape)?)
+                    .ok_or(ReadingError::Shape)?;
+                let position = u64::from(index.column) * u64::from(self.family.shape()[0])
+                    + u64::from(index.row);
+                entries.push(
+                    self.family
+                        .entries()
+                        .get(usize::try_from(position).map_err(|_| ReadingError::Shape)?)
+                        .ok_or(ReadingError::Shape)?
+                        .clone(),
+                );
+                indices.push(index);
+                ordered.push(*coordinate);
             }
-            let index = *self
-                .selection
-                .indices()
-                .get(usize::try_from(*coordinate).map_err(|_| ReadingError::Shape)?)
-                .ok_or(ReadingError::Shape)?;
-            let position =
-                u64::from(index.column) * u64::from(self.family.shape()[0]) + u64::from(index.row);
-            entries.push(
-                self.family
-                    .entries()
-                    .get(usize::try_from(position).map_err(|_| ReadingError::Shape)?)
-                    .ok_or(ReadingError::Shape)?
-                    .clone(),
-            );
-            indices.push(index);
-            ordered.push(*coordinate);
-        }
-        let spec = if let [entry] = indices.as_slice() {
-            SelectionSpec::Entry(*entry)
-        } else {
-            SelectionSpec::Entries {
-                entries: indices,
-                order: EntryOrder::Given,
-            }
-        };
-        let node = cas.select_entries(self.family.node(), &spec, budget)?;
-        Ok(ReadingProjection {
-            space: ProjectionSpace::Selected,
-            reading: self.clone(),
-            coordinates: ordered,
-            node,
-            entries,
-        })
+            let spec = if let [entry] = indices.as_slice() {
+                SelectionSpec::Entry(*entry)
+            } else {
+                SelectionSpec::Entries {
+                    entries: indices,
+                    order: EntryOrder::Given,
+                }
+            };
+            let node = cas.select_entries(self.family.node(), &spec, budget)?;
+            Ok(ReadingProjection {
+                space: ProjectionSpace::Selected,
+                reading: self.clone(),
+                coordinates: ordered,
+                node,
+                entries,
+            })
+        })();
+        support::layout("selected projection", visits, "comparisons", &result);
+        result
     }
 }
 

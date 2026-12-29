@@ -19,7 +19,12 @@ struct Case {
 
 /// Build the declared shared family and explicit paired maps.
 fn case() -> TestResult<Case> {
-    let mut fixture = Fixture::new(&[
+    case_with_growth(false)
+}
+
+/// Build the source case with an optional unrelated declaration.
+fn case_with_growth(extra: bool) -> TestResult<Case> {
+    let mut declarations = vec![
         ("z", matrix(3, 1)),
         ("s0", real()),
         ("s1", real()),
@@ -28,7 +33,11 @@ fn case() -> TestResult<Case> {
         ("y", real()),
         ("copy", real()),
         ("expanded", matrix(3, 1)),
-    ])?;
+    ];
+    if extra {
+        declarations.push(("unrelated", real()));
+    }
+    let mut fixture = Fixture::new(&declarations)?;
     let entry = meaning("voltage", [2, 1, -3, -1, 0, 0, 0])?;
     let family = CoordinateFamily::new(
         &fixture.cas,
@@ -178,9 +187,9 @@ fn reading_source_map_literal_owner_boundaries() -> TestResult {
     )?;
     assert_eq!(
         [budget.usage().work, exact.retained_payload_bytes()],
-        [44_158, 3_520]
+        [44_156, 3_520]
     );
-    for (kind, required) in [(0, 44_158), (1, 5_848), (2, 3_520)] {
+    for (kind, required) in [(0, 44_156), (1, 5_848), (2, 3_520)] {
         for (available, prior, success) in [
             (required, 0, true),
             (required - 1, 0, false),
@@ -245,5 +254,102 @@ fn reading_source_map_refuses_equal_magnitude_reference_substitution() -> TestRe
         ),
         Err(SourceError::Conflict)
     ));
+    Ok(())
+}
+
+/// Source validation retains prior Work and its paid entry on child refusal.
+/// ´test:integration:reading-source-map-entry-prefixes´
+#[test]
+fn reading_source_map_entry_prefixes() -> TestResult {
+    let case = case()?;
+    for (limit, spent) in [(20, 17), (21, 21)] {
+        let mut budget = nrz_bindings::Budget::new(nrz_bindings::Limits {
+            work: limit,
+            ..nrz_bindings::Limits::default()
+        })?;
+        budget.work(17, nrz_cas::Location::new("prior source validation"))?;
+        assert!(
+            ReadingSourceMap::new(
+                &case.fixture.cas,
+                case.sources.clone(),
+                case.targets.clone(),
+                &mut budget,
+            )
+            .is_err()
+        );
+        assert_eq!(budget.usage().work, spent);
+    }
+    Ok(())
+}
+
+/// Capture source composition receipts with the same three readings.
+fn source_map_receipts(extra: bool) -> TestResult<[(bool, u64); 2]> {
+    let case = case_with_growth(extra)?;
+    let mut receipts = [(false, 0); 2];
+    for limited in [false, true] {
+        let mut limits = nrz_bindings::Limits::default();
+        if limited {
+            limits.work = 20;
+        }
+        let mut budget = nrz_bindings::Budget::new(limits)?;
+        budget.work(17, nrz_cas::Location::new("earlier source composition"))?;
+        let accepted = ReadingSourceMap::new(
+            &case.fixture.cas,
+            case.sources.clone(),
+            case.targets.clone(),
+            &mut budget,
+        )
+        .is_ok();
+        receipts[usize::from(limited)] = (accepted, budget.usage().work);
+    }
+    Ok(receipts)
+}
+
+/// Source composition receipts survive unrelated declarations and trace observation.
+/// ´test:integration:reading-source-map-observation´
+#[test]
+fn reading_source_map_observation() -> TestResult {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    struct Enabled(Arc<AtomicUsize>);
+    impl tracing::Subscriber for Enabled {
+        fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+            true
+        }
+        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+        fn event(&self, event: &tracing::Event<'_>) {
+            if event.metadata().name() == "nrz.layout" {
+                self.0.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        fn enter(&self, _: &tracing::span::Id) {}
+        fn exit(&self, _: &tracing::span::Id) {}
+    }
+    let events = Arc::new(AtomicUsize::new(0));
+    let traced = tracing::subscriber::with_default(Enabled(Arc::clone(&events)), || {
+        tracing::callsite::rebuild_interest_cache();
+        Ok::<_, Box<dyn std::error::Error>>([
+            source_map_receipts(false)?,
+            source_map_receipts(true)?,
+        ])
+    })?;
+    let silent =
+        tracing::subscriber::with_default(tracing::subscriber::NoSubscriber::new(), || {
+            Ok::<_, Box<dyn std::error::Error>>([
+                source_map_receipts(false)?,
+                source_map_receipts(true)?,
+            ])
+        })?;
+    assert_eq!(traced, silent);
+    assert_eq!(traced[0], traced[1]);
+    assert!(traced[0][0].0);
+    assert_eq!(traced[0][1], (false, 17));
+    assert!(events.load(Ordering::Relaxed) > 0);
     Ok(())
 }

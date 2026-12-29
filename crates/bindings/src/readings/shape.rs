@@ -37,40 +37,57 @@ impl ReadingAxis {
         boundaries: Vec<u32>,
         budget: &mut Budget,
     ) -> Result<Self, ReadingError> {
-        let (sort, operator, _, header) = support::inspect(cas, index, budget)?;
-        if sort != Sort::Value(AtomicSort::Integer)
-            || !matches!(operator, Operator::Free(_))
-            || header != cas.context_header(context, budget)?
-        {
-            return Err(ReadingError::Definition);
-        }
-        let extent = u32::try_from(order.len()).map_err(|_| ReadingError::Shape)?;
-        support::capacity::<u32>(order.len() + boundaries.len(), budget)?;
-        for (position, entry) in order.iter().enumerate() {
-            budget.work(
-                u64::try_from(position + 1).map_err(|_| ReadingError::Shape)?,
-                support::AT,
-            )?;
-            if *entry >= extent || order[..position].contains(entry) {
+        let mut visits = 0_u64;
+        let result = (|| {
+            let count = order
+                .len()
+                .checked_add(boundaries.len())
+                .ok_or(ReadingError::Shape)?;
+            let work = u64::try_from(count)
+                .map_err(|_| ReadingError::Shape)?
+                .checked_add(1)
+                .ok_or(ReadingError::Shape)?;
+            budget.work(work, support::AT)?;
+            let (sort, operator, _, header) = support::inspect(cas, index, budget)?;
+            if sort != Sort::Value(AtomicSort::Integer)
+                || !matches!(operator, Operator::Free(_))
+                || header != cas.context_header(context, budget)?
+            {
+                return Err(ReadingError::Definition);
+            }
+            let extent = u32::try_from(order.len()).map_err(|_| ReadingError::Shape)?;
+            support::capacity::<u32>(count, budget)?;
+            for (position, entry) in order.iter().enumerate() {
+                visits = visits.saturating_add(1);
+                if *entry >= extent
+                    || order[..position].iter().any(|prior| {
+                        visits = visits.saturating_add(1);
+                        prior == entry
+                    })
+                {
+                    return Err(ReadingError::Partition);
+                }
+            }
+            let mut previous = 0;
+            for boundary in &boundaries {
+                visits = visits.saturating_add(1);
+                if *boundary <= previous || *boundary > extent {
+                    return Err(ReadingError::Partition);
+                }
+                previous = *boundary;
+            }
+            if previous != extent {
                 return Err(ReadingError::Partition);
             }
-        }
-        let mut previous = 0;
-        for boundary in &boundaries {
-            if *boundary <= previous || *boundary > extent {
-                return Err(ReadingError::Partition);
-            }
-            previous = *boundary;
-        }
-        if previous != extent {
-            return Err(ReadingError::Partition);
-        }
-        Ok(Self {
-            node: index.clone(),
-            context: context.clone(),
-            order,
-            boundaries,
-        })
+            Ok(Self {
+                node: index.clone(),
+                context: context.clone(),
+                order,
+                boundaries,
+            })
+        })();
+        support::layout("reading axis", visits, "records", &result);
+        result
     }
     /// Exact declaration scope and admissible family domain.
     #[must_use]

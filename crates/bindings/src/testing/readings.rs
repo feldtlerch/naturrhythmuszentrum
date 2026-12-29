@@ -172,14 +172,23 @@ pub(crate) struct Case {
 }
 /// Mixed volts and amperes use one ordered two-coordinate family.
 pub(crate) fn state_case(component: u32) -> TestResult<Case> {
-    let mut fixture = Fixture::new(&[
+    state_case_with_growth(component, false)
+}
+
+/// Build the same state with an optional unrelated declaration.
+pub(crate) fn state_case_with_growth(component: u32, extra: bool) -> TestResult<Case> {
+    let mut declarations = vec![
         ("z", matrix(2, 1)),
         ("x", matrix(2, 1)),
         ("v", real()),
         ("i", real()),
         ("rows", Sort::Value(AtomicSort::Integer)),
         ("columns", Sort::Value(AtomicSort::Integer)),
-    ])?;
+    ];
+    if extra {
+        declarations.push(("unrelated", real()));
+    }
+    let mut fixture = Fixture::new(&declarations)?;
     let entries = vec![
         meaning("voltage", [2, 1, -3, -1, 0, 0, 0])?,
         meaning("current", [0, 0, 0, 1, 0, 0, 0])?,

@@ -130,21 +130,27 @@ pub(super) fn restoration(
     entries: &[EntryMeaning],
     budget: &mut Budget,
 ) -> Result<ExactAffineMap, ReadingError> {
-    let (mut scales, mut offsets) = allocate(entries.len(), budget)?;
-    for entry in entries {
-        append(
-            &mut scales,
-            &mut offsets,
-            entries.len(),
-            entry.magnitude(),
-            entry.shift(),
-            budget,
-        )?;
-    }
-    let bytes = storage::pairs(&scales, &offsets, entries.len())?;
-    budget.with_retained_payload(bytes, support::AT, |budget| {
-        diagonal(cas, context, &scales, &offsets, budget)
-    })
+    let mut visits = 0_u64;
+    let result = (|| {
+        let (mut scales, mut offsets) = allocate(entries.len(), budget)?;
+        for entry in entries {
+            visits = visits.saturating_add(1);
+            append(
+                &mut scales,
+                &mut offsets,
+                entries.len(),
+                entry.magnitude(),
+                entry.shift(),
+                budget,
+            )?;
+        }
+        let bytes = storage::pairs(&scales, &offsets, entries.len())?;
+        budget.with_retained_payload(bytes, support::AT, |budget| {
+            diagonal(cas, context, &scales, &offsets, budget)
+        })
+    })();
+    support::layout("coordinate pairs", visits, "pairs", &result);
+    result
 }
 
 /// Normalization and restoration use the same retained inverse certificate and entry identities.
@@ -154,40 +160,46 @@ pub(super) fn direction(
     direction: CoordinateDirection,
     budget: &mut Budget,
 ) -> Result<CoordinateImage, ReadingError> {
-    let image = budget.with_retained_payload(frame.0.bytes, support::AT, |budget| {
-        let count = frame.entries().len();
-        let (mut scales, mut offsets) = allocate(count, budget)?;
-        for entry in frame.entries() {
-            let bytes = storage::pairs(&scales, &offsets, count)?;
-            let (scale, offset) =
-                budget.with_retained_payload(bytes, support::AT, |budget| match direction {
-                    CoordinateDirection::Normalize => pair(entry, None, budget),
-                    CoordinateDirection::Restore => clone_pair(entry, budget),
-                })?;
-            extend(&mut scales, &mut offsets, count, scale, offset, budget)?;
-        }
-        let (source, target, exact) = match direction {
-            CoordinateDirection::Normalize => {
-                (None, Some(frame.clone()), frame.inverse().map().clone())
+    let mut visits = 0_u64;
+    let result = (|| {
+        let image = budget.with_retained_payload(frame.0.bytes, support::AT, |budget| {
+            let count = frame.entries().len();
+            let (mut scales, mut offsets) = allocate(count, budget)?;
+            for entry in frame.entries() {
+                visits = visits.saturating_add(1);
+                let bytes = storage::pairs(&scales, &offsets, count)?;
+                let (scale, offset) =
+                    budget.with_retained_payload(bytes, support::AT, |budget| match direction {
+                        CoordinateDirection::Normalize => pair(entry, None, budget),
+                        CoordinateDirection::Restore => clone_pair(entry, budget),
+                    })?;
+                extend(&mut scales, &mut offsets, count, scale, offset, budget)?;
             }
-            CoordinateDirection::Restore => {
-                (Some(frame.clone()), None, frame.restoration().clone())
-            }
-        };
-        build(
-            cas,
-            frame.context(),
-            Proposed {
-                source,
-                target,
-                exact,
-                scales,
-                offsets,
-            },
-            budget,
-        )
-    })?;
-    retain(image, frame.0.bytes, budget)
+            let (source, target, exact) = match direction {
+                CoordinateDirection::Normalize => {
+                    (None, Some(frame.clone()), frame.inverse().map().clone())
+                }
+                CoordinateDirection::Restore => {
+                    (Some(frame.clone()), None, frame.restoration().clone())
+                }
+            };
+            build(
+                cas,
+                frame.context(),
+                Proposed {
+                    source,
+                    target,
+                    exact,
+                    scales,
+                    offsets,
+                },
+                budget,
+            )
+        })?;
+        retain(image, frame.0.bytes, budget)
+    })();
+    support::layout("coordinate pairs", visits, "pairs", &result);
+    result
 }
 
 /// Unlike kinds never become convertible merely because their reference magnitudes agree.
@@ -197,51 +209,57 @@ pub(super) fn conversion(
     target: &CoordinateNormalization,
     budget: &mut Budget,
 ) -> Result<CoordinateImage, ReadingError> {
-    if source.context() != target.context() {
-        return Err(ReadingError::Unrelated);
-    }
-    if source.entries().len() != target.entries().len() {
-        return Err(ReadingError::Shape);
-    }
-    let bytes = source
-        .0
-        .bytes
-        .checked_add(target.0.bytes)
-        .ok_or(ReadingError::Shape)?;
-    let image = budget.with_retained_payload(bytes, support::AT, |budget| {
-        let count = source.entries().len();
-        let (mut scales, mut offsets) = allocate(count, budget)?;
-        for (input, output) in source.entries().iter().zip(target.entries()) {
-            input.descriptor().compatible_kind(output.descriptor())?;
-            if input.descriptor().role() != output.descriptor().role() {
-                return Err(ReadingError::Role);
+    let mut visits = 0_u64;
+    let result = (|| {
+        if source.context() != target.context() {
+            return Err(ReadingError::Unrelated);
+        }
+        if source.entries().len() != target.entries().len() {
+            return Err(ReadingError::Shape);
+        }
+        let bytes = source
+            .0
+            .bytes
+            .checked_add(target.0.bytes)
+            .ok_or(ReadingError::Shape)?;
+        let image = budget.with_retained_payload(bytes, support::AT, |budget| {
+            let count = source.entries().len();
+            let (mut scales, mut offsets) = allocate(count, budget)?;
+            for (input, output) in source.entries().iter().zip(target.entries()) {
+                visits = visits.saturating_add(1);
+                input.descriptor().compatible_kind(output.descriptor())?;
+                if input.descriptor().role() != output.descriptor().role() {
+                    return Err(ReadingError::Role);
+                }
+                let retained = storage::pairs(&scales, &offsets, count)?;
+                let (scale, offset) =
+                    budget.with_retained_payload(retained, support::AT, |budget| {
+                        pair(input, Some(output), budget)
+                    })?;
+                extend(&mut scales, &mut offsets, count, scale, offset, budget)?;
             }
             let retained = storage::pairs(&scales, &offsets, count)?;
-            let (scale, offset) =
-                budget.with_retained_payload(retained, support::AT, |budget| {
-                    pair(input, Some(output), budget)
-                })?;
-            extend(&mut scales, &mut offsets, count, scale, offset, budget)?;
-        }
-        let retained = storage::pairs(&scales, &offsets, count)?;
-        let exact = budget.with_retained_payload(retained, support::AT, |budget| {
-            cas.compose_reading_maps(target.inverse().map(), source.restoration(), budget)
+            let exact = budget.with_retained_payload(retained, support::AT, |budget| {
+                cas.compose_reading_maps(target.inverse().map(), source.restoration(), budget)
+            })?;
+            // The enclosing reservation already accounts for both endpoint certificates.
+            build(
+                cas,
+                source.context(),
+                Proposed {
+                    source: Some(source.clone()),
+                    target: Some(target.clone()),
+                    exact,
+                    scales,
+                    offsets,
+                },
+                budget,
+            )
         })?;
-        // The enclosing reservation already accounts for both endpoint certificates.
-        build(
-            cas,
-            source.context(),
-            Proposed {
-                source: Some(source.clone()),
-                target: Some(target.clone()),
-                exact,
-                scales,
-                offsets,
-            },
-            budget,
-        )
-    })?;
-    retain(image, bytes, budget)
+        retain(image, bytes, budget)
+    })();
+    support::layout("coordinate pairs", visits, "pairs", &result);
+    result
 }
 
 /// Retained endpoint evidence remains part of the complete result's finite payload contract.
@@ -336,14 +354,11 @@ fn allocate(
     count: usize,
     budget: &mut Budget,
 ) -> Result<(Vec<ExactConstant>, Vec<ExactConstant>), ReadingError> {
-    // Prefix payload scans are quadratic; reserve their complete schedule before either vector.
-    let work = u64::try_from(count).map_err(|_| ReadingError::Shape)?;
-    budget.work(
-        work.checked_mul(work)
-            .and_then(|value| value.checked_mul(4))
-            .ok_or(ReadingError::Shape)?,
-        support::AT,
-    )?;
+    let work = u64::try_from(count)
+        .map_err(|_| ReadingError::Shape)?
+        .checked_add(1)
+        .ok_or(ReadingError::Shape)?;
+    budget.work(work, support::AT)?;
     budget.check(
         BudgetKind::StagedPayloadBytes,
         storage::pairs(&[], &[], count)?,
@@ -432,4 +447,106 @@ fn extend(
     scales.push(scale);
     offsets.push(offset);
     Ok(())
+}
+
+#[cfg(test)]
+mod tariff_tests {
+    use super::*;
+    use nrz_cas::limits::Limits;
+
+    /// Empty allocation pays its entry and unrepresentable Work refuses before owned preparation.
+    /// ´test:unit:coordinate-image-allocation-atomic-entry´
+    #[test]
+    fn coordinate_image_allocation_atomic_entry() -> Result<(), ReadingError> {
+        let mut empty = Budget::new(Limits::default())?;
+        let (scales, offsets) = allocate(0, &mut empty)?;
+        assert!(scales.is_empty() && offsets.is_empty());
+        assert_eq!(empty.usage().work, 1);
+
+        let mut overflow = Budget::new(Limits::default())?;
+        assert!(matches!(
+            allocate(usize::MAX, &mut overflow),
+            Err(ReadingError::Shape)
+        ));
+        assert_eq!(overflow.usage().work, 0);
+        for (limit, spent) in [(19, 17), (20, 20)] {
+            let mut budget = Budget::new(Limits {
+                work: limit,
+                ..Limits::default()
+            })?;
+            budget.work(17, support::AT)?;
+            assert!(allocate(2, &mut budget).is_err());
+            assert_eq!(budget.usage().work, spent);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod observation_tests {
+    use super::*;
+    use nrz_cas::{
+        domain::HeaderDraft,
+        limits::Limits,
+        syntax::{AtomicSort, Declaration, Draft, Environment, Field, Sort},
+    };
+
+    /// Allocation receipts survive unrelated declarations and trace observation.
+    /// ´test:unit:coordinate-image-allocation-observation´
+    #[test]
+    fn coordinate_image_allocation_observation() -> Result<(), Box<dyn std::error::Error>> {
+        struct Enabled;
+        impl tracing::Subscriber for Enabled {
+            fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+                true
+            }
+            fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+                tracing::span::Id::from_u64(1)
+            }
+            fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+            fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+            fn event(&self, _: &tracing::Event<'_>) {}
+            fn enter(&self, _: &tracing::span::Id) {}
+            fn exit(&self, _: &tracing::span::Id) {}
+        }
+        fn receipts(extra: bool) -> Result<[(bool, u64); 3], Box<dyn std::error::Error>> {
+            let mut cas = Cas::new(Limits::default())?;
+            if extra {
+                cas.admit(
+                    &[Draft::Header(HeaderDraft::Core(Environment {
+                        declarations: vec![Declaration {
+                            key: "unrelated".into(),
+                            display_name: "unrelated".into(),
+                            sort: Sort::Value(AtomicSort::Scalar(Field::Real)),
+                        }],
+                        ..Environment::default()
+                    }))],
+                    &mut Budget::new(Limits::default())?,
+                )?;
+            }
+            let mut result = [(false, 0); 3];
+            for (index, limit) in [19, 20, 100].into_iter().enumerate() {
+                let mut budget = Budget::new(Limits {
+                    work: limit,
+                    ..Limits::default()
+                })?;
+                budget.work(17, support::AT)?;
+                let accepted = allocate(2, &mut budget).is_ok();
+                result[index] = (accepted, budget.usage().work);
+            }
+            Ok(result)
+        }
+        let traced = tracing::subscriber::with_default(Enabled, || {
+            tracing::callsite::rebuild_interest_cache();
+            Ok::<_, Box<dyn std::error::Error>>([receipts(false)?, receipts(true)?])
+        })?;
+        let silent =
+            tracing::subscriber::with_default(tracing::subscriber::NoSubscriber::new(), || {
+                Ok::<_, Box<dyn std::error::Error>>([receipts(false)?, receipts(true)?])
+            })?;
+        assert_eq!(traced, silent);
+        assert_eq!(traced[0], traced[1]);
+        assert_eq!(traced[0], [(false, 17), (false, 20), (true, 24)]);
+        Ok(())
+    }
 }

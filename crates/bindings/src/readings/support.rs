@@ -9,6 +9,20 @@ use nrz_cas::{Cas, Handle, Location, Reference};
 
 /// Location for physical adapter accounting and refusals.
 pub(super) const AT: Location = Location::new("physical reading");
+/// Mirror one bounded core reading phase without entering Work.
+pub(super) fn layout<T, E>(
+    operation: &'static str,
+    count: u64,
+    unit: &'static str,
+    result: &Result<T, E>,
+) {
+    tracing::event!(name: "nrz.layout", target: "nrz::work", tracing::Level::TRACE,
+        family = "bindings.readings.core", operation, tariff_revision = 1_u64,
+        phase = "validation", action = "record-visit", count, unit,
+        outcome = if result.is_ok() { "completed" } else { "refused" },
+        complete = true, loss = false);
+}
+
 /// Complete sort, operator, operands and declaration header of an inspected expression.
 type Inspected = (Sort, Operator, Vec<Handle>, Handle);
 

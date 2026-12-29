@@ -156,9 +156,9 @@ fn attempt(
 fn lc_spectral_construction_phase_boundaries() -> TestResult {
     use crate::spectral_testing::construction;
     let expected = [
-        [102_986, 95_458, 122_122, 335_352, 0, 4_945, 655_918],
-        [33_439, 91_512, 118_176, 246_567, 54_245, 2_972, 543_939],
-        [33_439, 91_512, 118_176, 246_567, 54_245, 2_972, 543_939],
+        [102_986, 95_445, 122_109, 335_352, 0, 4_945, 655_892],
+        [33_439, 91_499, 118_163, 246_567, 54_245, 2_972, 543_913],
+        [33_439, 91_499, 118_163, 246_567, 54_245, 2_972, 543_913],
     ];
     for (mode, row) in expected.into_iter().enumerate() {
         assert_eq!(construction(mode, [Limits::default().work; 5])?, row);
@@ -228,7 +228,7 @@ fn lc_spectral_result_definition_boundaries() -> TestResult {
 /// ´test:integration:lc-spectral-complete-construction-work-boundaries´
 #[test]
 fn lc_spectral_complete_construction_work_boundaries() {
-    for (phase, required) in [489_694, 502_688].into_iter().enumerate() {
+    for (phase, required) in [489_668, 502_728].into_iter().enumerate() {
         for work in [required, required - 1] {
             let mut limits = [Limits::default().work; 2];
             limits[phase] = work;
@@ -299,14 +299,14 @@ fn lc_spectral_output_construction_costs() -> TestResult {
                     [11_915, 4_082],
                     [11_979, 4_114]
                 ],
-                components: [[1_307, 305], [1_307, 305], [1_307, 305], [1_307, 305]],
+                components: [[1_311, 305], [1_311, 305], [1_311, 305], [1_311, 305]],
                 overlaps: [
-                    [2_557, 305],
-                    [54_207, 51_955],
-                    [54_207, 51_955],
-                    [54_207, 51_955],
-                    [54_207, 51_955],
-                    [54_207, 51_955]
+                    [2_561, 305],
+                    [54_211, 51_955],
+                    [54_211, 51_955],
+                    [54_211, 51_955],
+                    [54_211, 51_955],
+                    [54_211, 51_955]
                 ],
                 companions: [
                     [8_560, 5_173],
@@ -333,7 +333,7 @@ fn lc_spectral_output_construction_costs() -> TestResult {
                 .map(|cost| cost[0])
                 .sum::<u64>(),
         ),
-        (81_859, 273_592)
+        (81_859, 273_616)
     );
     Ok(())
 }
