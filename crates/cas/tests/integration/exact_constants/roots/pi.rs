@@ -157,15 +157,15 @@ fn constant_square_root_pi_costs() -> TestResult {
         (
             false,
             Costs {
-                admission: 59_638,
-                enclosure: 89_852,
+                admission: 59_670,
+                enclosure: 89_892,
             },
         ),
         (
             true,
             Costs {
-                admission: 81_516,
-                enclosure: 119_336,
+                admission: 81_540,
+                enclosure: 119_366,
             },
         ),
     ];
@@ -255,7 +255,7 @@ fn constant_square_root_pi_original_square() -> TestResult {
 /// ´claim:cas:constant-square-root-pi-warm-costs´
 #[test]
 fn constant_square_root_pi_warm_costs() -> TestResult {
-    for (product, work) in [(false, 72_348), (true, 101_832)] {
+    for (product, work) in [(false, 72_388), (true, 101_862)] {
         let (mut cas, contract) = enclosure(product)?;
         cas.check_rational_enclosure(&contract, &mut ledger()?)?;
         let mut warm = ledger()?;

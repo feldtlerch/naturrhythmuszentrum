@@ -252,17 +252,17 @@ struct KernelCost {
 /// Constant, reciprocal and optimized positive-root receipts measured before pinning.
 const KERNEL_COSTS: [KernelCost; 3] = [
     KernelCost {
-        work: 10_224,
+        work: 10_232,
         bytes: 1320,
         records: 1,
     },
     KernelCost {
-        work: 23_001,
+        work: 23_017,
         bytes: 1720,
         records: 2,
     },
     KernelCost {
-        work: 69_137,
+        work: 69_169,
         bytes: 1720,
         records: 2,
     },
@@ -386,7 +386,7 @@ fn decision_kernel_root_cost_components() -> TestResult {
             reconstructed.usage().work,
             relations.usage().work
         ],
-        [57_717, 56_587, 2176]
+        [57_749, 56_611, 2176]
     );
     Ok(())
 }

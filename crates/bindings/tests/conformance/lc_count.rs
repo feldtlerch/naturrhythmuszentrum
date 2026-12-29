@@ -127,8 +127,8 @@ fn bindings_lc_count_complete() -> TestResult {
         graph.lock().map_err(|_| "graph owner poisoned")?.counts(),
         before
     );
-    assert_eq!(model_work, 34_757);
-    assert_eq!(physical_work, 81_457);
+    assert_eq!(model_work, 34_763);
+    assert_eq!(physical_work, 81_419);
     assert_eq!(budget.usage().work, 145_460);
     Ok(())
 }
@@ -140,10 +140,10 @@ fn bindings_lc_count_physical_boundaries() -> TestResult {
     let owner = physical_source("1")?;
     let before = owner.cas()?.counts();
     for (name, work, accepted) in [
-        ("model", 34_757, true),
-        ("model", 34_756, false),
-        ("quotient", 81_457, true),
-        ("quotient", 81_456, false),
+        ("model", 34_763, true),
+        ("model", 34_762, false),
+        ("quotient", 81_419, true),
+        ("quotient", 81_418, false),
     ] {
         let mut budget = nrz_bindings::Budget::new(nrz_bindings::Limits {
             work,

@@ -8,10 +8,10 @@ use nrz_cas::{Cas, Fault, FaultKind, Location};
 
 /// Kind, proof Work, fresh inspection Work and portable witness bytes.
 const COSTS: [(u32, u64, u64, usize); 4] = [
-    (1, 404_494, 4_004, 4_004),
-    (2, 381_534, 4_120, 4_120),
-    (4, 313_394, 3_575, 3_575),
-    (5, 335_761, 3_745, 3_745),
+    (1, 404_558, 4_004, 4_004),
+    (2, 381_622, 4_120, 4_120),
+    (4, 313_450, 3_575, 3_575),
+    (5, 335_801, 3_745, 3_745),
 ];
 
 fn fresh_budget(amount: u64) -> TestResult<Budget> {
@@ -121,11 +121,11 @@ fn lattice_tuple_work() -> TestResult {
 #[test]
 fn lattice_tuple_direct_work() -> TestResult {
     for (kind, proof, replay, length) in [
-        (1, 456_771, 4_113, 4_113),
-        (2, 303_859, 4_042, 4_042),
-        (3, 295_332, 3_872, 3_872),
-        (4, 305_303, 3_619, 3_619),
-        (5, 334_650, 3_862, 3_862),
+        (1, 456_693, 4_113, 4_113),
+        (2, 303_835, 4_042, 4_042),
+        (3, 295_308, 3_872, 3_872),
+        (4, 305_323, 3_619, 3_619),
+        (5, 334_604, 3_862, 3_862),
     ] {
         proof_boundary(&mut super::direct::direct(kind)?, proof + 36, false)?;
         let bytes = proof_boundary(&mut super::direct::direct(kind)?, proof + 37, true)?

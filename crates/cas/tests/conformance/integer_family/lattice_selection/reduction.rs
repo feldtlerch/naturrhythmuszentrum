@@ -234,9 +234,9 @@ struct Costs {
 /// Original skew followed by its simultaneous reduced-coordinate ties.
 const COSTS: [Costs; 2] = [
     Costs {
-        proof: 695_924,
+        proof: 696_044,
         replay: 4_905,
-        preparation: 311_558,
+        preparation: 311_678,
         outputs: 19_651,
         identity_replay: 1_604,
         selection_bytes: 4_905,
@@ -245,9 +245,9 @@ const COSTS: [Costs; 2] = [
         identity_records: 33,
     },
     Costs {
-        proof: 684_880,
+        proof: 685_000,
         replay: 4_853,
-        preparation: 303_908,
+        preparation: 304_028,
         outputs: 19_651,
         identity_replay: 1_554,
         selection_bytes: 4_853,

@@ -13,7 +13,7 @@ fn quantity_product_covariance_work_boundaries() -> TestResult {
     // Success spends 496,392; the caller refusal spends 494,711. Warm reuse exercises
     // 8,043/8,042, spending 8,043 on success and 6,362 on refusal.
     for (warm, required, charged, refused) in [
-        (false, 496_392, 496_392, 494_711),
+        (false, 496_400, 496_400, 494_719),
         (true, 8_043, 8_043, 6_362),
     ] {
         for accepted in [true, false] {

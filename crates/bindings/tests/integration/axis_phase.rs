@@ -172,7 +172,7 @@ fn authentication_work_boundary() -> TestResult {
         let mut attempts = source.case.attempts(1);
         let mut attempt = ledger()?;
         attempts.attempt(&enclosure(&source, "-1/4", "1/4")?, &mut attempt)?;
-        assert_eq!(attempt.usage().work, 50_514);
+        assert_eq!(attempt.usage().work, 50_488);
         for short in [0, 1] {
             let mut budget = Budget::new(Limits {
                 work: 20 - short,

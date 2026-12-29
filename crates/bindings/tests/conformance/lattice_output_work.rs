@@ -29,14 +29,14 @@ struct Cost {
 const COSTS: [Cost; 3] = [
     Cost {
         kind: 0,
-        admission: 55_465,
+        admission: 55_497,
         site: 3,
         bytes: 35_044,
         site_bytes: 384,
     },
     Cost {
         kind: 1,
-        admission: 151_797,
+        admission: 151_879,
         site: 4,
         bytes: 58_054,
         site_bytes: 512,

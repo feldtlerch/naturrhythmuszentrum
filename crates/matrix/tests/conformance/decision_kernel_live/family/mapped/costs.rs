@@ -82,14 +82,14 @@ fn exhausted(fault: &Fault, limit: u64, expected: u64) {
 /// ´claim:matrix:kernel-mapped-family-trace-work-boundary´
 #[test]
 fn kernel_mapped_family_trace_work_boundary() -> TestResult {
-    for work in [345_304, 345_303] {
+    for work in [345_438, 345_437] {
         let mut source = Fixture::new()?;
         let graph = source.source.frame.cas.counts();
         let heap = source.heap.provenance_usage();
         let mut budget = allowance(work)?;
         let limits = budget.limits().clone();
         let result = source.trace(&mut budget);
-        if work == 345_304 {
+        if work == 345_438 {
             let trace = result?;
             assert_eq!(trace.evidence().scalar_usage().work, 1796);
             assert_eq!(trace.retained_payload_bytes(), 10_408);
@@ -98,12 +98,12 @@ fn kernel_mapped_family_trace_work_boundary() -> TestResult {
             let Err(LiveDecisionError::Algebra(fault)) = result else {
                 panic!("trace owner must exhaust before receipt copy");
             };
-            exhausted(&fault, work, 345_304);
+            exhausted(&fault, work, 345_438);
             assert_eq!(fault.location, Location::new("retained kind count"));
             assert!(budget.usage().work >= 17);
         }
         assert_eq!(budget.limits(), &limits);
-        if work != 345_304 {
+        if work != 345_438 {
             assert_eq!(source.source.frame.cas.counts(), graph);
         }
         assert_eq!(source.heap.provenance_usage(), heap);

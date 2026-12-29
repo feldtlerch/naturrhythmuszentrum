@@ -180,7 +180,7 @@ fn lc_relation_alias_witness_work() -> TestResult {
     // Unchanged operation Work 571950/917934/918824 plus local-entry terms respectively:
     // 206+69 kinds + 241 identity + 344 vertices = 860;
     // 336+102 + 372 + 540 = 1350; 340+102 + 374 + 544 = 1360.
-    const ROWS: [(i64, u64); 3] = [(0, 572_776), (1, 919_218), (17, 920_116)];
+    const ROWS: [(i64, u64); 3] = [(0, 573_022), (1, 919_607), (17, 920_505)];
     let exact = cover(false)?;
     let parameters = LcPairParameters {
         rate: number("2000")?,

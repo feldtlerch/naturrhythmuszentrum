@@ -77,3 +77,5 @@ mod trig_wire_work;
 mod trig_work;
 
 mod defined_total;
+
+mod work_probe;

@@ -146,19 +146,19 @@ fn kernel_mapped_family_lifecycle() -> TestResult {
     };
     assert!(matches!(fault, LiveDecisionError::Retired));
     assert_eq!(heap.provenance_usage(), heap_before);
-    assert_eq!(setup.usage().work, 85_607);
+    assert_eq!(setup.usage().work, 85_669);
     assert_eq!(captured - 17, 75);
-    assert_eq!(traced - captured, 345_287);
+    assert_eq!(traced - captured, 345_421);
     assert_eq!(selected - traced, 3);
     assert_eq!(prepared_work - selected, 105);
     assert_eq!(publication - prepared_work, 193);
     assert_eq!(current - publication, 192);
     assert_eq!(budget.usage().work - current, 35);
-    assert_eq!(budget.usage().work, 345_907);
-    assert_eq!(budget.usage().work - 17, 345_890);
-    assert_eq!(setup.usage().work + budget.usage().work - 17, 431_497);
+    assert_eq!(budget.usage().work, 346_041);
+    assert_eq!(budget.usage().work - 17, 346_024);
+    assert_eq!(setup.usage().work + budget.usage().work - 17, 431_693);
     assert_eq!(
-        setup.usage().work + budget.usage().work - 17 - 394_039,
+        setup.usage().work + budget.usage().work - 17 - 394_235,
         37_458
     );
     assert_eq!(retained, 10_408);

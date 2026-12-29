@@ -351,7 +351,7 @@ pub(crate) fn measure(
         let mut known = std::collections::BTreeMap::new();
         let mut pending = vec![(root, false)];
         while let Some((id, expanded)) = pending.pop() {
-            budget.work(size(known.len(), AT)?.saturating_add(1), AT)?;
+            budget.work(3, AT)?;
             if known.contains_key(&id) {
                 continue;
             }

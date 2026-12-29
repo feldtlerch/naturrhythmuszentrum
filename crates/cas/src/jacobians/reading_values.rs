@@ -95,7 +95,7 @@ impl Cas {
                 AT,
             )?;
             budget.work(
-                size(visited.len().saturating_add(1), AT)?.saturating_add(
+                3_u64.saturating_add(
                     size(readings.len(), AT)?.saturating_mul(budget.limits().name_bytes),
                 ),
                 AT,
@@ -231,5 +231,60 @@ impl Cas {
             operands,
             budget,
         )
+    }
+}
+
+#[cfg(test)]
+mod probe_tests {
+    use crate::budget::{Budget, BudgetKind, Limits};
+    use crate::testing::common::TestResult;
+    use crate::{FaultKind, Location};
+
+    /// A shared literal pays three per pop plus the independent name ceiling.
+    /// ´test:unit:cas-probe-jacobian-repeated-operand´
+    #[test]
+    fn cas_probe_jacobian_repeated_operand() -> TestResult {
+        let mut fixture = crate::testing::admission::Fixture::new(0)?;
+        let handles = fixture.cas.admit(
+            &fixture.batch(),
+            &mut crate::testing::common::default_budget()?,
+        )?;
+        let root = handles
+            .get(1)
+            .ok_or("shared expression missing")?
+            .logical_id();
+        for (readings, ceiling, refused_spend) in
+            [(Vec::new(), 26, 23), (vec![String::from("absent")], 41, 33)]
+        {
+            for allowed in [ceiling - 1, ceiling] {
+                let mut budget = Budget::new(Limits {
+                    work: allowed,
+                    name_bytes: 5,
+                    ..Limits::default()
+                })?;
+                budget.work(17, Location::new("prior probe Work"))?;
+                let result =
+                    fixture
+                        .cas
+                        .reading_coefficients_independent(root, &readings, &mut budget);
+                if allowed < ceiling {
+                    assert!(matches!(
+                        result,
+                        Err(crate::Fault {
+                            kind: FaultKind::Exhausted {
+                                budget: BudgetKind::Work,
+                                ..
+                            },
+                            ..
+                        })
+                    ));
+                    assert_eq!(budget.usage().work, refused_spend);
+                } else {
+                    assert!(result.is_ok());
+                    assert_eq!(budget.usage().work, ceiling);
+                }
+            }
+        }
+        Ok(())
     }
 }

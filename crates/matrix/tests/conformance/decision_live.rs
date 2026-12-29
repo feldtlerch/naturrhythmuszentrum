@@ -399,12 +399,12 @@ fn decision_live_admission_work_boundaries() -> TestResult {
 
 /// Physical source, case, association and every live stage share the original caller allowance.
 /// ´test:integration:decision-live-complete-lc-work-boundaries´
-/// ´claim:matrix:decision-live-complete-lc-work-boundaries´ Frozen input environments and exact count-sign admission measure complete cumulative LC Work at `102_037` with atomic one-below refusal.
+/// ´claim:matrix:decision-live-complete-lc-work-boundaries´ Frozen input environments and exact count-sign admission measure complete cumulative LC Work at `102_081` with atomic one-below refusal.
 #[test]
 fn decision_live_complete_lc_work_boundaries() -> TestResult {
     // The complete allowance includes 27 first-kind retentions, one cold
     // Machin probe (71 Work), and 17 prior Work on the same ledger.
-    for (work, accepted) in [(102_037, true), (102_036, false)] {
+    for (work, accepted) in [(102_081, true), (102_080, false)] {
         let mut budget = nrz_bindings::Budget::new(nrz_bindings::Limits {
             work,
             ..nrz_bindings::Limits::default()
@@ -435,8 +435,8 @@ fn decision_live_complete_lc_work_boundaries() -> TestResult {
         let result = published.count(&heap, 3, &mut budget);
         if accepted {
             assert_eq!(result?.current(&heap, &mut ledger()?)?.value(), 3);
-            assert_eq!(budget.usage().work, 102_037);
-            assert_eq!(budget.usage().work - 17, 102_020);
+            assert_eq!(budget.usage().work, 102_081);
+            assert_eq!(budget.usage().work - 17, 102_064);
         } else {
             let Err(LiveDecisionError::Admission(error)) = result else {
                 panic!("one-below complete LC Work must refuse");
@@ -513,7 +513,7 @@ fn lattice_live_scalar_baseline() -> TestResult {
         graph_records
     );
     assert_eq!(heap.provenance_usage(), records);
-    assert_eq!(originals, 99_326);
+    assert_eq!(originals, 99_370);
     assert_eq!(captured - originals, 75);
     assert_eq!(selected - captured, 3);
     assert_eq!(admitted - selected, 2297);
@@ -522,7 +522,7 @@ fn lattice_live_scalar_baseline() -> TestResult {
     assert_eq!(current - materialized, 66);
     assert_eq!(retired - current, 34);
     assert_eq!(budget.usage().work - retired, 1);
-    assert_eq!(budget.usage().work, 102_121);
+    assert_eq!(budget.usage().work, 102_165);
     assert_eq!(graph_records.vertices, 36);
     assert_eq!(graph_records.edges, 96);
     assert_eq!(records.records(), 0);

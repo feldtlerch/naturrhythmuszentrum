@@ -124,12 +124,7 @@ pub(crate) fn append(
     let mut pending = vec![root];
     let mut reached = BTreeSet::new();
     while let Some(id) = pending.pop() {
-        budget.work(
-            size(reached.len(), AT)?
-                .checked_add(1)
-                .ok_or_else(invalid)?,
-            AT,
-        )?;
+        budget.work(3, AT)?;
         if !reached.insert(id) {
             continue;
         }

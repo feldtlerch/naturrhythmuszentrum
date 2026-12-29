@@ -479,12 +479,7 @@ fn metrics(
     let mut support = BTreeSet::new();
     let mut pending = vec![cas.checked(&witness.proof, budget)?];
     while let Some(id) = pending.pop() {
-        budget.work(
-            size(support.len(), AT)?
-                .checked_add(1)
-                .ok_or_else(invalid)?,
-            AT,
-        )?;
+        budget.work(3, AT)?;
         if !support.insert(id) {
             continue;
         }
@@ -527,12 +522,7 @@ fn rank(
     let mut visited = BTreeSet::new();
     let mut unresolved = 0_u64;
     while let Some(id) = pending.pop() {
-        budget.work(
-            size(visited.len(), AT)?
-                .checked_add(1)
-                .ok_or_else(invalid)?,
-            AT,
-        )?;
+        budget.work(3, AT)?;
         if !visited.insert(id) {
             continue;
         }
@@ -608,4 +598,193 @@ pub(crate) fn typed_metrics(
         support,
         encoding: result.witness.bytes.clone(),
     })
+}
+
+#[cfg(test)]
+mod probe_tests {
+    use super::rank;
+    use crate::budget::{Budget, BudgetKind, Limits};
+    use crate::graph::{LogicalId, VertexKind};
+    use crate::testing::common::TestResult;
+    use crate::{Cas, FaultKind, InvalidCode, Location};
+
+    /// Single and shared checked proofs pay every fixed support probe.
+    /// ´test:unit:cas-probe-metrics-support-totals´
+    #[test]
+    fn cas_probe_metrics_support_totals() -> TestResult {
+        use super::metrics;
+        use crate::producer::{Plan, step};
+        use crate::rule::Primitive;
+        use crate::scalar_model::Relation;
+        let mut fixture = crate::testing::native::Fixture::new()?;
+        let mut setup = crate::testing::native::fresh_budget()?;
+        let mut plan = Plan::default();
+        plan.push(
+            step(
+                &fixture.cas,
+                Primitive::Reflexivity,
+                Relation::EqualOnDomain,
+                fixture.one.logical_id(),
+                fixture.one.logical_id(),
+                Vec::new(),
+            ),
+            &mut setup,
+        )?;
+        let witness = plan.check(&mut fixture.cas, fixture.context.logical_id(), &mut setup)?;
+        for ceiling in [351, 352] {
+            let mut budget = Budget::new(Limits {
+                work: ceiling,
+                ..Limits::default()
+            })?;
+            budget.work(17, Location::new("prior probe Work"))?;
+            let result = metrics(&fixture.cas, &witness, 0, 0, 0, &mut budget);
+            if ceiling == 351 {
+                assert!(matches!(
+                    result,
+                    Err(crate::Fault {
+                        kind: FaultKind::Exhausted {
+                            budget: BudgetKind::Work,
+                            ..
+                        },
+                        ..
+                    })
+                ));
+                assert_eq!(budget.usage().work, 349);
+            } else {
+                assert!(result.is_ok(), "{result:?}");
+                assert_eq!(budget.usage().work, ceiling);
+            }
+        }
+        let mut shared = Plan::default();
+        shared.push(
+            step(
+                &fixture.cas,
+                Primitive::Reflexivity,
+                Relation::EqualOnDomain,
+                fixture.one.logical_id(),
+                fixture.one.logical_id(),
+                Vec::new(),
+            ),
+            &mut setup,
+        )?;
+        shared.push(
+            step(
+                &fixture.cas,
+                Primitive::Transitivity,
+                Relation::EqualOnDomain,
+                fixture.one.logical_id(),
+                fixture.one.logical_id(),
+                vec![0, 0],
+            ),
+            &mut setup,
+        )?;
+        let witness = shared.check(&mut fixture.cas, fixture.context.logical_id(), &mut setup)?;
+        for ceiling in [409, 410] {
+            let mut budget = Budget::new(Limits {
+                work: ceiling,
+                ..Limits::default()
+            })?;
+            budget.work(17, Location::new("prior probe Work"))?;
+            let result = metrics(&fixture.cas, &witness, 0, 0, 0, &mut budget);
+            if ceiling == 409 {
+                assert!(matches!(
+                    result,
+                    Err(crate::Fault {
+                        kind: FaultKind::Exhausted {
+                            budget: BudgetKind::Work,
+                            ..
+                        },
+                        ..
+                    })
+                ));
+                assert_eq!(budget.usage().work, 407);
+            } else {
+                assert!(result.is_ok(), "{result:?}");
+                assert_eq!(budget.usage().work, ceiling);
+            }
+        }
+        Ok(())
+    }
+
+    /// A shared operand pays the third fixed probe even after its first visit.
+    /// ´test:unit:cas-probe-rank-repeated-operand´
+    #[test]
+    fn cas_probe_rank_repeated_operand() -> TestResult {
+        let mut fixture = crate::testing::admission::Fixture::new(0)?;
+        let handles = fixture.cas.admit(
+            &fixture.batch(),
+            &mut crate::testing::common::default_budget()?,
+        )?;
+        let root = handles
+            .get(1)
+            .ok_or("shared expression missing")?
+            .logical_id();
+        for ceiling in [25, 26] {
+            let mut budget = Budget::new(Limits {
+                work: ceiling,
+                ..Limits::default()
+            })?;
+            budget.work(17, Location::new("prior probe Work"))?;
+            let result = rank(&fixture.cas, root, None, &mut budget);
+            if ceiling == 25 {
+                assert!(matches!(
+                    result,
+                    Err(crate::Fault {
+                        kind: FaultKind::Exhausted {
+                            budget: BudgetKind::Work,
+                            ..
+                        },
+                        ..
+                    })
+                ));
+                assert_eq!(budget.usage().work, 23);
+            } else {
+                assert!(result.is_ok());
+                assert_eq!(budget.usage().work, 26);
+            }
+        }
+        Ok(())
+    }
+
+    /// Rank charges three Work before looking up an unknown root.
+    /// ´test:unit:cas-probe-rank-foreign-first-debit´
+    #[test]
+    fn cas_probe_rank_foreign_first_debit() -> TestResult {
+        let cas = Cas::new(Limits::default())?;
+        let root = LogicalId {
+            kind: VertexKind::Expression,
+            serial: u64::MAX,
+        };
+        for ceiling in [19, 20] {
+            let mut budget = Budget::new(Limits {
+                work: ceiling,
+                ..Limits::default()
+            })?;
+            budget.work(17, Location::new("prior probe Work"))?;
+            let result = rank(&cas, root, None, &mut budget);
+            if ceiling == 19 {
+                assert!(matches!(
+                    result,
+                    Err(crate::Fault {
+                        kind: FaultKind::Exhausted {
+                            budget: BudgetKind::Work,
+                            ..
+                        },
+                        ..
+                    })
+                ));
+                assert_eq!(budget.usage().work, 17);
+            } else {
+                assert!(matches!(
+                    result,
+                    Err(crate::Fault {
+                        kind: FaultKind::Invalid(InvalidCode::Reference),
+                        ..
+                    })
+                ));
+                assert_eq!(budget.usage().work, 20);
+            }
+        }
+        Ok(())
+    }
 }

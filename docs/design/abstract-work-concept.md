@@ -271,7 +271,7 @@ Bindings root conformance also contains one exact/one-below ReplayWork control a
 |CAS local root construction and recheck|12|The two six-component event vectors in `enclosure/lc_root/tests.rs`.|
 |CAS registered root construction|12|The literal expected trace tuples in `enclosure/lc_root/tests/registered.rs`.|
 |CAS registered root replay|13|The separate replay trace tuples in that file.|
-|Bindings original RootCoverage|6|`tests/integration/lc_roots.rs::lc_original_root_coverage_replays`: expected claim 1, replay 6,140, cumulative export 12,281, repeated replay 6,140, construction 824,775 and original admission 4,474. Zero snapshots and retained bytes excluded.|
+|Bindings original RootCoverage|6|`tests/integration/lc_roots.rs::lc_original_root_coverage_replays`: expected claim 1, replay 6,140, cumulative export 12,281, repeated replay 6,140, construction 821,178 and original admission 4,474. Zero snapshots and retained bytes excluded.|
 |Matrix root preparation|5|`tests/integration/lc_acceptance/root_work.rs::preparation`: key, derivation, hit, native contract and root-adapter usage fields.|
 |Scalar conditional allocation|10|Five top-level additive terms in `expected` for each of the two formats in `src/prepared_sincos.rs::sincos_conditional_allocation_selection`; preflight's nested expansion is not another row.|
 |Delimited fixture total|58|CAS 37, bindings 6, matrix 5, scalar 10.|

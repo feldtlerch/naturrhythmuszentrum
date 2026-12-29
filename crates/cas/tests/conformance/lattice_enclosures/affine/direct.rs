@@ -153,11 +153,11 @@ fn lattice_direct_coordinate_costs() -> TestResult {
     assert_eq!(
         rows,
         [
-            (0, 202_027, 3_440),
-            (1, 202_027, 3_440),
-            (2, 60_967, 1_560),
-            (3, 59_687, 1_560),
-            (4, 83_285, 2_104),
+            (0, 201_949, 3_440),
+            (1, 201_949, 3_440),
+            (2, 60_943, 1_560),
+            (3, 59_663, 1_560),
+            (4, 83_305, 2_104),
         ]
     );
     Ok(())
@@ -168,7 +168,7 @@ fn lattice_direct_coordinate_costs() -> TestResult {
 /// ´claim:cas:lattice-direct-coordinate-work´
 #[test]
 fn lattice_direct_coordinate_work() -> TestResult {
-    for (kind, work) in [(0, 202_027), (2, 60_967), (3, 59_687), (4, 83_285)] {
+    for (kind, work) in [(0, 201_949), (2, 60_943), (3, 59_663), (4, 83_305)] {
         for short in [0, 1] {
             let (mut case, basis, request) = direct(kind)?;
             let before = case.cas.counts();

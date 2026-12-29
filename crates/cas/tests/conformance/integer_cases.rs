@@ -235,21 +235,21 @@ fn integer_case_admission_boundaries() -> TestResult {
     let before = source.cas.counts();
     let mut budget = ledger()?;
     source.cas.admit(&batch, &mut budget)?;
-    assert_eq!(budget.usage().work, 1_534);
+    assert_eq!(budget.usage().work, 1_546);
     assert_eq!(
         source.cas.counts().payload_bytes - before.payload_bytes,
         965
     );
     for (kind, amount) in [
-        (BudgetKind::Work, 1_534),
+        (BudgetKind::Work, 1_546),
         (BudgetKind::StagedPayloadBytes, 4_368),
         (BudgetKind::PayloadBytes, 3_311),
     ] {
         assert!(admission_attempt(kind, amount, 0)?);
         assert!(!admission_attempt(kind, amount - 1, 0)?);
     }
-    assert!(admission_attempt(BudgetKind::Work, 1_534 + 37, 37)?);
-    assert!(!admission_attempt(BudgetKind::Work, 1_534 + 36, 37)?);
+    assert!(admission_attempt(BudgetKind::Work, 1_546 + 37, 37)?);
+    assert!(!admission_attempt(BudgetKind::Work, 1_546 + 36, 37)?);
     Ok(())
 }
 

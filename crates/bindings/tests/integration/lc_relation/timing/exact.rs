@@ -165,7 +165,7 @@ fn lc_relation_timing_exact_lifted_cycles() -> TestResult {
     let cycles = vec![number("1")?, number("1")?];
     let mut measured = ledger()?;
     let cover = timing.pairs_cover(cycles.clone(), &pi()?, &mut measured)?;
-    assert_eq!(measured.usage().work, 1_405_127);
+    assert_eq!(measured.usage().work, 1_405_677);
     assert_eq!(cover.cycles(), cycles);
     assert_eq!(cover.rate(), &[number("20/11")?, number("20/9")?]);
     lifted_work_boundaries(&timing, &cover)
@@ -334,13 +334,13 @@ fn check_fibres(cover: &LcTimingCover) -> TestResult {
 fn lifted_work_boundaries(timing: &LcSampleTimes, cover: &LcTimingCover) -> TestResult {
     let cycles = vec![number("1")?, number("1")?];
     let pi = pi()?;
-    for (remaining, succeeds) in [(1_405_127, true), (1_405_126, false)] {
+    for (remaining, succeeds) in [(1_405_677, true), (1_405_676, false)] {
         let mut budget = literal_budget(remaining)?;
         let outcome = timing.pairs_cover(cycles.clone(), &pi, &mut budget);
         assert_eq!(outcome.is_ok(), succeeds);
         if succeeds {
             assert_eq!(outcome?.rate(), cover.rate());
-            assert_eq!(budget.usage().work, 1_405_127 + 17);
+            assert_eq!(budget.usage().work, 1_405_677 + 17);
         } else {
             assert_work_refusal(&outcome);
         }
@@ -352,14 +352,14 @@ fn lifted_work_boundaries(timing: &LcSampleTimes, cover: &LcTimingCover) -> Test
         (
             "minimum rate, fixed phase five",
             "20/11",
-            [897_164, 897_163],
+            [897_578, 897_577],
         ),
         (
             "midpoint rate, fixed phase five",
             "200/99",
-            [899_757, 899_756],
+            [900_171, 900_170],
         ),
-        ("maximum rate, fixed phase five", "20/9", [894_380, 894_379]),
+        ("maximum rate, fixed phase five", "20/9", [894_794, 894_793]),
     ] {
         let parameters = parameters(number(rate)?, number("5")?);
         for (remaining, succeeds) in limits.into_iter().zip([true, false]) {

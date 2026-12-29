@@ -30,7 +30,7 @@ fn prior(work: u64) -> TestResult<Budget> {
 /// ´claim:matrix:lattice-live-attempt-preparation-boundaries´
 #[test]
 fn lattice_live_attempt_preparation_boundaries() -> TestResult {
-    for (retry, limits) in [(false, [129_363, 129_362]), (true, [146_862, 146_861])] {
+    for (retry, limits) in [(false, [129_427, 129_426]), (true, [146_926, 146_925])] {
         for (position, work) in limits.into_iter().enumerate() {
             preparation(retry, work, position == 0)?;
         }
@@ -110,9 +110,9 @@ enum Boundary {
 #[test]
 fn lattice_live_attempt_work_boundaries() -> TestResult {
     for (owner, limits) in [
-        (Boundary::Containment, [21_469, 21_468]),
-        (Boundary::Preparation, [150_815, 150_814]),
-        (Boundary::Decision, [320_180, 320_179]),
+        (Boundary::Containment, [21_485, 21_484]),
+        (Boundary::Preparation, [150_895, 150_894]),
+        (Boundary::Decision, [320_324, 320_323]),
     ] {
         for (position, work) in limits.into_iter().enumerate() {
             boundary(owner, work, position == 0)?;

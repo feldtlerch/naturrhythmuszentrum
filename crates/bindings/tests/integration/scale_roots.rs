@@ -107,12 +107,12 @@ fn scale_root_reuse_work_boundaries() -> TestResult {
     // The irrational warm scale-two miss retains its exact checker and pays
     // one requested-key allowance independent of the preceding scale-4 slot.
     for (primed, scale, changed, required) in [
-        (false, 4, false, 17_396),
+        (false, 4, false, 17_404),
         (true, 4, false, 180),
-        (true, 9, false, 17_396),
-        (true, 4, true, 17_396),
+        (true, 9, false, 17_404),
+        (true, 4, true, 17_404),
         (false, 1, false, 176),
-        (true, 2, false, 56_769),
+        (true, 2, false, 56_793),
     ] {
         for admitted in [false, true] {
             let registry = Registry::new(ExponentPolicy::Rational);
@@ -127,7 +127,7 @@ fn scale_root_reuse_work_boundaries() -> TestResult {
         .measure()
         .scale_witness()
         .sqrt(&mut checker)?;
-    assert_eq!(checker.usage().work, 17_213);
+    assert_eq!(checker.usage().work, 17_221);
     Ok(())
 }
 
@@ -275,14 +275,14 @@ fn scale_root_reuse_expression_content() -> TestResult {
 #[test]
 fn scale_root_reuse_alternation_boundaries() -> TestResult {
     let sequence = [
-        (4, 17_396),
-        (9, 17_396),
+        (4, 17_404),
+        (9, 17_404),
         (4, 180),
         (9, 180),
-        (16, 17_588),
-        (25, 17_588),
-        (36, 17_588),
-        (4, 17_396),
+        (16, 17_596),
+        (25, 17_596),
+        (36, 17_596),
+        (4, 17_404),
     ];
     for (position, (scale, required)) in sequence.iter().enumerate() {
         for admitted in [false, true] {

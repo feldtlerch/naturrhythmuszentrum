@@ -160,7 +160,7 @@ impl Mapping {
         let mut pending = vec![(root, false)];
         let mut mapped = BTreeMap::new();
         while let Some((id, expanded)) = pending.pop() {
-            budget.work(size(mapped.len(), AT)?.saturating_add(1), AT)?;
+            budget.work(3, AT)?;
             if mapped.contains_key(&id) {
                 continue;
             }
@@ -452,4 +452,60 @@ fn identities(
 /// General functional coordinate changes are outside exact renaming.
 const fn invalid() -> Fault {
     Fault::invalid(InvalidCode::Scope, AT)
+}
+
+#[cfg(test)]
+mod probe_tests {
+    use super::Mapping;
+    use crate::Location;
+    use crate::testing::common::{TestResult, default_budget};
+    use std::collections::BTreeMap;
+
+    /// A shared operand traverses one complete fixed-price axis transform.
+    /// ´test:unit:cas-probe-axis-shared-transform´
+    #[test]
+    fn cas_probe_axis_shared_transform() -> TestResult {
+        use crate::FaultKind;
+        use crate::budget::{Budget, BudgetKind, Limits};
+        for ceiling in [2_199, 2_200] {
+            let mut fixture = crate::testing::admission::Fixture::new(0)?;
+            let handles = fixture
+                .cas
+                .admit(&fixture.batch(), &mut default_budget()?)?;
+            let root = handles
+                .get(1)
+                .ok_or("shared expression missing")?
+                .logical_id();
+            let (header, _) =
+                crate::descriptor::metadata(&fixture.cas.state, root, &mut default_budget()?)?;
+            let map = Mapping {
+                coordinates: BTreeMap::new(),
+                headers: BTreeMap::from([(header, header)]),
+                spaces: BTreeMap::new(),
+            };
+            let mut budget = Budget::new(Limits {
+                work: ceiling,
+                ..Limits::default()
+            })?;
+            budget.work(17, Location::new("prior probe Work"))?;
+            let result = map.transform(&mut fixture.cas, root, &mut budget);
+            if ceiling == 2_200 {
+                assert!(result.is_ok(), "{result:?}");
+                assert_eq!(budget.usage().work, ceiling);
+            } else {
+                assert!(matches!(
+                    result,
+                    Err(crate::Fault {
+                        kind: FaultKind::Exhausted {
+                            budget: BudgetKind::Work,
+                            ..
+                        },
+                        ..
+                    })
+                ));
+                assert!(budget.usage().work <= ceiling);
+            }
+        }
+        Ok(())
+    }
 }

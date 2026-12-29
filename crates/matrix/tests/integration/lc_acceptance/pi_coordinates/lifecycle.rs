@@ -256,7 +256,7 @@ fn pi_live_coordinate_unsupported_constants_are_atomic() -> TestResult {
         exact.mul(&exact, &mut setup)?,
     ]
     .into_iter()
-    .zip([188_253, 211_903])
+    .zip([188_329, 211_983])
     {
         let plan = fixture::with_scale(Scale::Expression(value))?;
         unsupported::<f32>(&plan, spent)?;

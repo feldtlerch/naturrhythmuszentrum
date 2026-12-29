@@ -183,10 +183,10 @@ fn bindings_decision_admission() -> TestResult {
     assert_eq!(selected.witness().hypotheses().len(), 1);
     assert_eq!(
         (physical_work, case_work, admission_work),
-        (52_666, 29_169, 14)
+        (52_678, 29_201, 14)
     );
     assert_eq!(proof_end - physical_work - case_work, 3);
-    assert_eq!(budget.usage().work, 81_852);
+    assert_eq!(budget.usage().work, 81_896);
     assert_eq!(selected.retained_payload_bytes(), 13_842);
     assert_eq!(selected.usage()[1].work - selected.usage()[0].work, 14);
     let mut reused = ledger()?;
@@ -356,7 +356,7 @@ fn bindings_decision_domain_refusals() -> TestResult {
 fn bindings_decision_preparation_boundaries() -> TestResult {
     let owner = physical_source("LC nominal reference", false)?;
     let before = owner.cas()?.counts();
-    for (work, accepted) in [(52_666, true), (52_665, false)] {
+    for (work, accepted) in [(52_678, true), (52_677, false)] {
         let mut budget = nrz_bindings::Budget::new(nrz_bindings::Limits {
             work,
             ..nrz_bindings::Limits::default()
@@ -368,7 +368,7 @@ fn bindings_decision_preparation_boundaries() -> TestResult {
     let physical = DecisionExpression::declared(owner, "quotient", &mut ledger()?)?;
     let source = fixture(false, "3", "10/Pi")?;
     let before = source.frame.cas.counts();
-    for (work, accepted) in [(29_169, true), (29_168, false)] {
+    for (work, accepted) in [(29_201, true), (29_200, false)] {
         let mut budget = nrz_bindings::Budget::new(nrz_bindings::Limits {
             work,
             ..nrz_bindings::Limits::default()
@@ -440,7 +440,7 @@ fn bindings_decision_snapshot_boundaries() -> TestResult {
 #[test]
 fn bindings_decision_cumulative_boundary() -> TestResult {
     let owner = physical_source("LC nominal reference", false)?;
-    for (work, accepted) in [(81_869, true), (81_868, false)] {
+    for (work, accepted) in [(81_913, true), (81_912, false)] {
         let mut source = fixture(false, "3", "10/Pi")?;
         let mut budget = nrz_bindings::Budget::new(nrz_bindings::Limits {
             work,
@@ -463,7 +463,7 @@ fn bindings_decision_cumulative_boundary() -> TestResult {
         let result = case.admit(Arc::clone(&graph), witness, case.attachment(), &mut budget);
         assert_eq!(result.is_ok(), accepted);
         if accepted {
-            assert_eq!(budget.usage().work, 81_869);
+            assert_eq!(budget.usage().work, 81_913);
         }
         assert_eq!(
             graph.lock().map_err(|_| "graph owner poisoned")?.counts(),

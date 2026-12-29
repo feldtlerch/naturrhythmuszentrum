@@ -34,7 +34,7 @@ struct Costs {
 const COSTS: [Costs; 3] = [
     Costs {
         kind: 0,
-        question: 61_705,
+        question: 61_777,
         association: 26_221,
         authentication: 11,
         question_bytes: 7_025,
@@ -43,7 +43,7 @@ const COSTS: [Costs; 3] = [
     },
     Costs {
         kind: 1,
-        question: 46_838,
+        question: 46_894,
         association: 43_720,
         authentication: 17,
         question_bytes: 5_711,
@@ -52,7 +52,7 @@ const COSTS: [Costs; 3] = [
     },
     Costs {
         kind: 2,
-        question: 32_654,
+        question: 32_694,
         association: 43_720,
         authentication: 17,
         question_bytes: 3_297,
@@ -429,9 +429,9 @@ fn bindings_lattice_owner_prefixes() -> TestResult {
     assert_eq!(owner_receipts(false, 1)?, [17; 7]);
     assert_eq!(owner_receipts(false, 2)?, [18, 18, 18, 18, 19, 23, 18]);
     let accepted = owner_receipts(false, 0)?;
-    assert_eq!(accepted[0], 6_771);
-    assert_eq!(accepted[1], 6_778);
-    assert_eq!(accepted[2], 32_654);
+    assert_eq!(accepted[0], 6_779);
+    assert_eq!(accepted[1], 6_786);
+    assert_eq!(accepted[2], 32_694);
     assert_eq!(accepted[3], 43_720);
     assert_eq!(accepted[4], 17);
     assert_eq!(accepted[5], 2_232);

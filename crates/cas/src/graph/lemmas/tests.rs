@@ -247,7 +247,7 @@ fn constant_citation_selected_work() -> TestResult {
             .cas
             .prepare_constant(&fixture.context, &fixture.pi, &mut budget)?;
         let measured = budget.usage().work;
-        assert_eq!(measured, 10_938);
+        assert_eq!(measured, 10_954);
         if let Some(first) = cold_work {
             assert_eq!(measured, first);
         } else {
@@ -260,7 +260,7 @@ fn constant_citation_selected_work() -> TestResult {
     empty
         .cas
         .prepare_constant(&empty.context, &empty.pi, &mut budget)?;
-    assert_eq!(budget.usage().work, 10_938);
+    assert_eq!(budget.usage().work, 10_954);
     Ok(())
 }
 

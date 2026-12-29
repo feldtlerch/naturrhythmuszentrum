@@ -42,13 +42,13 @@ fn bindings_lattice_coordinate_cache_work() -> TestResult {
             } else {
                 exhausted(&result.err().ok_or("short cache lookup accepted")?)?;
                 let prefix = match (cost.fixture, cost.name) {
-                    (0, "axis_a") => 39_913,
-                    (0 | 1, "period0") | (1, "period1") => 39_267,
-                    (_, "zero") => 3_942,
-                    (1, "axis_a" | "axis_b") => 6_313,
-                    (2, "axis_a") => 6_601,
-                    (2, "period0" | "period1") => 6_507,
-                    (2, "axis_b") => 6_505,
+                    (0, "axis_a") => 39_941,
+                    (0 | 1, "period0") | (1, "period1") => 39_295,
+                    (_, "zero") => 3_950,
+                    (1, "axis_a" | "axis_b") => 6_321,
+                    (2, "axis_a") => 6_609,
+                    (2, "period0" | "period1") => 6_515,
+                    (2, "axis_b") => 6_513,
                     _ => return Err("unmeasured cache fixture".into()),
                 };
                 assert_eq!(budget.usage().work, prefix);
@@ -79,7 +79,7 @@ fn bindings_lattice_coordinate_cache_identity() -> TestResult {
         let before = owner.cas()?.counts();
         let foreign_before = other.0.cas()?.counts();
         let requests = [(Rc::clone(&owner), "period0"), other];
-        for (work, accepted) in [(78_516, true), (78_515, false)] {
+        for (work, accepted) in [(78_572, true), (78_571, false)] {
             let mut budget = prior(work)?;
             let result = DecisionCoordinate::declared_many(&requests, &mut budget);
             if accepted {
@@ -92,7 +92,7 @@ fn bindings_lattice_coordinate_cache_identity() -> TestResult {
                     .graph()
                     .ok_or("missing independent graph")?;
                 assert!(!std::ptr::eq(first, second));
-                assert_eq!(budget.usage().work, 78_516);
+                assert_eq!(budget.usage().work, 78_572);
             } else {
                 exhausted(
                     &result

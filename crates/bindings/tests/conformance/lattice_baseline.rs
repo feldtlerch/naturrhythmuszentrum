@@ -21,9 +21,9 @@ fn selected(budget: &mut Budget) -> TestResult<SelectedDecision> {
     let start = budget.usage().work;
     let model = DecisionExpression::declared(Rc::clone(&owner), "model", budget)?;
     assert_eq!(model.exact(), Some(&ExactConstant::one()));
-    assert_eq!(budget.usage().work - start, 34_757);
+    assert_eq!(budget.usage().work - start, 34_763);
     let physical = DecisionExpression::declared(owner, "quotient", budget)?;
-    assert_eq!(budget.usage().work - start, 116_214);
+    assert_eq!(budget.usage().work - start, 116_182);
     let mut source = fixture(false, "3", "10/Pi")?;
     let case = IntegerDecisionCase::declare(
         &source.frame.cas,
