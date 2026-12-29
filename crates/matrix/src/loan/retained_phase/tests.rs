@@ -36,6 +36,35 @@ fn retained_phase_pointer_layout() {
     );
 }
 
+/// Evaluation prepayment counts every alternative and ready parent once.
+/// ´test:unit:retained-phase-evaluation-work-formula´
+#[test]
+fn retained_phase_evaluation_work_formula() -> Result<(), crate::loan::LoanError> {
+    use super::application::PhasePlan;
+
+    let plan = PhasePlan {
+        capacity: 2,
+        alternatives: 2,
+        parent_words: 1,
+        declared_ready: 2,
+    };
+    let empty = PhasePlan {
+        capacity: 0,
+        alternatives: 0,
+        parent_words: 0,
+        declared_ready: 0,
+    };
+    assert_eq!(empty.evaluation_work(1, 1, 2, 0)?, 0);
+    assert_eq!(plan.evaluation_work(1, 1, 2, 0)?, 7);
+    assert_eq!(plan.evaluation_work(1, 1, 2, 1)?, 614);
+    assert_eq!(plan.evaluation_work(1, 1, 2, 2)?, 1_221);
+    assert!(matches!(
+        plan.evaluation_work(1, 1, 2, 3),
+        Err(crate::loan::LoanError::LayoutMismatch)
+    ));
+    Ok(())
+}
+
 // Wrapper budgets are request-local; the owner has no live pin selection here.
 
 /// Owner admission preserves prior Work and accepts exact byte ceilings.

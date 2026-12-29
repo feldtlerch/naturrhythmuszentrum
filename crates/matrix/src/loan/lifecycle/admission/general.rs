@@ -138,7 +138,7 @@ fn phase_initialize(
     prepared: &mut PhasePrepared,
     member: &crate::loan::retained_phase::PhaseApplicationRequest,
     roots: &[bool],
-    sources_ready: bool,
+    sources_ready: &[bool],
 ) -> Result<(), LoanError> {
     use crate::loan::retained_phase::payload::{PhaseCellOutcome, PhaseRowStatus};
     let plan = member.plan()?;
@@ -146,6 +146,9 @@ fn phase_initialize(
         PhasePrepared::Binary32(detached, outcomes, status)
         | PhasePrepared::Binary64(detached, outcomes, status) => (detached, outcomes, status),
     };
+    if sources_ready.len() != plan.capacity {
+        return Err(LoanError::LayoutMismatch);
+    }
     let per_parent = plan
         .alternatives
         .checked_div(plan.capacity.max(1))
@@ -170,7 +173,7 @@ fn phase_initialize(
         let demanded = span.contains(&PhaseRowStatus::Pending);
         if demanded {
             detached.demand[cell / 64] |= 1_u64 << (cell % 64);
-            if sources_ready {
+            if sources_ready[cell] {
                 actual_ready = actual_ready
                     .checked_add(1)
                     .ok_or(LoanError::CountOverflow)?;
@@ -179,7 +182,7 @@ fn phase_initialize(
         }
         *outcome = if !demanded {
             PhaseCellOutcome::NotRequested
-        } else if sources_ready {
+        } else if sources_ready[cell] {
             PhaseCellOutcome::Pending
         } else {
             PhaseCellOutcome::MissingInput
@@ -227,7 +230,7 @@ pub(in crate::loan) struct Checked {
     /// Covered named-point dependency conjunction, absent on target-derived routes.
     pub(in crate::loan) named_ready: Option<NamedReady>,
     /// Direct phase coordinate coverage outside destination channels.
-    pub(in crate::loan) phase_ready: Option<bool>,
+    pub(in crate::loan) phase_ready: Option<Vec<bool>>,
 }
 
 /// Authenticated named-point coverage before mask initialization.
@@ -1011,7 +1014,10 @@ fn try_request(
         None
     };
     if let (Some(member), Some(checked)) = (borrowed.phase.first(), checked.as_ref()) {
-        member.validate_roots(&borrowed.roots, checked.phase_ready.unwrap_or(false))?;
+        member.validate_roots(
+            &borrowed.roots,
+            checked.phase_ready.as_deref().unwrap_or(&[]),
+        )?;
     }
     let plan =
         account
@@ -1456,15 +1462,18 @@ fn prepare(
             &mut prepared,
             member,
             &request.roots,
-            checked.phase_ready.unwrap_or(false),
+            checked.phase_ready.as_deref().unwrap_or(&[]),
         )?;
         guard.acquired(false)?;
         guard.acquired(false)?;
         guard.acquired(false)?;
-        if let Some(member) = request.phase.first()
-            && member.row_capacity() != 0
-        {
-            guard.acquired(false)?;
+        if let Some(member) = request.phase.first() {
+            if member.row_capacity() != 0 {
+                guard.acquired(false)?;
+            }
+            if member.dependency_capacity() != 0 {
+                guard.acquired(false)?;
+            }
         }
         Some(prepared)
     } else {
@@ -1784,6 +1793,8 @@ fn prepare(
                     rows,
                     dependencies,
                     epsilon,
+                    components,
+                    max_rows,
                     ..
                 } = *member;
                 let records = NativeRecords::Phase32(Box::new(PhaseRetained {
@@ -1792,6 +1803,8 @@ fn prepare(
                     outcomes,
                     status,
                     dependencies,
+                    components,
+                    max_rows,
                     epsilon,
                 }));
                 (detached, records, law)
@@ -1806,6 +1819,8 @@ fn prepare(
                     rows,
                     dependencies,
                     epsilon,
+                    components,
+                    max_rows,
                     ..
                 } = *member;
                 let records = NativeRecords::Phase64(Box::new(PhaseRetained {
@@ -1814,6 +1829,8 @@ fn prepare(
                     outcomes,
                     status,
                     dependencies,
+                    components,
+                    max_rows,
                     epsilon,
                 }));
                 (detached, records, law)

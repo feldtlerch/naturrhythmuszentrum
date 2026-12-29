@@ -4,7 +4,8 @@
 use std::{marker::PhantomData, mem::size_of};
 
 use nrz_bindings::{
-    Budget, ManagedInventory, ManagedRole, ManagedSymbol, readings::algebra::Location,
+    Budget, ManagedInventory, ManagedRole, ManagedSymbol,
+    readings::algebra::{Location, limits::BudgetKind},
 };
 use nrz_scalar::Scalar;
 
@@ -56,6 +57,49 @@ pub(in crate::loan) struct PhasePlan {
     pub(in crate::loan) declared_ready: usize,
 }
 
+impl PhasePlan {
+    /// Checked evaluation reservation for the declared ready parent count.
+    pub(in crate::loan) fn evaluation_work(
+        self,
+        components: usize,
+        rows: usize,
+        degree: usize,
+        ready: usize,
+    ) -> Result<u64, LoanError> {
+        if ready > self.declared_ready {
+            return Err(LoanError::LayoutMismatch);
+        }
+        let per_parent = components
+            .checked_mul(rows)
+            .ok_or(LoanError::CountOverflow)?;
+        let point = degree
+            .checked_mul(4)
+            .and_then(|n| n.checked_add(576))
+            .ok_or(LoanError::CountOverflow)?;
+        let invocation = per_parent
+            .checked_mul(point)
+            .ok_or(LoanError::CountOverflow)?;
+        let row_visits = per_parent.checked_mul(21).ok_or(LoanError::CountOverflow)?;
+        let ready_work = invocation
+            .checked_add(row_visits)
+            .and_then(|n| n.checked_add(2))
+            .and_then(|n| n.checked_mul(ready))
+            .ok_or(LoanError::CountOverflow)?;
+        let total = self
+            .parent_words
+            .checked_add(
+                self.alternatives
+                    .div_ceil(64)
+                    .checked_mul(4)
+                    .ok_or(LoanError::CountOverflow)?,
+            )
+            .and_then(|n| n.checked_add(self.alternatives))
+            .and_then(|n| n.checked_add(ready_work))
+            .ok_or(LoanError::CountOverflow)?;
+        u64::try_from(total).map_err(|_| LoanError::CountOverflow)
+    }
+}
+
 /// One format-specific, application-owned request before native reservation.
 #[derive(Debug)]
 pub(in crate::loan) struct MemberRequest<P: Scalar> {
@@ -74,7 +118,7 @@ pub(in crate::loan) struct MemberRequest<P: Scalar> {
     /// Original row ordinal or inactive hole in parent/component/row order.
     pub(in crate::loan) rows: Vec<Option<PhaseRowRequest<P>>>,
     /// Two ordered application-owned value/error source selections.
-    pub(in crate::loan) dependencies: [PhasePublishedDependency; 2],
+    pub(in crate::loan) dependencies: Vec<[PhasePublishedDependency; 2]>,
     /// Requested maximum row error.
     pub(in crate::loan) epsilon: P,
     /// Explicit finite per-parent and complete-output execution bound.
@@ -112,7 +156,7 @@ impl PhaseApplicationRequest {
         components: usize,
         max_rows: usize,
         rows: Vec<Option<usize>>,
-        dependencies: [PhasePublishedDependency; 2],
+        dependencies: Vec<[PhasePublishedDependency; 2]>,
         epsilon: f32,
         limits: ExecutionLimits,
     ) -> Self {
@@ -146,7 +190,7 @@ impl PhaseApplicationRequest {
         components: usize,
         max_rows: usize,
         rows: Vec<Option<usize>>,
-        dependencies: [PhasePublishedDependency; 2],
+        dependencies: Vec<[PhasePublishedDependency; 2]>,
         epsilon: f64,
         limits: ExecutionLimits,
     ) -> Self {
@@ -198,6 +242,14 @@ impl PhaseApplicationRequest {
         }
     }
 
+    /// Request-owned dependency backing moves into the retained member.
+    pub(in crate::loan) const fn dependency_capacity(&self) -> usize {
+        match &self.inner {
+            Application::Binary32(member) => member.dependencies.capacity(),
+            Application::Binary64(member) => member.dependencies.capacity(),
+        }
+    }
+
     /// Exact common-permit addition for the one member payload.
     pub(in crate::loan) fn inventory(&self) -> Result<MemberInventory, LoanError> {
         match &self.inner {
@@ -223,7 +275,7 @@ impl PhaseApplicationRequest {
     pub(in crate::loan) fn validate_roots(
         &self,
         roots: &[bool],
-        sources_ready: bool,
+        sources_ready: &[bool],
     ) -> Result<(), LoanError> {
         match &self.inner {
             Application::Binary32(member) => member.validate_roots(roots, sources_ready),
@@ -250,7 +302,7 @@ impl PhaseApplicationRequest {
         account: u64,
         budget: &mut Budget,
         inspected: &mut u64,
-    ) -> Result<bool, LoanError> {
+    ) -> Result<Vec<bool>, LoanError> {
         match &self.inner {
             Application::Binary32(member) => {
                 member.authenticate_sources(uses, account, budget, inspected)
@@ -275,7 +327,7 @@ impl<P: Scalar + 'static> MemberRequest<P> {
         components: usize,
         max_rows: usize,
         rows: Vec<Option<usize>>,
-        dependencies: [PhasePublishedDependency; 2],
+        dependencies: Vec<[PhasePublishedDependency; 2]>,
         epsilon: P,
         limits: ExecutionLimits,
     ) -> Self {
@@ -332,16 +384,29 @@ impl<P: Scalar + 'static> MemberRequest<P> {
         self.limits
             .check(1, invocation.max(output))
             .map_err(|_| LoanError::UnsupportedContract)?;
-        Ok(PhasePlan {
+        if self.dependencies.len() != self.capacity {
+            return Err(LoanError::LayoutMismatch);
+        }
+        let plan = PhasePlan {
             capacity: self.capacity,
             alternatives,
             parent_words: self.capacity.div_ceil(64),
             declared_ready: self.declared_ready,
-        })
+        };
+        let _ =
+            plan.evaluation_work(self.components, self.max_rows, degree, self.declared_ready)?;
+        Ok(plan)
     }
 
-    fn validate_roots(&self, roots: &[bool], sources_ready: bool) -> Result<(), LoanError> {
+    pub(in crate::loan) fn validate_roots(
+        &self,
+        roots: &[bool],
+        sources_ready: &[bool],
+    ) -> Result<(), LoanError> {
         let plan = self.plan()?;
+        if sources_ready.len() != plan.capacity {
+            return Err(LoanError::LayoutMismatch);
+        }
         if roots.len()
             != plan
                 .alternatives
@@ -355,24 +420,23 @@ impl<P: Scalar + 'static> MemberRequest<P> {
             .checked_mul(self.max_rows)
             .ok_or(LoanError::CountOverflow)?;
         let mut actual_ready = 0_usize;
-        for cell in 0..plan.capacity {
+        for (cell, source_ready) in sources_ready.iter().copied().enumerate() {
             let start = cell
                 .checked_mul(per_parent)
                 .ok_or(LoanError::CountOverflow)?;
             let end = start
                 .checked_add(per_parent)
                 .ok_or(LoanError::CountOverflow)?;
-            let mut demanded = false;
+            let demanded = roots[start..end].iter().any(|root| *root);
             for index in start..end {
                 let root = roots[index];
                 let same_root =
                     (1..4).all(|channel| roots[channel * plan.alternatives + index] == root);
-                if !same_root || (root && self.rows[index].is_none()) {
+                if !same_root || root != (demanded && self.rows[index].is_some()) {
                     return Err(LoanError::LayoutMismatch);
                 }
-                demanded |= root;
             }
-            actual_ready += usize::from(demanded && sources_ready);
+            actual_ready += usize::from(demanded && source_ready);
         }
         if actual_ready > plan.declared_ready {
             return Err(LoanError::LayoutMismatch);
@@ -396,6 +460,13 @@ impl<P: Scalar + 'static> MemberRequest<P> {
                         .checked_mul(size_of::<Option<PhaseRowRequest<P>>>())?,
                 )
             })
+            .and_then(|n| {
+                n.checked_add(
+                    self.dependencies
+                        .capacity()
+                        .checked_mul(size_of::<[PhasePublishedDependency; 2]>())?,
+                )
+            })
             .and_then(|n| n.checked_add(self.capacity.checked_mul(size_of::<PhaseCellOutcome>())?))
             .and_then(|n| {
                 n.checked_add(plan.alternatives.checked_mul(size_of::<PhaseRowStatus>())?)
@@ -406,6 +477,7 @@ impl<P: Scalar + 'static> MemberRequest<P> {
             .and_then(|n| n.checked_add(usize::from(self.capacity != 0)))
             .and_then(|n| n.checked_add(usize::from(plan.alternatives != 0)))
             .and_then(|n| n.checked_add(usize::from(self.rows.capacity() != 0)))
+            .and_then(|n| n.checked_add(usize::from(self.dependencies.capacity() != 0)))
             .ok_or(LoanError::CountOverflow)?;
         let initialization = plan
             .parent_words
@@ -458,11 +530,14 @@ impl<P: Scalar + 'static> MemberRequest<P> {
             })?;
         let plan = self.plan()?;
         let row_count = frozen.seal().rows;
-        if self
-            .rows
-            .iter()
-            .flatten()
-            .any(|row| row.ordinal >= row_count)
+        if self.max_rows < row_count
+            || self.rows.chunks_exact(self.max_rows).any(|component| {
+                component.iter().enumerate().any(|(slot, row)| {
+                    row.as_ref().map_or(slot < row_count, |row| {
+                        slot >= row_count || row.ordinal != slot
+                    })
+                })
+            })
         {
             return Err(LoanError::TargetMismatch);
         }
@@ -525,9 +600,20 @@ impl<P: Scalar + 'static> MemberRequest<P> {
         account: u64,
         budget: &mut Budget,
         inspected: &mut u64,
-    ) -> Result<bool, LoanError> {
+    ) -> Result<Vec<bool>, LoanError> {
         let local = uses.len().checked_add(4).ok_or(LoanError::CountOverflow)?;
         crate::loan::charge(budget, local)?;
+        crate::loan::charge(
+            budget,
+            self.capacity
+                .checked_mul(2)
+                .ok_or(LoanError::CountOverflow)?,
+        )?;
+        budget.check(
+            BudgetKind::StagedPayloadBytes,
+            u64::try_from(self.capacity).map_err(|_| LoanError::ByteOverflow)?,
+            AT,
+        )?;
         for use_record in uses {
             if use_record.original_account()? != account {
                 return Err(LoanError::ForeignAccount);
@@ -545,8 +631,28 @@ impl<P: Scalar + 'static> MemberRequest<P> {
     }
 }
 
-/// Check both coordinate pairs against their frozen numerical declarations.
+/// Check each parent's ordered coordinate pair against its frozen declarations.
 fn direct_sources<P: Scalar + 'static, U: SourceUse>(
+    frozen: &FrozenPhase<P>,
+    dependencies: &[[PhasePublishedDependency; 2]],
+    uses: &[U],
+    inspected: &mut u64,
+) -> Result<Vec<bool>, LoanError> {
+    if matches!(frozen.original, OriginalSource::ComplexReading(_)) {
+        return Err(LoanError::UnsupportedContract);
+    }
+    let mut ready = Vec::new();
+    ready
+        .try_reserve_exact(dependencies.len())
+        .map_err(|_| LoanError::AllocationRefused)?;
+    for pair in dependencies {
+        ready.push(direct_source_pair(frozen, pair, uses, inspected)?);
+    }
+    Ok(ready)
+}
+
+/// Check both coordinates for one parent without output target edges.
+fn direct_source_pair<P: Scalar + 'static, U: SourceUse>(
     frozen: &FrozenPhase<P>,
     dependencies: &[PhasePublishedDependency; 2],
     uses: &[U],
@@ -567,7 +673,9 @@ fn direct_sources<P: Scalar + 'static, U: SourceUse>(
                 if map.leaves().len() != 1 {
                     return Err(LoanError::UnsupportedContract);
                 }
-                (&leaf.symbols, leaf.selection)
+                // The selected original family entry is frozen in the map.
+                // Its published direct scalar reading has one entry at zero.
+                (&leaf.symbols, 0)
             }
             OriginalSource::ComplexComponents { components, .. } => (
                 components.symbols(index).ok_or(LoanError::TargetMismatch)?,
@@ -630,6 +738,80 @@ fn direct_sources<P: Scalar + 'static, U: SourceUse>(
         )?;
     }
     Ok(covered)
+}
+
+/// Recheck the retained direct dependencies before an irreversible handback.
+///
+/// The historical uses remain attached to the same core; this does not
+/// acquire a new edge or allocate another coverage vector.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the retained use and masks have separate owners"
+)]
+pub(in crate::loan) fn recheck_publication_sources(
+    law: &RetainedPhase,
+    dependencies: &[[PhasePublishedDependency; 2]],
+    uses: &[crate::loan::registry::GeneralExternalUse],
+    account: u64,
+    demand: &[u64],
+    ready: &[u64],
+    budget: &mut Budget,
+    inspected: &mut u64,
+) -> Result<(), LoanError> {
+    let local = uses.len().checked_add(4).ok_or(LoanError::CountOverflow)?;
+    crate::loan::charge(budget, local)?;
+    for use_record in uses {
+        if use_record.original_account()? != account {
+            return Err(LoanError::ForeignAccount);
+        }
+    }
+    let frozen = law.frozen()?;
+    for (cell, pair) in dependencies.iter().enumerate() {
+        let covered = match frozen {
+            super::FrozenLaw::Binary32(frozen) => {
+                direct_source_pair(frozen, pair, uses, inspected)?
+            }
+            super::FrozenLaw::Binary64(frozen) => {
+                direct_source_pair(frozen, pair, uses, inspected)?
+            }
+        };
+        if crate::loan::payload::bit(demand, cell)
+            && covered != crate::loan::payload::bit(ready, cell)
+        {
+            return Err(LoanError::CoverageMismatch);
+        }
+    }
+    Ok(())
+}
+
+/// Recheck one published parent's historical source pair for a qualified read.
+pub(in crate::loan) fn recheck_reader_source(
+    law: &RetainedPhase,
+    pair: &[PhasePublishedDependency; 2],
+    uses: &[crate::loan::registry::GeneralExternalUse],
+    account: u64,
+    budget: &mut Budget,
+) -> Result<(), LoanError> {
+    let local = uses.len().checked_add(4).ok_or(LoanError::CountOverflow)?;
+    crate::loan::charge(budget, local)?;
+    for use_record in uses {
+        if use_record.original_account()? != account {
+            return Err(LoanError::ForeignAccount);
+        }
+    }
+    let mut inspected = 0;
+    let covered = match law.frozen()? {
+        super::FrozenLaw::Binary32(frozen) => {
+            direct_source_pair(frozen, pair, uses, &mut inspected)?
+        }
+        super::FrozenLaw::Binary64(frozen) => {
+            direct_source_pair(frozen, pair, uses, &mut inspected)?
+        }
+    };
+    if !covered {
+        return Err(LoanError::CoverageMismatch);
+    }
+    Ok(())
 }
 
 /// Compare all four destinations to the frozen value and error symbols.

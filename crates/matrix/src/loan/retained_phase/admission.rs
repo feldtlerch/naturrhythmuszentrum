@@ -191,6 +191,12 @@ fn prepared<P: Scalar + 'static>(
             components,
             envelopes,
         } => {
+            if envelopes
+                .iter()
+                .any(|envelope| !envelope.diameter.is_finite() || envelope.diameter < P::ZERO)
+            {
+                return Err(LoanError::UnsupportedContract.into());
+            }
             components.check_expected(&authority, reading, budget)?;
             (
                 OriginalSource::ComplexComponents {

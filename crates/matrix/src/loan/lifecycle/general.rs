@@ -1251,22 +1251,6 @@ impl Heap {
         loan: OwnedGeneralLoan,
         account: &mut ExecutionAccount,
     ) -> GeneralHandbackOutcome {
-        let phase = loan.core.bundle.sincos.get().map(|payload| {
-            payload.records.try_borrow().map(|records| {
-                matches!(
-                    &*records,
-                    crate::loan::retained_sincos::payload::NativeRecords::Phase32(_)
-                        | crate::loan::retained_sincos::payload::NativeRecords::Phase64(_)
-                )
-            })
-        });
-        match phase {
-            Some(Err(_)) => return GeneralHandbackOutcome::Repair(LoanError::WrongLoan, loan),
-            Some(Ok(true)) => {
-                return GeneralHandbackOutcome::Repair(LoanError::UnsupportedContract, loan);
-            }
-            Some(Ok(false)) | None => {}
-        }
         if let Err(error) = loan.validate_entry_cells(account) {
             return GeneralHandbackOutcome::Repair(error, loan);
         }
@@ -1329,7 +1313,7 @@ fn store_named_point<P: Scalar + 'static>(
 }
 
 /// Store one already prepaid tile role at its checked cell and component.
-fn store_entry_named_point<P: Scalar + 'static>(
+pub(super) fn store_entry_named_point<P: Scalar + 'static>(
     channel: &mut GeneralLoanChannel,
     cell: usize,
     component: usize,
@@ -1352,7 +1336,11 @@ fn store_entry_named_point<P: Scalar + 'static>(
 }
 
 /// Clear one failed tile cell's prospective mask across every output role.
-fn clear_entry_cell(channels: &mut [GeneralLoanChannel], cell: usize, components: usize) {
+pub(super) fn clear_entry_cell(
+    channels: &mut [GeneralLoanChannel],
+    cell: usize,
+    components: usize,
+) {
     for channel in channels {
         for component in 0..components {
             set(

@@ -90,6 +90,16 @@ impl PreparedPhaseOperation {
         &self.angle
     }
 
+    /// Authenticate this funded use against its producing angle.
+    pub(in crate::loan) fn authenticate_for_evaluation(
+        &self,
+        law: &RetainedPhase,
+        budget: &mut Budget,
+    ) -> Result<(), RetainedPhaseError> {
+        let authority = law.frozen()?.authority();
+        self.authenticate(law, authority.input().meaning().angle(), budget)
+    }
+
     /// Reauthenticate the original source and requested angle before sealing a use.
     ///
     /// # Errors

@@ -168,7 +168,7 @@ fn retained_phase_complex_authority() -> TestResult {
             ("c", complex.clone()),
             ("k", integer),
             ("v0", Sort::Value(AtomicSort::Scalar(Field::Real))),
-            ("v1", Sort::Value(AtomicSort::Scalar(Field::Real))),
+            ("v1", matrix.clone()),
             (
                 "p0",
                 Sort::Value(AtomicSort::Matrix {
@@ -177,14 +177,7 @@ fn retained_phase_complex_authority() -> TestResult {
                     columns: Extent::Literal(1),
                 }),
             ),
-            (
-                "p1",
-                Sort::Value(AtomicSort::Matrix {
-                    field: Field::Real,
-                    rows: Extent::Literal(1),
-                    columns: Extent::Literal(1),
-                }),
-            ),
+            ("p1", matrix.clone()),
             (
                 "r0",
                 Sort::Value(AtomicSort::Matrix {
@@ -193,14 +186,7 @@ fn retained_phase_complex_authority() -> TestResult {
                     columns: Extent::Literal(1),
                 }),
             ),
-            (
-                "r1",
-                Sort::Value(AtomicSort::Matrix {
-                    field: Field::Real,
-                    rows: Extent::Literal(1),
-                    columns: Extent::Literal(1),
-                }),
-            ),
+            ("r1", matrix.clone()),
             (
                 "e0",
                 Sort::Value(AtomicSort::Matrix {
@@ -209,14 +195,7 @@ fn retained_phase_complex_authority() -> TestResult {
                     columns: Extent::Literal(1),
                 }),
             ),
-            (
-                "e1",
-                Sort::Value(AtomicSort::Matrix {
-                    field: Field::Real,
-                    rows: Extent::Literal(1),
-                    columns: Extent::Literal(1),
-                }),
-            ),
+            ("e1", matrix.clone()),
             (
                 "q0",
                 Sort::Value(AtomicSort::Matrix {
@@ -225,14 +204,7 @@ fn retained_phase_complex_authority() -> TestResult {
                     columns: Extent::Literal(1),
                 }),
             ),
-            (
-                "q1",
-                Sort::Value(AtomicSort::Matrix {
-                    field: Field::Real,
-                    rows: Extent::Literal(1),
-                    columns: Extent::Literal(1),
-                }),
-            ),
+            ("q1", matrix.clone()),
         ]
         .into_iter()
         .map(|(key, sort)| nrz_cas::syntax::Declaration {
@@ -279,7 +251,7 @@ fn retained_phase_complex_authority() -> TestResult {
             .pop()
             .ok_or("symbol")?)
     };
-    let z = symbol(&mut cas, "z", matrix)?;
+    let z = symbol(&mut cas, "z", matrix.clone())?;
     let c = symbol(&mut cas, "c", complex)?;
     let descriptor = Descriptor::new(
         Kind::Named(
@@ -321,18 +293,34 @@ fn retained_phase_complex_authority() -> TestResult {
     });
     let mut component_data = Vec::new();
     for index in 0..2_u32 {
-        let component_symbol = symbol(&mut cas, &format!("v{index}"), scalar_real.clone())?;
+        let component_symbol = symbol(
+            &mut cas,
+            &format!("v{index}"),
+            if index == 1 {
+                matrix.clone()
+            } else {
+                scalar_real.clone()
+            },
+        )?;
         let component = PhysicalReading::define(
             &mut cas,
             &family,
             ReadingDefinition {
                 symbol: component_symbol,
-                selection: SelectionSpec::Entry(EntryIndex {
-                    row: index,
-                    column: 0,
-                }),
-                map: AffineMap::identity(1, &mut budget()?)?,
-                entries: vec![reading.entries()[usize::try_from(index)?].clone()],
+                selection: if index == 1 {
+                    SelectionSpec::Column(0)
+                } else {
+                    SelectionSpec::Entry(EntryIndex {
+                        row: index,
+                        column: 0,
+                    })
+                },
+                map: AffineMap::identity(if index == 1 { 2 } else { 1 }, &mut budget()?)?,
+                entries: if index == 1 {
+                    reading.entries().to_vec()
+                } else {
+                    vec![reading.entries()[usize::try_from(index)?].clone()]
+                },
             },
             &mut budget()?,
         )?;
@@ -349,8 +337,13 @@ fn retained_phase_complex_authority() -> TestResult {
                 CompanionKind::NumericalError,
             ),
         ] {
-            let input_symbol = symbol(&mut cas, &input, matrix_one.clone())?;
-            let output_symbol = symbol(&mut cas, &output, matrix_one.clone())?;
+            let component_matrix = if index == 1 {
+                matrix.clone()
+            } else {
+                matrix_one.clone()
+            };
+            let input_symbol = symbol(&mut cas, &input, component_matrix.clone())?;
+            let output_symbol = symbol(&mut cas, &output, component_matrix)?;
             let parameters = CompanionParameters::new(
                 &cas,
                 &family_context,
@@ -368,7 +361,7 @@ fn retained_phase_complex_authority() -> TestResult {
             )?);
         }
         let left = reading.project(&mut cas, &[index], &mut budget()?)?;
-        let right = component.project(&mut cas, &[0], &mut budget()?)?;
+        let right = component.project(&mut cas, &[index], &mut budget()?)?;
         let relation = ReadingRelation::prove(&mut cas, left, right, &mut budget()?)?;
         component_data.push((component, companions, relation));
     }
@@ -1052,7 +1045,7 @@ fn retained_phase_complex_authority() -> TestResult {
                     },
                     ComplexPhaseComponent {
                         symbols: &component_symbols[1],
-                        entry: 0,
+                        entry: 1,
                         relation: &component_data[1].2,
                     },
                 ],
@@ -1060,6 +1053,7 @@ fn retained_phase_complex_authority() -> TestResult {
             )
         },
     )?);
+    assert_eq!(components.selection(1), Some(1));
     assert!(components.direct_bytes() > 0);
     let mut swapped_budget = native_budget()?;
     assert!(
@@ -1071,7 +1065,7 @@ fn retained_phase_complex_authority() -> TestResult {
                 [
                     ComplexPhaseComponent {
                         symbols: &component_symbols[1],
-                        entry: 0,
+                        entry: 1,
                         relation: &component_data[1].2,
                     },
                     ComplexPhaseComponent {
@@ -1098,7 +1092,7 @@ fn retained_phase_complex_authority() -> TestResult {
                 },
                 ComplexPhaseComponent {
                     symbols: &component_symbols[1],
-                    entry: 0,
+                    entry: 1,
                     relation: &component_data[1].2
                 },
             ],
@@ -1211,16 +1205,6 @@ fn retained_phase_complex_authority() -> TestResult {
         &arithmetic,
         &mut native_budget()?,
     )?;
-    let dependency = crate::loan::PhasePublishedDependency {
-        value: crate::loan::ExternalPinSelection::new(
-            0,
-            crate::loan::GeneralTargetChannel::General(0),
-        ),
-        error: crate::loan::ExternalPinSelection::new(
-            0,
-            crate::loan::GeneralTargetChannel::General(1),
-        ),
-    };
     let rejected_request = crate::loan::PhaseApplicationRequest::binary32(
         rejected_operation,
         rejected_use,
@@ -1229,7 +1213,7 @@ fn retained_phase_complex_authority() -> TestResult {
         1,
         1,
         Vec::new(),
-        [dependency; 2],
+        Vec::new(),
         0.01,
         crate::ExecutionLimits::new(1, 1_000_000, 1_000_000),
     );
@@ -1389,6 +1373,80 @@ fn retained_phase_complex_authority() -> TestResult {
     );
     heap.release_retained_phase(law64, &mut account)
         .map_err(|(error, _)| error)?;
+    let component_endpoint64 = CheckedPhaseEndpointPair::new(
+        PhaseEndpointRequest {
+            support: Rc::clone(&support),
+            corner: 0,
+            native: [
+                Enclosure::singleton(Finite::new(3.0_f64)?),
+                Enclosure::singleton(Finite::new(4.0_f64)?),
+            ],
+            discrepancy: [Rational::zero(), Rational::zero()],
+        },
+        &mut native_budget()?,
+    )?;
+    let component_law64 = heap.prepare_retained_phase(
+        &authority,
+        PhasePreparationSpec::Binary64 {
+            request: PhasePreparationRequest {
+                goals: &goals64,
+                max_degree: 2,
+                pi_limits: PiLimits {
+                    work: 100_000,
+                    steps: 100,
+                    staged_bytes: 1024,
+                    output_bytes: 4096,
+                },
+                rows: vec![PhasePreparationRow {
+                    chart: charts[0].clone(),
+                    support: Rc::clone(&support),
+                    schedule: PhaseRow {
+                        recipe: PhaseRecipe::ADenominator(PhaseShift::None),
+                        scale: 1.0,
+                        denominator_floor: 1.0,
+                        ratio_cap: 2.0,
+                        reduced_cap: 0.34_f64.next_down(),
+                        radius_numerator: 17,
+                        radius_denominator: 50,
+                        endpoint_error: 0.01,
+                        target: 0.01,
+                    },
+                    corners: vec![component_endpoint64],
+                    row_sign: None,
+                }],
+            },
+            source: PhaseSourceSpec::ComplexComponents {
+                reading: &reading,
+                components: &components,
+                envelopes: [
+                    NumericalInputEnvelope {
+                        domain: Enclosure::new(0.0_f64, 5.0)?,
+                        diameter: 5.0,
+                    },
+                    NumericalInputEnvelope {
+                        domain: Enclosure::new(0.0_f64, 5.0)?,
+                        diameter: 5.0,
+                    },
+                ],
+            },
+        },
+        &arithmetic,
+        &mut account,
+    )?;
+    super::real_pair::admit_phase_member(
+        &mut heap,
+        &mut account,
+        &component_law64,
+        PhaseOperationSource::ComplexReading(&reading),
+        meaning.angle(),
+        &arithmetic,
+        [
+            components.symbols(0).ok_or("real component")?,
+            components.symbols(1).ok_or("imaginary component")?,
+        ],
+    )?;
+    heap.release_retained_phase(component_law64, &mut account)
+        .map_err(|(error, _)| error)?;
     let endpoint = CheckedPhaseEndpointPair::new(
         PhaseEndpointRequest {
             support: Rc::clone(&support),
@@ -1401,6 +1459,61 @@ fn retained_phase_complex_authority() -> TestResult {
         },
         &mut native_budget()?,
     )?;
+    let invalid_endpoint = CheckedPhaseEndpointPair::new(
+        PhaseEndpointRequest {
+            support: Rc::clone(&support),
+            corner: 0,
+            native: [
+                Enclosure::singleton(Finite::new(3.0_f32)?),
+                Enclosure::singleton(Finite::new(4.0_f32)?),
+            ],
+            discrepancy: [Rational::zero(), Rational::zero()],
+        },
+        &mut native_budget()?,
+    )?;
+    assert!(matches!(
+        heap.prepare_retained_phase(
+            &authority,
+            PhasePreparationSpec::Binary32 {
+                request: PhasePreparationRequest {
+                    goals: &goals,
+                    max_degree: 2,
+                    pi_limits: PiLimits {
+                        work: 100_000,
+                        steps: 100,
+                        staged_bytes: 1024,
+                        output_bytes: 4096,
+                    },
+                    rows: vec![PhasePreparationRow {
+                        chart: charts[0].clone(),
+                        support: Rc::clone(&support),
+                        schedule,
+                        corners: vec![invalid_endpoint],
+                        row_sign: None,
+                    }],
+                },
+                source: PhaseSourceSpec::ComplexComponents {
+                    reading: &reading,
+                    components: &components,
+                    envelopes: [
+                        NumericalInputEnvelope {
+                            domain: Enclosure::new(0.0_f32, 5.0)?,
+                            diameter: f32::NAN,
+                        },
+                        NumericalInputEnvelope {
+                            domain: Enclosure::new(0.0_f32, 5.0)?,
+                            diameter: 5.0,
+                        },
+                    ],
+                },
+            },
+            &arithmetic,
+            &mut account,
+        ),
+        Err(super::super::RetainedPhaseError::Loan(
+            crate::loan::LoanError::UnsupportedContract
+        ))
+    ));
     let component_law = heap.prepare_retained_phase(
         &authority,
         PhasePreparationSpec::Binary32 {

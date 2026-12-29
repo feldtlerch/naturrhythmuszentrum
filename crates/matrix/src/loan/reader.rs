@@ -6,9 +6,9 @@ use super::{
     payload::bit,
     rc_bytes,
     registry::{
-        AllocationKind, Bundle, Debit, DebitOwner, GeneralBundle, GeneralBundleOwner,
-        GeneralExternalUse, GeneralLoanTicket, GeneralState, GeneralUseRecord, LoanTicket,
-        PinIndex, PinPayload, PinRecord, State, Token,
+        AllocationKind, Bundle, Debit, DebitOwner, GeneralBundleOwner, GeneralExternalUse,
+        GeneralLoanTicket, GeneralState, GeneralUseRecord, LoanTicket, PinIndex, PinPayload,
+        PinRecord, State, Token,
     },
 };
 use crate::{
@@ -154,8 +154,8 @@ pub struct GeneralPublishedTile {
 /// Borrowed selected access authenticates each channel's own immutable attachment.
 #[derive(Debug)]
 pub struct GeneralTileReader<'a> {
-    /// Complete immutable bundle retained by the authenticated use.
-    bundle: &'a GeneralBundle,
+    /// One authenticated use retains both the immutable bundle and phase owner.
+    record: &'a GeneralUseRecord,
     /// Original execution account; unrelated accounts cannot spend its reader Work.
     account: u64,
 }
@@ -193,7 +193,7 @@ impl GeneralBundlePin {
             return Err(LoanError::WrongLoan);
         }
         Ok(GeneralTileReader {
-            bundle,
+            record: &self.record,
             account: self.record.account,
         })
     }
@@ -246,12 +246,23 @@ impl GeneralPublishedTile {
     }
 }
 impl GeneralTileReader<'_> {
+    /// Borrow the qualified original phase alternatives of this general bundle.
+    /// # Errors
+    /// Refuses a non-phase member or incomplete publication shell.
+    pub fn phase_alternatives(
+        &self,
+    ) -> Result<super::retained_phase::PhaseAlternativeReader<'_>, LoanError> {
+        let owner = &self.record.bundle;
+        let bundle = owner.payload.get().ok_or(LoanError::WrongLoan)?;
+        super::retained_phase::PhaseAlternativeReader::new(owner, bundle, self.account)
+    }
+
     /// Borrow the checked conditional support attached to a published channel.
     /// This metadata read consumes no additional Work or ownership edge.
     #[must_use]
     pub fn named_point_support(&self, ordinal: usize) -> Option<&NamedPointSupport> {
-        let ManagedSymbol::Quantity(symbol) = self.bundle.declaration.original().get(ordinal)?
-        else {
+        let bundle = self.record.bundle.payload.get()?;
+        let ManagedSymbol::Quantity(symbol) = bundle.declaration.original().get(ordinal)? else {
             return None;
         };
         Some(symbol.named_point_target()?.support())
@@ -271,7 +282,12 @@ impl GeneralTileReader<'_> {
             .ledger
             .with_work_phase(super::FAMILY, "general selected coverage", |budget| {
                 charge(budget, 1)?;
-                self.bundle.qualified_contains(ordinal, cell)
+                self.record
+                    .bundle
+                    .payload
+                    .get()
+                    .ok_or(LoanError::WrongLoan)?
+                    .qualified_contains(ordinal, cell)
             })
     }
 
@@ -314,7 +330,12 @@ impl GeneralTileReader<'_> {
             .ledger
             .with_work_phase(super::FAMILY, "general selected load", |budget| {
                 charge(budget, 1)?;
-                self.bundle.read_component::<P>(ordinal, cell, component)
+                self.record
+                    .bundle
+                    .payload
+                    .get()
+                    .ok_or(LoanError::WrongLoan)?
+                    .read_component::<P>(ordinal, cell, component)
             })
     }
 }

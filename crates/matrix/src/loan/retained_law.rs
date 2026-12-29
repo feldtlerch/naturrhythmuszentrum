@@ -129,10 +129,6 @@ impl RetainedLawAttachment {
     }
 
     /// Borrow the checked phase after rejecting other members.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "phase application admission consumes this path")
-    )]
     pub(in crate::loan) const fn phase(&self) -> Result<&retained_phase::Attachment, LoanError> {
         match &self.law {
             Some(RetainedLaw::Phase(law)) => Ok(law),

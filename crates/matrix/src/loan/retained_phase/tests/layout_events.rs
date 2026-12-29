@@ -13,6 +13,8 @@ pub(super) struct LayoutObserver {
     operation: &'static str,
     /// Expected action.
     action: &'static str,
+    /// Expected phase.
+    phase: &'static str,
     /// Completed exits.
     completed: Arc<AtomicUsize>,
     /// Refused exits.
@@ -50,6 +52,8 @@ struct Fields {
     expected_operation: &'static str,
     /// Expected action.
     expected_action: &'static str,
+    /// Expected phase.
+    expected_phase: &'static str,
 }
 
 impl LayoutObserver {
@@ -58,8 +62,21 @@ impl LayoutObserver {
         Self {
             operation,
             action,
+            phase: "admission",
             completed: Arc::new(AtomicUsize::new(0)),
             refused: Arc::new(AtomicUsize::new(0)),
+        }
+    }
+
+    /// Observe a later bounded native phase.
+    pub(super) fn for_phase(
+        operation: &'static str,
+        action: &'static str,
+        phase: &'static str,
+    ) -> Self {
+        Self {
+            phase,
+            ..Self::new(operation, action)
         }
     }
 
@@ -82,7 +99,7 @@ impl tracing::field::Visit for Fields {
                     }
             }
             "operation" => self.operation = value == self.expected_operation,
-            "phase" => self.phase = value == "admission",
+            "phase" => self.phase = value == self.expected_phase,
             "action" => self.action = value == self.expected_action,
             "unit" => self.unit = value == "records",
             "outcome" => {
@@ -131,6 +148,7 @@ impl tracing::Subscriber for LayoutObserver {
         let mut fields = Fields {
             expected_operation: self.operation,
             expected_action: self.action,
+            expected_phase: self.phase,
             ..Fields::default()
         };
         event.record(&mut fields);

@@ -32,32 +32,47 @@ pub(in crate::loan) fn handback(
     if let Err(error) = account.authenticate(loan.core.identity.account) {
         return GeneralHandbackOutcome::Repair(error, loan);
     }
+    let mut phase_member = false;
     if let Some(detached) = loan.sincos.as_ref() {
         let Some(payload) = loan.core.bundle.sincos.get() else {
             return GeneralHandbackOutcome::Repair(LoanError::WrongLoan, loan);
         };
-        let complete = loan
-            .core
-            .channels
-            .iter()
-            .all(|channel| channel.extent.rows() == 1 && bit(&channel.payload.components, 0));
-        let result = account.ledger.with_work_phase(
-            crate::loan::FAMILY,
-            "named sincos publication",
-            |budget| {
-                crate::loan::retained_sincos::validate_named_point_publication(
-                    payload,
-                    &loan.core.external,
-                    loan.core.declaration.inventory(),
-                    loan.core.declaration.original(),
-                    loan.core.identity.account,
-                    bit(&detached.demand, 0),
-                    bit(&detached.ready, 0),
-                    complete,
-                    budget,
-                )
-            },
-        );
+        let phase = payload.records.try_borrow().ok().map(|records| {
+            matches!(
+                &*records,
+                crate::loan::retained_sincos::payload::NativeRecords::Phase32(_)
+                    | crate::loan::retained_sincos::payload::NativeRecords::Phase64(_)
+            )
+        });
+        let Some(phase) = phase else {
+            return GeneralHandbackOutcome::Repair(LoanError::WrongLoan, loan);
+        };
+        phase_member = phase;
+        let result = if phase {
+            super::super::phase::validate_publication(&loan, account)
+        } else {
+            let complete =
+                loan.core.channels.iter().all(|channel| {
+                    channel.extent.rows() == 1 && bit(&channel.payload.components, 0)
+                });
+            account.ledger.with_work_phase(
+                crate::loan::FAMILY,
+                "named sincos publication",
+                |budget| {
+                    crate::loan::retained_sincos::validate_named_point_publication(
+                        payload,
+                        &loan.core.external,
+                        loan.core.declaration.inventory(),
+                        loan.core.declaration.original(),
+                        loan.core.identity.account,
+                        bit(&detached.demand, 0),
+                        bit(&detached.ready, 0),
+                        complete,
+                        budget,
+                    )
+                },
+            )
+        };
         if let Err(error) = result {
             return GeneralHandbackOutcome::Repair(error, loan);
         }
@@ -72,6 +87,9 @@ pub(in crate::loan) fn handback(
         Ok(selected) => selected,
         Err(error) => return GeneralHandbackOutcome::Repair(error, loan),
     };
+    if phase_member && let Err(error) = super::super::phase::validate_selected(&loan, &selected) {
+        return GeneralHandbackOutcome::Repair(error, loan);
+    }
     GeneralHandbackOutcome::Published(install(heap, loan, &selected, revision))
 }
 

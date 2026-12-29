@@ -27,7 +27,7 @@ use nrz_cas::proof::{ApplicationDraft, Certificate, DomainContract, Primitive, S
 use nrz_cas::readings::{AffineMap, EntryIndex, SelectionSpec};
 use nrz_cas::solving::{
     CertificateRealSign, RealSignConclusion, RealSignRule, RealSignStep, SolveCertificate,
-    SolveSchema,
+    SolveSchema, SolveStatement, StatementRealSign,
 };
 use nrz_cas::syntax::{
     AtomicSort, Draft, ExpressionDraft, Extent, Field, Operator, PredicateKind, Sort,
@@ -128,6 +128,10 @@ impl tracing::Subscriber for PhaseObserver {
     clippy::too_many_lines,
     reason = "the guarded source theorem shares one store"
 )]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the proof context and chart are distinct"
+)]
 fn real_phase_proofs(
     cas: &mut Cas,
     semantic: &Handle,
@@ -136,6 +140,7 @@ fn real_phase_proofs(
     i_coordinate: &Handle,
     chart_kind: PhaseChart,
     need_b_sign: bool,
+    axis_recipe: bool,
 ) -> TestResult<PhaseProofTuple> {
     let domain = cas.admissible_region(semantic, &mut budget()?)?;
     let proof = cas.check_proof(
@@ -215,12 +220,21 @@ fn real_phase_proofs(
         )?);
     }
     if need_b_sign {
-        guards.push(predicate_term(
-            cas,
-            &header,
-            PredicateKind::Positive,
-            std::slice::from_ref(i_coordinate),
-        )?);
+        if axis_recipe {
+            guards.push(predicate_term(
+                cas,
+                &header,
+                PredicateKind::Equal,
+                &[b_coordinate.clone(), zero.clone()],
+            )?);
+        } else {
+            guards.push(predicate_term(
+                cas,
+                &header,
+                PredicateKind::Positive,
+                std::slice::from_ref(i_coordinate),
+            )?);
+        }
     }
     guards.push(predicate_term(
         cas,
@@ -373,7 +387,40 @@ fn real_phase_proofs(
     } else {
         None
     };
-    let row_sign = if need_b_sign {
+    let row_sign = if axis_recipe {
+        Some(cas.check_proof(
+            &chart_context,
+            &[ApplicationDraft {
+                rule: Primitive::Solve(SolveSchema::RealSign),
+                context: chart_context.clone(),
+                conclusion: Statement::Solve(Box::new(SolveStatement::RealSign(
+                    StatementRealSign {
+                        subject: b_coordinate.clone(),
+                        region: chart_region.clone(),
+                        conclusion: RealSignConclusion::Zero,
+                    },
+                ))),
+                premises: Vec::new(),
+                substitutions: Vec::new(),
+                certificate: Certificate::Solve(Box::new(SolveCertificate::RealSign(
+                    CertificateRealSign {
+                        subject: b_coordinate.clone(),
+                        region: chart_region.clone(),
+                        steps: vec![RealSignStep {
+                            rule: RealSignRule::Hypothesis,
+                            subject: b_coordinate.clone(),
+                            conclusion: RealSignConclusion::Zero,
+                            arguments: Vec::new(),
+                            premises: Vec::new(),
+                            exponent: 0,
+                        }],
+                        root: 0,
+                    },
+                ))),
+            }],
+            &mut budget()?,
+        )?)
+    } else if need_b_sign {
         Some(cas.prove_strict_sign(&chart_context, b_coordinate, &mut budget()?)?)
     } else {
         None
@@ -471,6 +518,456 @@ fn real_phase_proofs(
         row_sign,
     ))
 }
+
+#[derive(Debug)]
+struct CutProofs {
+    witness: nrz_cas::proof::VerifiedWitness,
+    charts: Vec<nrz_cas::CheckedPhaseChart>,
+    root: Handle,
+    domain: Handle,
+    rho: Handle,
+    defined_a: nrz_cas::proof::VerifiedWitness,
+    defined_b: nrz_cas::proof::VerifiedWitness,
+    positive_rho: nrz_cas::proof::VerifiedWitness,
+    equality: nrz_cas::proof::VerifiedWitness,
+    cover: nrz_cas::proof::VerifiedWitness,
+    subsets: Vec<nrz_cas::proof::VerifiedWitness>,
+    disjoint: Vec<nrz_cas::proof::VerifiedWitness>,
+    coordinate_proof: nrz_cas::proof::VerifiedWitness,
+}
+
+fn cut_guard(
+    cas: &mut Cas,
+    header: &Handle,
+    base: &Handle,
+    predicate: &Handle,
+) -> TestResult<Handle> {
+    Ok(cas
+        .admit(
+            &[Draft::Region(RegionDraft {
+                header: Reference::Existing(header.clone()),
+                scope: Vec::new(),
+                ambient: AmbientDomain::Assignments,
+                expression: RegionExpr::GuardTrue {
+                    base: Reference::Existing(base.clone()),
+                    predicate: Reference::Existing(predicate.clone()),
+                },
+            })],
+            &mut budget()?,
+        )?
+        .pop()
+        .ok_or("cut guard")?)
+}
+
+fn cut_context(
+    cas: &mut Cas,
+    header: &Handle,
+    region: &Handle,
+    assumptions: &[Handle],
+) -> TestResult<Handle> {
+    Ok(cas
+        .admit(
+            &[Draft::Context(ContextDraft::Root {
+                header: Reference::Existing(header.clone()),
+                admissible: Reference::Existing(region.clone()),
+                assumptions: assumptions
+                    .iter()
+                    .enumerate()
+                    .map(|(index, condition)| nrz_cas::domain::AssumptionDraft {
+                        key: format!("cut{index}"),
+                        condition: Reference::Existing(condition.clone()),
+                    })
+                    .collect(),
+            })],
+            &mut budget()?,
+        )?
+        .pop()
+        .ok_or("cut context")?)
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "the three exact chart sign regions share one proof graph"
+)]
+fn three_chart_phase_proofs(
+    cas: &mut Cas,
+    semantic: &Handle,
+    a: &Handle,
+    b: &Handle,
+    i: &Handle,
+) -> TestResult<CutProofs> {
+    let base = cas.admissible_region(semantic, &mut budget()?)?;
+    let header = cas.expression_header(a, &mut budget()?)?;
+    let rho = term(cas, &header, Operator::Free("rho".into()), &[])?;
+    let a2 = term(
+        cas,
+        &header,
+        Operator::IntegerPower(2),
+        std::slice::from_ref(a),
+    )?;
+    let b2 = term(
+        cas,
+        &header,
+        Operator::IntegerPower(2),
+        std::slice::from_ref(b),
+    )?;
+    let rho2 = term(
+        cas,
+        &header,
+        Operator::IntegerPower(2),
+        std::slice::from_ref(&rho),
+    )?;
+    let sum = term(cas, &header, Operator::Add, &[a2, b2])?;
+    let diff = term(cas, &header, Operator::Sub, &[rho2.clone(), sum.clone()])?;
+    let zero = term(cas, &header, Operator::Rational(Rational::zero()), &[])?;
+    let negative_a = term(cas, &header, Operator::Neg, std::slice::from_ref(a))?;
+    let negative_i = term(cas, &header, Operator::Neg, std::slice::from_ref(i))?;
+    let sign_a = predicate_term(
+        cas,
+        &header,
+        PredicateKind::Positive,
+        std::slice::from_ref(&negative_a),
+    )?;
+    let base = cut_guard(cas, &header, &base, &sign_a)?;
+    let sign_rho = predicate_term(
+        cas,
+        &header,
+        PredicateKind::Positive,
+        std::slice::from_ref(&rho),
+    )?;
+    let base = cut_guard(cas, &header, &base, &sign_rho)?;
+    let normalization = predicate_term(
+        cas,
+        &header,
+        PredicateKind::Equal,
+        &[diff.clone(), zero.clone()],
+    )?;
+    let base = cut_guard(cas, &header, &base, &normalization)?;
+    let predicates = [
+        predicate_term(
+            cas,
+            &header,
+            PredicateKind::Positive,
+            std::slice::from_ref(i),
+        )?,
+        predicate_term(
+            cas,
+            &header,
+            PredicateKind::Positive,
+            std::slice::from_ref(&negative_i),
+        )?,
+        predicate_term(cas, &header, PredicateKind::Equal, &[i.clone(), zero])?,
+    ];
+    let regions = predicates
+        .iter()
+        .map(|p| cut_guard(cas, &header, &base, p))
+        .collect::<TestResult<Vec<_>>>()?;
+    let domain = cas
+        .admit(
+            &[Draft::Region(RegionDraft {
+                header: Reference::Existing(header.clone()),
+                scope: Vec::new(),
+                ambient: AmbientDomain::Assignments,
+                expression: RegionExpr::Union(
+                    regions.iter().cloned().map(Reference::Existing).collect(),
+                ),
+            })],
+            &mut budget()?,
+        )?
+        .pop()
+        .ok_or("cut union")?;
+    let assumptions = [sign_a.clone(), sign_rho.clone(), normalization.clone()];
+    let root = cut_context(cas, &header, &domain, &assumptions)?;
+    let contexts = regions
+        .iter()
+        .map(|r| cut_context(cas, &header, r, &assumptions))
+        .collect::<TestResult<Vec<_>>>()?;
+    let equality = cas.check_proof(
+        &root,
+        &[
+            ApplicationDraft {
+                rule: Primitive::ContextHypothesis,
+                context: root.clone(),
+                conclusion: Statement::PredicateFact {
+                    region: domain.clone(),
+                    predicate: normalization.clone(),
+                },
+                premises: Vec::new(),
+                substitutions: Vec::new(),
+                certificate: Certificate::Hypothesis(nrz_cas::domain::HypothesisRef {
+                    context: root.clone(),
+                    slot: 2,
+                }),
+            },
+            ApplicationDraft {
+                rule: Primitive::Solve(SolveSchema::RealSign),
+                context: root.clone(),
+                conclusion: Statement::Equality {
+                    left: rho2,
+                    right: sum,
+                    domain: domain.clone(),
+                    domain_contract: DomainContract::DefinedAndEqual,
+                },
+                premises: vec![0],
+                substitutions: Vec::new(),
+                certificate: Certificate::Solve(Box::new(SolveCertificate::RealSign(
+                    CertificateRealSign {
+                        subject: diff.clone(),
+                        region: domain.clone(),
+                        steps: vec![RealSignStep {
+                            rule: RealSignRule::Hypothesis,
+                            subject: diff,
+                            conclusion: RealSignConclusion::Zero,
+                            arguments: Vec::new(),
+                            premises: vec![0],
+                            exponent: 0,
+                        }],
+                        root: 0,
+                    },
+                ))),
+            },
+        ],
+        &mut budget()?,
+    )?;
+    let coordinate_proof = cas.check_proof(
+        &root,
+        &[ApplicationDraft {
+            rule: Primitive::RationalIdentity,
+            context: root.clone(),
+            conclusion: Statement::Equality {
+                left: b.clone(),
+                right: i.clone(),
+                domain: domain.clone(),
+                domain_contract: DomainContract::DefinedAndEqual,
+            },
+            premises: Vec::new(),
+            substitutions: Vec::new(),
+            certificate: Certificate::None,
+        }],
+        &mut budget()?,
+    )?;
+    let defined_a = cas.defined_total(a, &root, &mut budget()?)?;
+    let defined_b = cas.defined_total(b, &root, &mut budget()?)?;
+    let positive_rho = cas.check_proof(
+        &root,
+        &[
+            ApplicationDraft {
+                rule: Primitive::ContextHypothesis,
+                context: root.clone(),
+                conclusion: Statement::PredicateFact {
+                    region: domain.clone(),
+                    predicate: sign_rho.clone(),
+                },
+                premises: Vec::new(),
+                substitutions: Vec::new(),
+                certificate: Certificate::Hypothesis(nrz_cas::domain::HypothesisRef {
+                    context: root.clone(),
+                    slot: 1,
+                }),
+            },
+            ApplicationDraft {
+                rule: Primitive::Solve(SolveSchema::RealSign),
+                context: root.clone(),
+                conclusion: Statement::Solve(Box::new(SolveStatement::RealSign(
+                    StatementRealSign {
+                        subject: rho.clone(),
+                        region: domain.clone(),
+                        conclusion: RealSignConclusion::Positive,
+                    },
+                ))),
+                premises: vec![0],
+                substitutions: Vec::new(),
+                certificate: Certificate::Solve(Box::new(SolveCertificate::RealSign(
+                    CertificateRealSign {
+                        subject: rho.clone(),
+                        region: domain.clone(),
+                        steps: vec![RealSignStep {
+                            rule: RealSignRule::Hypothesis,
+                            subject: rho.clone(),
+                            conclusion: RealSignConclusion::Positive,
+                            arguments: Vec::new(),
+                            premises: vec![0],
+                            exponent: 0,
+                        }],
+                        root: 0,
+                    },
+                ))),
+            },
+        ],
+        &mut budget()?,
+    )?;
+    let charts_kind = [
+        PhaseChart::UpperLeft,
+        PhaseChart::LowerLeft,
+        PhaseChart::NegativeRealAxis,
+    ];
+    let mut charts = Vec::new();
+    let mut signs = Vec::new();
+    for (index, chart_kind) in charts_kind.into_iter().enumerate() {
+        let chart_a = cas.prove_strict_sign(&contexts[index], a, &mut budget()?)?;
+        let conclusion = match index {
+            0 => RealSignConclusion::Positive,
+            1 => RealSignConclusion::Negative,
+            _ => RealSignConclusion::Zero,
+        };
+        let chart_b = cas.check_proof(
+            &contexts[index],
+            &[
+                ApplicationDraft {
+                    rule: Primitive::RationalIdentity,
+                    context: contexts[index].clone(),
+                    conclusion: Statement::Equality {
+                        left: i.clone(),
+                        right: b.clone(),
+                        domain: regions[index].clone(),
+                        domain_contract: DomainContract::DefinedAndEqual,
+                    },
+                    premises: Vec::new(),
+                    substitutions: Vec::new(),
+                    certificate: Certificate::None,
+                },
+                ApplicationDraft {
+                    rule: Primitive::Solve(SolveSchema::RealSign),
+                    context: contexts[index].clone(),
+                    conclusion: Statement::Solve(Box::new(SolveStatement::RealSign(
+                        StatementRealSign {
+                            subject: b.clone(),
+                            region: regions[index].clone(),
+                            conclusion,
+                        },
+                    ))),
+                    premises: vec![0],
+                    substitutions: Vec::new(),
+                    certificate: Certificate::Solve(Box::new(SolveCertificate::RealSign(
+                        CertificateRealSign {
+                            subject: b.clone(),
+                            region: regions[index].clone(),
+                            steps: vec![
+                                RealSignStep {
+                                    rule: RealSignRule::Hypothesis,
+                                    subject: i.clone(),
+                                    conclusion,
+                                    arguments: Vec::new(),
+                                    premises: Vec::new(),
+                                    exponent: 0,
+                                },
+                                RealSignStep {
+                                    rule: RealSignRule::Identity,
+                                    subject: b.clone(),
+                                    conclusion,
+                                    arguments: vec![0],
+                                    premises: vec![0],
+                                    exponent: 0,
+                                },
+                            ],
+                            root: 1,
+                        },
+                    ))),
+                },
+            ],
+            &mut budget()?,
+        )?;
+        let source = check_phase_source(
+            cas,
+            PhaseSource::RealPair {
+                a: a.clone(),
+                b: b.clone(),
+            },
+            &mut budget()?,
+        )?;
+        charts.push(check_phase_chart_signs(
+            cas,
+            &source,
+            &contexts[index],
+            chart_kind,
+            Some(&chart_a),
+            Some(&chart_b),
+            &mut budget()?,
+        )?);
+        signs.push([chart_a, chart_b]);
+    }
+    let cover = region_theorem(
+        cas,
+        &root,
+        Statement::Cover {
+            domain: domain.clone(),
+            members: regions.clone(),
+        },
+    )?;
+    let subsets = regions
+        .iter()
+        .map(|region| {
+            region_theorem(
+                cas,
+                &root,
+                Statement::Subset {
+                    subset: region.clone(),
+                    superset: domain.clone(),
+                },
+            )
+        })
+        .collect::<TestResult<Vec<_>>>()?;
+    let mut disjoint = Vec::new();
+    for (index, left) in regions.iter().enumerate() {
+        for right in regions.iter().skip(index + 1) {
+            disjoint.push(region_theorem(
+                cas,
+                &root,
+                Statement::Disjoint {
+                    left: left.clone(),
+                    right: right.clone(),
+                },
+            )?);
+        }
+    }
+    let argument = PhaseArgument {
+        source: PhaseSource::RealPair {
+            a: a.clone(),
+            b: b.clone(),
+        },
+        context: root.clone(),
+        domain: domain.clone(),
+        rho: rho.clone(),
+        charts: charts_kind
+            .into_iter()
+            .enumerate()
+            .map(|(index, chart)| PhaseArgumentChart {
+                chart,
+                context: contexts[index].clone(),
+                region: regions[index].clone(),
+            })
+            .collect(),
+    };
+    let mut premises = vec![
+        defined_a.clone(),
+        defined_b.clone(),
+        positive_rho.clone(),
+        equality.clone(),
+    ];
+    for [chart_a, chart_b] in &signs {
+        premises.extend([chart_a.clone(), chart_b.clone()]);
+    }
+    premises.push(cover.clone());
+    premises.extend(subsets.iter().cloned());
+    premises.extend(disjoint.iter().cloned());
+    let witness = cas.trig_phase_argument(argument, &premises, &mut budget()?)?;
+    Ok(CutProofs {
+        witness,
+        charts,
+        root,
+        domain,
+        rho,
+        defined_a,
+        defined_b,
+        positive_rho,
+        equality,
+        cover,
+        subsets,
+        disjoint,
+        coordinate_proof,
+    })
+}
+
 fn waveform_pair(
     checked: &[Rc<CheckedExpression>],
     ratio_key: &str,
@@ -642,6 +1139,7 @@ fn direct_source_row(
     role: LcWaveformRole,
     key: &str,
     spare_capacity: usize,
+    selection: usize,
 ) -> TestResult<(Rc<CheckedNumericalInputSources>, LcWaveformBinding, Handle)> {
     let mut budget = native_budget()?;
     let descriptor = original.descriptor().clone();
@@ -684,8 +1182,8 @@ fn direct_source_row(
     ];
     let binding = LcWaveformBinding {
         occurrence: 0,
-        selection: 0,
-        symbols: selected_reading_symbols(&descriptor, spare_capacity)?,
+        selection,
+        symbols: selected_reading_symbols_at(&descriptor, spare_capacity, selection)?,
         snapshot: Some(owner.id().clone()),
         original_key: Some(key.into()),
         conversion: descriptor.conversion_to(&match role {
@@ -725,29 +1223,45 @@ fn direct_source_row(
     Ok((source, binding, root))
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "the selected source and its companion rows share one graph"
-)]
 fn selected_reading_symbols(
     descriptor: &Descriptor,
     spare_capacity: usize,
 ) -> TestResult<BindingSymbols> {
+    selected_reading_symbols_at(descriptor, spare_capacity, 0)
+}
+
+/// Build a scalar reading whose original family selection may be nonzero.
+#[expect(
+    clippy::too_many_lines,
+    reason = "the selected source and its companion rows share one graph"
+)]
+fn selected_reading_symbols_at(
+    descriptor: &Descriptor,
+    spare_capacity: usize,
+    selection: usize,
+) -> TestResult<BindingSymbols> {
     let mut budget = native_budget()?;
+    let selected_row = u32::try_from(selection)?;
+    let family_rows = selected_row.checked_add(1).ok_or("selection overflow")?;
     let mut cas = Cas::new(CasLimits::default())?;
     let matrix = Sort::Value(AtomicSort::Matrix {
+        field: Field::Real,
+        rows: Extent::Literal(family_rows),
+        columns: Extent::Literal(1),
+    });
+    let scalar = Sort::Value(AtomicSort::Scalar(Field::Real));
+    let companion_matrix = Sort::Value(AtomicSort::Matrix {
         field: Field::Real,
         rows: Extent::Literal(1),
         columns: Extent::Literal(1),
     });
-    let scalar = Sort::Value(AtomicSort::Scalar(Field::Real));
     let mut declarations = [
         ("z", matrix.clone()),
         ("v", scalar.clone()),
-        ("p", matrix.clone()),
-        ("r", matrix.clone()),
-        ("e", matrix.clone()),
-        ("q", matrix.clone()),
+        ("p", companion_matrix.clone()),
+        ("r", companion_matrix.clone()),
+        ("e", companion_matrix.clone()),
+        ("q", companion_matrix.clone()),
     ]
     .into_iter()
     .map(|(key, sort)| nrz_cas::syntax::Declaration {
@@ -798,7 +1312,7 @@ fn selected_reading_symbols(
                 .pop()
                 .ok_or("reading symbol")?)
         };
-    let z = symbol(&mut cas, "z", matrix.clone(), &mut budget)?;
+    let z = symbol(&mut cas, "z", matrix, &mut budget)?;
     let v = symbol(&mut cas, "v", scalar, &mut budget)?;
     let entry = EntryMeaning::new(
         descriptor.clone(),
@@ -806,13 +1320,22 @@ fn selected_reading_symbols(
         None,
         &mut budget,
     )?;
-    let family = CoordinateFamily::new(&cas, &context, &z, vec![entry.clone()], &mut budget)?;
+    let family = CoordinateFamily::new(
+        &cas,
+        &context,
+        &z,
+        vec![entry.clone(); selection + 1],
+        &mut budget,
+    )?;
     let reading = PhysicalReading::define(
         &mut cas,
         &family,
         ReadingDefinition {
             symbol: v,
-            selection: SelectionSpec::Entry(EntryIndex { row: 0, column: 0 }),
+            selection: SelectionSpec::Entry(EntryIndex {
+                row: selected_row,
+                column: 0,
+            }),
             map: AffineMap::identity(1, &mut budget)?,
             entries: vec![entry],
         },
@@ -823,8 +1346,8 @@ fn selected_reading_symbols(
         ("p", "r", CompanionKind::DeterministicBound),
         ("e", "q", CompanionKind::NumericalError),
     ] {
-        let input_symbol = symbol(&mut cas, input, matrix.clone(), &mut budget)?;
-        let output_symbol = symbol(&mut cas, output, matrix.clone(), &mut budget)?;
+        let input_symbol = symbol(&mut cas, input, companion_matrix.clone(), &mut budget)?;
+        let output_symbol = symbol(&mut cas, output, companion_matrix.clone(), &mut budget)?;
         let parameters = CompanionParameters::new(
             &cas,
             &context,
@@ -851,6 +1374,8 @@ fn publish_phase_pin(
     account: &mut ExecutionAccount,
     symbols: &BindingSymbols,
     format: u8,
+    source_value: Option<f32>,
+    source_error: f32,
 ) -> TestResult<crate::loan::GeneralBundlePin> {
     use crate::loan::{
         GeneralHandbackOutcome, GeneralLoanRequest, GeneralNativeRequest, GeneralTileDeclaration,
@@ -865,16 +1390,16 @@ fn publish_phase_pin(
     let value = ManagedSymbol::Quantity(symbols.value().clone());
     let error = ManagedSymbol::Quantity(symbols.error().ok_or("source error")?.clone());
     let selected = vec![value.clone(), error.clone()];
+    let entries = usize::try_from(symbols.value().shape()[0])?;
     let inventory = ManagedInventory::check(
         vec![
-            ManagedChannel::new(value, ManagedRole::Value, vec![vec![]]),
+            ManagedChannel::new(value, ManagedRole::Value, vec![vec![]; entries]),
             ManagedChannel::new(
                 error,
                 ManagedRole::NumericalError,
-                vec![vec![ManagedTarget::Local {
-                    channel: 0,
-                    entry: 0,
-                }]],
+                (0..entries)
+                    .map(|entry| vec![ManagedTarget::Local { channel: 0, entry }])
+                    .collect(),
             ),
         ],
         &mut budget,
@@ -886,12 +1411,12 @@ fn publish_phase_pin(
         ManagedMembershipOutcome::Prepared(membership) => membership,
         ManagedMembershipOutcome::Refused(error, _) => return Err(error.into()),
     };
-    let axis = heap.create_cell_axis(1, &mut budget)?;
+    let axis = heap.create_cell_axis(entries, &mut budget)?;
     let geometry = (0..2)
         .map(|_| {
             GeneralChannelGeometry::new(
                 axis,
-                Layout::contiguous(MatrixExtent::new(1, 1).expect("fixed extent"))
+                Layout::contiguous(MatrixExtent::new(entries, 1).expect("fixed extent"))
                     .expect("fixed layout"),
                 if format == 32 {
                     GeneralScalarFormat::Binary32
@@ -905,7 +1430,7 @@ fn publish_phase_pin(
         GeneralTileDeclaration::from_membership(membership),
         selected,
         geometry,
-        vec![true; 2],
+        vec![source_value.is_some(); 2 * entries],
         Vec::new(),
         Vec::new(),
     );
@@ -913,12 +1438,21 @@ fn publish_phase_pin(
         GeneralLoanRequest::Granted(loan) => loan,
         GeneralLoanRequest::Refused(error, _) => return Err(error.into()),
     };
-    if format == 32 {
-        loan.write_f32(0, 0, 0, 1.0, account)?;
-        loan.write_f32(1, 0, 0, 0.0, account)?;
-    } else {
-        loan.write_f64(0, 0, 0, 1.0, account)?;
-        loan.write_f64(1, 0, 0, 0.0, account)?;
+    if let Some(source_value) = source_value {
+        for entry in 0..entries {
+            let value = if entry + 1 == entries {
+                source_value
+            } else {
+                0.0
+            };
+            if format == 32 {
+                loan.write_f32(0, entry, 0, value, account)?;
+                loan.write_f32(1, entry, 0, source_error, account)?;
+            } else {
+                loan.write_f64(0, entry, 0, f64::from(value), account)?;
+                loan.write_f64(1, entry, 0, f64::from(source_error), account)?;
+            }
+        }
     }
     match heap.handback_general_loan(loan, account) {
         GeneralHandbackOutcome::Published(tile) => Ok(tile.into_pin()),
@@ -961,7 +1495,7 @@ fn phase_boundary_admission(
         }
         GeneralLoanRequest::Granted(_) => return Err("output probe admitted too early".into()),
     };
-    assert_eq!(output, 25_682);
+    assert_eq!(output, 25_745);
     limits.output_bytes = output - 1;
     account.ledger = Budget::new(limits.clone())?;
     account.ledger.work(7, prior)?;
@@ -1018,7 +1552,7 @@ fn phase_boundary_admission(
         }
     }
     let staged = staged.ok_or("stage probe did not reach resource plan")?;
-    assert_eq!(staged, 83_174);
+    assert_eq!(staged, 83_237);
     limits.staged_payload_bytes = staged - 1;
     account.ledger = Budget::new(limits.clone())?;
     account.ledger.work(7, prior)?;
@@ -1037,7 +1571,7 @@ fn phase_boundary_admission(
         GeneralLoanRequest::Granted(_) => return Err("adjacent staged probe admitted".into()),
     };
     limits.staged_payload_bytes = staged;
-    limits.work = 44;
+    limits.work = 46;
     account.ledger = Budget::new(limits.clone())?;
     account.ledger.work(7, prior)?;
     request = match heap.request_general_loan(request, account) {
@@ -1058,7 +1592,7 @@ fn phase_boundary_admission(
         GeneralLoanRequest::Granted(_) => return Err("short Work admitted".into()),
     };
     assert!(account.usage().work > 7);
-    limits.work = 45;
+    limits.work = 47;
     account.ledger = Budget::new(limits)?;
     account.ledger.work(7, prior)?;
     let loan = match heap.request_general_loan(request, account) {
@@ -1067,7 +1601,7 @@ fn phase_boundary_admission(
             return Err(format!("phase exact admission: {error:?}").into());
         }
     };
-    assert_eq!(account.usage().work, 45);
+    assert_eq!(account.usage().work, 47);
     Ok(loan)
 }
 
@@ -1106,10 +1640,15 @@ fn phase_allocation_prefix(
     };
     assert!(after > 0);
     let returned = match heap.handback_general_loan(loan, account) {
-        GeneralHandbackOutcome::Repair(crate::loan::LoanError::UnsupportedContract, returned) => {
+        GeneralHandbackOutcome::Repair(crate::loan::LoanError::CoverageMismatch, returned) => {
             returned
         }
-        other => return Err(format!("phase repair handback: {other:?}").into()),
+        GeneralHandbackOutcome::Repair(error, _) => {
+            return Err(format!("phase repair cause: {error:?}").into());
+        }
+        GeneralHandbackOutcome::Published(_) => {
+            return Err("unevaluated phase published".into());
+        }
     };
     assert!(matches!(
         heap.cancel_general_loan(returned, account),
@@ -1129,7 +1668,7 @@ fn phase_request_refusals(
     let Application::Binary32(inner) = &mut member.inner else {
         return Err("wrong phase format".into());
     };
-    inner.dependencies.swap(0, 1);
+    inner.dependencies[0].swap(0, 1);
     assert!(matches!(
         member.authenticate_sources(&request.external, account, &mut native_budget()?, &mut 0),
         Err(LoanError::TargetMismatch)
@@ -1137,7 +1676,7 @@ fn phase_request_refusals(
     let Application::Binary32(inner) = &mut member.inner else {
         unreachable!()
     };
-    inner.dependencies.swap(0, 1);
+    inner.dependencies[0].swap(0, 1);
     assert!(matches!(
         member.authenticate_sources(
             &request.external,
@@ -1152,7 +1691,7 @@ fn phase_request_refusals(
     };
     let declared_ready = std::mem::replace(&mut inner.declared_ready, 0);
     assert!(matches!(
-        member.validate_roots(&[true; 4], true),
+        member.validate_roots(&[true; 4], &[true]),
         Err(LoanError::LayoutMismatch)
     ));
     let Application::Binary32(inner) = &mut member.inner else {
@@ -1176,7 +1715,10 @@ fn phase_request_refusals(
 }
 
 /// Build exactly four fresh phase destination channels.
-fn phase_channels(selected: &[nrz_bindings::ManagedSymbol]) -> Vec<nrz_bindings::ManagedChannel> {
+fn phase_channels(
+    selected: &[nrz_bindings::ManagedSymbol],
+    capacity: usize,
+) -> Vec<nrz_bindings::ManagedChannel> {
     use nrz_bindings::{ManagedChannel, ManagedRole, ManagedTarget};
     selected
         .iter()
@@ -1188,14 +1730,18 @@ fn phase_channels(selected: &[nrz_bindings::ManagedSymbol]) -> Vec<nrz_bindings:
             } else {
                 ManagedRole::NumericalError
             };
-            let targets = if index < 2 {
-                vec![vec![]]
-            } else {
-                vec![vec![ManagedTarget::Local {
-                    channel: index - 2,
-                    entry: 0,
-                }]]
-            };
+            let targets = (0..capacity)
+                .map(|cell| {
+                    if index < 2 {
+                        Vec::new()
+                    } else {
+                        vec![ManagedTarget::Local {
+                            channel: index - 2,
+                            entry: cell,
+                        }]
+                    }
+                })
+                .collect();
             ManagedChannel::new(symbol, role, targets)
         })
         .collect()
@@ -1213,9 +1759,9 @@ fn assert_phase_destinations(
     if format == 32 {
         let member_inventory = member.inventory()?;
         assert_eq!(member_inventory.core_bytes, 88);
-        assert_eq!(member_inventory.bundle_bytes, 1_354);
+        assert_eq!(member_inventory.bundle_bytes, 1_417);
         assert_eq!(member_inventory.initialization, 4);
-        assert_eq!(member_inventory.allocations, 10);
+        assert_eq!(member_inventory.allocations, 11);
         assert_eq!(member_inventory.edges, 1);
     }
     let mut aliased = selected.to_vec();
@@ -1246,6 +1792,118 @@ fn assert_phase_destinations(
     Ok(())
 }
 
+/// Check that each parent has its own source coverage and ready limit.
+fn assert_phase_parent_readiness<P: nrz_scalar::Scalar + 'static>(
+    member: &mut super::super::application::MemberRequest<P>,
+) {
+    use super::super::application::PhaseRowRequest;
+    use std::marker::PhantomData;
+
+    member.capacity = 2;
+    member.rows.push(Some(PhaseRowRequest {
+        ordinal: 0,
+        format: PhantomData,
+    }));
+    member.dependencies.push(member.dependencies[0]);
+    let roots = [true; 8];
+    assert!(member.validate_roots(&roots, &[true, false]).is_ok());
+    assert!(member.validate_roots(&roots, &[false, true]).is_ok());
+    assert!(matches!(
+        member.validate_roots(&roots, &[true, true]),
+        Err(crate::loan::LoanError::LayoutMismatch)
+    ));
+    member.dependencies.pop();
+    member.dependencies.shrink_to_fit();
+    member.rows.pop();
+    member.rows.shrink_to_fit();
+    member.capacity = 1;
+    member.components = 2;
+    member.rows.push(Some(PhaseRowRequest {
+        ordinal: 0,
+        format: PhantomData,
+    }));
+    let omitted = [true, false, true, false, true, false, true, false];
+    assert!(matches!(
+        member.validate_roots(&omitted, &[true]),
+        Err(crate::loan::LoanError::LayoutMismatch)
+    ));
+    assert!(member.validate_roots(&[true; 8], &[true]).is_ok());
+    member.rows.pop();
+    member.rows.shrink_to_fit();
+    member.components = 1;
+}
+
+/// Publish each parent's two ordered one-cell numerical source uses.
+fn publish_source_pairs(
+    heap: &mut Heap,
+    account: &mut ExecutionAccount,
+    sources: [&BindingSymbols; 2],
+    format: u8,
+    source_values: [&[f32]; 2],
+    source_errors: [f32; 2],
+) -> TestResult<Vec<crate::loan::GeneralBundlePin>> {
+    let mut pins = Vec::new();
+    for (a, b) in source_values[0].iter().zip(source_values[1]) {
+        pins.push(publish_phase_pin(
+            heap,
+            account,
+            sources[0],
+            format,
+            a.is_finite().then_some(*a),
+            source_errors[0],
+        )?);
+        pins.push(publish_phase_pin(
+            heap,
+            account,
+            sources[1],
+            format,
+            b.is_finite().then_some(*b),
+            source_errors[1],
+        )?);
+    }
+    Ok(pins)
+}
+
+/// Declare one checked pair of fresh endpoint and error destinations.
+fn phase_destination_symbols(
+    angle: &Descriptor,
+    capacity: usize,
+) -> TestResult<[BindingSymbols; 2]> {
+    if capacity == 1 {
+        Ok([
+            selected_reading_symbols(angle, 0)?,
+            selected_reading_symbols(angle, 0)?,
+        ])
+    } else {
+        let shape = [u32::try_from(capacity)?, 1];
+        Ok([
+            BindingSymbols::declare(angle, shape, [true, true], &mut native_budget()?)?,
+            BindingSymbols::declare(angle, shape, [true, true], &mut native_budget()?)?,
+        ])
+    }
+}
+
+/// Match four destination layouts to the declared parent capacity.
+fn phase_geometry(
+    heap: &Heap,
+    format: u8,
+    capacity: usize,
+    budget: &mut Budget,
+) -> TestResult<Vec<crate::loan::declaration::GeneralChannelGeometry>> {
+    use crate::loan::declaration::{GeneralChannelGeometry, GeneralScalarFormat};
+    use crate::{Extent as MatrixExtent, Layout};
+    let axis = heap.create_cell_axis(capacity, budget)?;
+    let layout = Layout::contiguous(MatrixExtent::new(capacity, 1)?)?;
+    let scalar_format = if format == 32 {
+        GeneralScalarFormat::Binary32
+    } else {
+        GeneralScalarFormat::Binary64
+    };
+    Ok((0..4)
+        .map(|_| GeneralChannelGeometry::new(axis, layout.clone(), scalar_format))
+        .collect())
+}
+
 /// Build the phase request and its four-channel destination declaration.
 fn build_phase_request(
     heap: &mut Heap,
@@ -1256,24 +1914,80 @@ fn build_phase_request(
     arithmetic: &ArithmeticContext,
     sources: [&BindingSymbols; 2],
 ) -> TestResult<crate::loan::GeneralNativeRequest> {
+    build_phase_request_values(
+        heap,
+        account,
+        law,
+        source,
+        angle,
+        arithmetic,
+        sources,
+        [&[3.0], &[4.0]],
+    )
+}
+
+/// Build ordered parent cells with direct value/error source dependencies.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the source evidence and values are distinct"
+)]
+fn build_phase_request_values(
+    heap: &mut Heap,
+    account: &mut ExecutionAccount,
+    law: &super::super::RetainedPhase,
+    source: PhaseOperationSource<'_>,
+    angle: &Descriptor,
+    arithmetic: &ArithmeticContext,
+    sources: [&BindingSymbols; 2],
+    source_values: [&[f32]; 2],
+) -> TestResult<crate::loan::GeneralNativeRequest> {
+    build_phase_request_rows_values(
+        heap,
+        account,
+        law,
+        source,
+        angle,
+        arithmetic,
+        sources,
+        source_values,
+        [0.0, 0.0],
+        1,
+    )
+}
+
+/// Build every alternative with the two directly selected source errors.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the source and row inventories are distinct"
+)]
+fn build_phase_request_rows_values(
+    heap: &mut Heap,
+    account: &mut ExecutionAccount,
+    law: &super::super::RetainedPhase,
+    source: PhaseOperationSource<'_>,
+    angle: &Descriptor,
+    arithmetic: &ArithmeticContext,
+    sources: [&BindingSymbols; 2],
+    source_values: [&[f32]; 2],
+    source_errors: [f32; 2],
+    row_count: usize,
+) -> TestResult<crate::loan::GeneralNativeRequest> {
     use crate::loan::{
         ExternalPinSelection, GeneralInputUse, GeneralNativeRequest, GeneralTargetChannel,
         GeneralTileDeclaration, ManagedMembershipOutcome, ManagedMembershipRequest,
         PhaseApplicationRequest, PhasePublishedDependency,
-        declaration::{GeneralChannelGeometry, GeneralScalarFormat},
     };
-    use crate::{Extent as MatrixExtent, Layout};
     use nrz_bindings::{ManagedInventory, ManagedSymbol};
     let format = law.format()?;
-    let source_pins = [
-        publish_phase_pin(heap, account, sources[0], format)?,
-        publish_phase_pin(heap, account, sources[1], format)?,
-    ];
+    let capacity = source_values[0].len();
+    let alternatives = capacity * row_count;
+    assert_eq!(source_values[1].len(), capacity);
+    let source_pins =
+        publish_source_pairs(heap, account, sources, format, source_values, source_errors)?;
     let retained = heap.retain_retained_phase(law, account)?;
     let operation =
         PreparedPhaseOperation::new(&retained, source, angle, arithmetic, &mut native_budget()?)?;
-    let lower = selected_reading_symbols(angle, 0)?;
-    let upper = selected_reading_symbols(angle, 0)?;
+    let [lower, upper] = phase_destination_symbols(angle, alternatives)?;
     let selected = [
         lower.value(),
         upper.value(),
@@ -1282,7 +1996,7 @@ fn build_phase_request(
     ]
     .map(|symbol| ManagedSymbol::Quantity(symbol.clone()))
     .to_vec();
-    let channels = phase_channels(&selected);
+    let channels = phase_channels(&selected, alternatives);
     let mut budget = native_budget()?;
     let inventory = ManagedInventory::check(channels, &mut budget)?;
     let test_inventory = inventory.clone();
@@ -1293,30 +2007,30 @@ fn build_phase_request(
         ManagedMembershipOutcome::Prepared(membership) => membership,
         ManagedMembershipOutcome::Refused(error, _) => return Err(error.into()),
     };
-    let axis = heap.create_cell_axis(1, &mut budget)?;
-    let layout = Layout::contiguous(MatrixExtent::new(1, 1)?)?;
-    let scalar_format = if format == 32 {
-        GeneralScalarFormat::Binary32
-    } else {
-        GeneralScalarFormat::Binary64
+    let geometry = phase_geometry(heap, format, alternatives, &mut budget)?;
+    let dependency = |source| PhasePublishedDependency {
+        value: ExternalPinSelection::new(source, GeneralTargetChannel::General(0)),
+        error: ExternalPinSelection::new(source, GeneralTargetChannel::General(1)),
     };
-    let geometry = (0..4)
-        .map(|_| GeneralChannelGeometry::new(axis, layout.clone(), scalar_format))
+    let dependencies = (0..capacity)
+        .map(|cell| [dependency(2 * cell), dependency(2 * cell + 1)])
         .collect();
-    let dependency = |ordinal| PhasePublishedDependency {
-        value: ExternalPinSelection::new(ordinal, GeneralTargetChannel::General(0)),
-        error: ExternalPinSelection::new(ordinal, GeneralTargetChannel::General(1)),
-    };
-    let member = if format == 32 {
+    let mut row_map = Vec::with_capacity(alternatives);
+    for _ in 0..capacity {
+        for row in 0..row_count {
+            row_map.push(Some(row));
+        }
+    }
+    let mut member = if format == 32 {
         PhaseApplicationRequest::binary32(
             operation,
             retained,
+            capacity,
+            capacity,
             1,
-            1,
-            1,
-            1,
-            vec![Some(0)],
-            [dependency(0), dependency(1)],
+            row_count,
+            row_map,
+            dependencies,
             0.01,
             crate::ExecutionLimits::new(1, 1_000_000, 1_000_000),
         )
@@ -1324,22 +2038,32 @@ fn build_phase_request(
         PhaseApplicationRequest::binary64(
             operation,
             retained,
+            capacity,
+            capacity,
             1,
-            1,
-            1,
-            1,
-            vec![Some(0)],
-            [dependency(0), dependency(1)],
+            row_count,
+            row_map,
+            dependencies,
             0.01,
             crate::ExecutionLimits::new(1, 1_000_000, 1_000_000),
         )
     };
-    assert_phase_destinations(&member, &selected, &test_inventory, sources, format)?;
+    if capacity == 1 && row_count == 1 {
+        assert_phase_destinations(&member, &selected, &test_inventory, sources, format)?;
+        match &mut member.inner {
+            super::super::application::Application::Binary32(inner) => {
+                assert_phase_parent_readiness(inner);
+            }
+            super::super::application::Application::Binary64(inner) => {
+                assert_phase_parent_readiness(inner);
+            }
+        }
+    }
     let request = GeneralNativeRequest::new(
         GeneralTileDeclaration::from_membership(membership),
         selected,
         geometry,
-        vec![true; 4],
+        vec![true; 4 * alternatives],
         source_pins
             .into_iter()
             .map(GeneralInputUse::General)
@@ -1348,6 +2072,451 @@ fn build_phase_request(
     )
     .with_phase(member)?;
     Ok(request)
+}
+
+/// Publish a later qualified parent after an earlier refused source row.
+fn assert_two_parent_phase(
+    heap: &mut Heap,
+    account: &mut ExecutionAccount,
+    law: &super::super::RetainedPhase,
+    source: PhaseOperationSource<'_>,
+    angle: &Descriptor,
+    arithmetic: &ArithmeticContext,
+    sources: [&BindingSymbols; 2],
+) -> TestResult {
+    use crate::loan::{GeneralHandbackOutcome, GeneralLoanRequest};
+    let request = build_phase_request_values(
+        heap,
+        account,
+        law,
+        source,
+        angle,
+        arithmetic,
+        sources,
+        [&[0.0, 3.0], &[0.0, 4.0]],
+    )?;
+    let mut loan = match heap.request_general_loan(request, account) {
+        GeneralLoanRequest::Granted(loan) => loan,
+        GeneralLoanRequest::Refused(error, _) => {
+            return Err(format!("two-parent phase admission: {error:?}").into());
+        }
+    };
+    loan.evaluate_masked_phase(arithmetic, account)?;
+    assert!(matches!(
+        loan.phase_outcome(0)?,
+        super::super::payload::PhaseCellOutcome::Refused {
+            component: 0,
+            row: 0,
+            cause: super::super::payload::PhaseRefusalCause::PossibleOrigin,
+        }
+    ));
+    assert_eq!(
+        loan.phase_outcome(1)?,
+        super::super::payload::PhaseCellOutcome::Complete
+    );
+    let tile = match heap.handback_general_loan(loan, account) {
+        GeneralHandbackOutcome::Published(tile) => tile,
+        GeneralHandbackOutcome::Repair(error, _) => {
+            return Err(format!("two-parent phase handback: {error:?}").into());
+        }
+    };
+    let current = tile.reader(heap, account)?;
+    let rows = current.phase_alternatives()?;
+    if law.format()? == 32 {
+        assert!(matches!(
+            rows.read_f32(0, 0, 0, account),
+            Err(crate::loan::LoanError::CoverageMismatch)
+        ));
+        assert!(rows.read_f32(1, 0, 0, account)?.values()[0] < 2.0);
+    } else {
+        assert!(matches!(
+            rows.read_f64(0, 0, 0, account),
+            Err(crate::loan::LoanError::CoverageMismatch)
+        ));
+        assert!(rows.read_f64(1, 0, 0, account)?.values()[0] < 2.0);
+    }
+    Ok(())
+}
+
+/// A demanded parent without qualified value and error coverage stays missing.
+fn assert_missing_phase_source(
+    heap: &mut Heap,
+    account: &mut ExecutionAccount,
+    law: &super::super::RetainedPhase,
+    source: PhaseOperationSource<'_>,
+    angle: &Descriptor,
+    arithmetic: &ArithmeticContext,
+    sources: [&BindingSymbols; 2],
+) -> TestResult {
+    use crate::loan::{GeneralCancelOutcome, GeneralLoanRequest};
+    // The test fixture uses NaN only to publish an unfilled source pin.
+    let request = build_phase_request_values(
+        heap,
+        account,
+        law,
+        source,
+        angle,
+        arithmetic,
+        sources,
+        [&[3.0], &[f32::NAN]],
+    )?;
+    let mut loan = match heap.request_general_loan(request, account) {
+        GeneralLoanRequest::Granted(loan) => loan,
+        GeneralLoanRequest::Refused(error, _) => return Err(error.into()),
+    };
+    loan.evaluate_masked_phase(arithmetic, account)?;
+    assert_eq!(
+        loan.phase_outcome(0)?,
+        super::super::payload::PhaseCellOutcome::MissingInput
+    );
+    assert!(matches!(
+        heap.cancel_general_loan(loan, account),
+        GeneralCancelOutcome::Cancelled(_)
+    ));
+    Ok(())
+}
+
+/// A frozen lower-left rectangle retains its cut-face closure at publication.
+fn assert_lower_left_rectangle(
+    heap: &mut Heap,
+    account: &mut ExecutionAccount,
+    law: &super::super::RetainedPhase,
+    source: PhaseOperationSource<'_>,
+    angle: &Descriptor,
+    arithmetic: &ArithmeticContext,
+    sources: [&BindingSymbols; 2],
+) -> TestResult {
+    use crate::loan::{GeneralHandbackOutcome, GeneralLoanRequest};
+    let request = build_phase_request_values(
+        heap,
+        account,
+        law,
+        source,
+        angle,
+        arithmetic,
+        sources,
+        [&[-3.5], &[-0.5]],
+    )?;
+    let mut loan = match heap.request_general_loan(request, account) {
+        GeneralLoanRequest::Granted(loan) => loan,
+        GeneralLoanRequest::Refused(error, _) => return Err(error.into()),
+    };
+    loan.evaluate_masked_phase(arithmetic, account)?;
+    assert_eq!(
+        loan.phase_outcome(0)?,
+        super::super::payload::PhaseCellOutcome::Complete
+    );
+    let lower = loan.phase_value::<f32>(0, 0)?;
+    let upper = loan.phase_value::<f32>(1, 0)?;
+    assert!(lower <= -std::f32::consts::PI);
+    assert!(upper > -2.9, "the frozen far corner must be retained");
+    let tile = match heap.handback_general_loan(loan, account) {
+        GeneralHandbackOutcome::Published(tile) => tile,
+        GeneralHandbackOutcome::Repair(error, _) => return Err(error.into()),
+    };
+    let reader = tile.reader(heap, account)?;
+    let alternatives = reader.phase_alternatives()?;
+    let alternative = alternatives.read_f32(0, 0, 0, account)?;
+    assert_eq!(alternative.values()[0], lower);
+    assert_eq!(alternative.values()[1], upper);
+    Ok(())
+}
+
+/// Execute a retained direct row and keep its historical chart at handback.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the checked owner, source and sample are distinct"
+)]
+fn assert_direct_phase_row(
+    heap: &mut Heap,
+    account: &mut ExecutionAccount,
+    law: &super::super::RetainedPhase,
+    source: PhaseOperationSource<'_>,
+    angle: &Descriptor,
+    arithmetic: &ArithmeticContext,
+    sources: [&BindingSymbols; 2],
+    point: [f32; 2],
+    epsilon: f32,
+) -> TestResult {
+    use crate::loan::{GeneralHandbackOutcome, GeneralLoanRequest};
+    let mut request = build_phase_request_values(
+        heap,
+        account,
+        law,
+        source,
+        angle,
+        arithmetic,
+        sources,
+        [&[point[0]], &[point[1]]],
+    )?;
+    let super::super::application::Application::Binary32(member) = &mut request.phase[0].inner
+    else {
+        return Err("wrong direct row format".into());
+    };
+    member.epsilon = epsilon;
+    let mut loan = match heap.request_general_loan(request, account) {
+        GeneralLoanRequest::Granted(loan) => loan,
+        GeneralLoanRequest::Refused(error, _) => return Err(error.into()),
+    };
+    loan.evaluate_masked_phase(arithmetic, account)?;
+    assert_eq!(
+        loan.phase_outcome(0)?,
+        super::super::payload::PhaseCellOutcome::Complete
+    );
+    let tile = match heap.handback_general_loan(loan, account) {
+        GeneralHandbackOutcome::Published(tile) => tile,
+        GeneralHandbackOutcome::Repair(error, _) => return Err(error.into()),
+    };
+    let reader = tile.reader(heap, account)?;
+    let alternatives = reader.phase_alternatives()?;
+    let values = alternatives.read_f32(0, 0, 0, account)?.values();
+    assert!(values[0] <= values[1]);
+    Ok(())
+}
+
+/// A tighter consumer target is a numerical cell refusal after admission.
+fn assert_target_phase_refusal(
+    heap: &mut Heap,
+    account: &mut ExecutionAccount,
+    law: &super::super::RetainedPhase,
+    source: PhaseOperationSource<'_>,
+    angle: &Descriptor,
+    arithmetic: &ArithmeticContext,
+    sources: [&BindingSymbols; 2],
+) -> TestResult {
+    use super::super::payload::{PhaseCellOutcome, PhaseRefusalCause};
+    use crate::loan::{GeneralCancelOutcome, GeneralLoanRequest};
+    let mut request = build_phase_request(heap, account, law, source, angle, arithmetic, sources)?;
+    let super::super::application::Application::Binary32(member) = &mut request.phase[0].inner
+    else {
+        return Err("wrong target refusal format".into());
+    };
+    member.epsilon = 0.001;
+    let mut loan = match heap.request_general_loan(request, account) {
+        GeneralLoanRequest::Granted(loan) => loan,
+        GeneralLoanRequest::Refused(error, _) => return Err(error.into()),
+    };
+    loan.evaluate_masked_phase(arithmetic, account)?;
+    assert_eq!(
+        loan.phase_outcome(0)?,
+        PhaseCellOutcome::Refused {
+            component: 0,
+            row: 0,
+            cause: PhaseRefusalCause::Target,
+        }
+    );
+    assert!(matches!(
+        heap.cancel_general_loan(loan, account),
+        GeneralCancelOutcome::Cancelled(_)
+    ));
+    Ok(())
+}
+
+/// Verify exact traversal prepayment and the four recorded endpoint roles.
+fn assert_phase_evaluation(
+    loan: &mut crate::loan::OwnedGeneralLoan,
+    law: &super::super::RetainedPhase,
+    arithmetic: &ArithmeticContext,
+    account: &mut ExecutionAccount,
+    exact_boundaries: bool,
+) -> TestResult {
+    let evaluation_work = super::super::application::PhasePlan {
+        capacity: 1,
+        alternatives: 1,
+        parent_words: 1,
+        declared_ready: 1,
+    }
+    .evaluation_work(1, 1, law.evaluation_degree()?, 1)?;
+    if exact_boundaries {
+        assert_eq!(evaluation_work, 609);
+        let prior = account.ledger.usage().work;
+        let saved = std::mem::replace(
+            &mut account.ledger,
+            Budget::new(nrz_bindings::Limits {
+                work: prior + evaluation_work,
+                ..native_budget()?.limits().clone()
+            })?,
+        );
+        account
+            .ledger
+            .work(prior, nrz_cas::Location::new("phase prior Work"))?;
+        let short = loan.evaluate_masked_phase(arithmetic, account);
+        assert!(
+            matches!(short, Err(crate::loan::LoanError::Budget(_))),
+            "{short:?}"
+        );
+        assert_eq!(
+            loan.phase_outcome(0)?,
+            super::super::payload::PhaseCellOutcome::Pending
+        );
+        account.ledger = saved;
+    }
+    let observer = super::layout_events::LayoutObserver::for_phase(
+        "phase masked evaluation",
+        "metadata-visit",
+        "execution",
+    );
+    let before = account.ledger.usage().work;
+    crate::observer_dispatch::with_observer(observer.clone(), || {
+        tracing::callsite::rebuild_interest_cache();
+        loan.evaluate_masked_phase(arithmetic, account)
+    })?;
+    if exact_boundaries {
+        assert_eq!(account.ledger.usage().work - before, evaluation_work + 1);
+        let after = account.ledger.usage().work;
+        let repeated = crate::observer_dispatch::with_observer(observer.clone(), || {
+            tracing::callsite::rebuild_interest_cache();
+            loan.evaluate_masked_phase(arithmetic, account)
+        });
+        assert!(matches!(
+            repeated,
+            Err(crate::loan::LoanError::UnsupportedContract)
+        ));
+        assert_eq!(account.ledger.usage().work, after);
+        observer.assert_both();
+    }
+    assert_eq!(
+        loan.phase_outcome(0)?,
+        super::super::payload::PhaseCellOutcome::Complete
+    );
+    if law.format()? == 32 {
+        assert!(loan.phase_value::<f32>(0, 0)? < loan.phase_value::<f32>(1, 0)?);
+        assert!(loan.phase_value::<f32>(2, 0)? > 0.0);
+    } else {
+        assert!(loan.phase_value::<f64>(0, 0)? < loan.phase_value::<f64>(1, 0)?);
+        assert!(loan.phase_value::<f64>(2, 0)? > 0.0);
+    }
+    Ok(())
+}
+
+/// Keep a completed payload through late source and status repair.
+fn assert_phase_repairs(
+    heap: &mut Heap,
+    mut loan: crate::loan::OwnedGeneralLoan,
+    account: &mut ExecutionAccount,
+    observer: &super::layout_events::LayoutObserver,
+) -> TestResult<crate::loan::OwnedGeneralLoan> {
+    use super::super::payload::PhaseCellOutcome;
+    loan.phase_swap_dependencies(0)?;
+    loan = match crate::observer_dispatch::with_observer(observer.clone(), || {
+        tracing::callsite::rebuild_interest_cache();
+        heap.handback_general_loan(loan, account)
+    }) {
+        crate::loan::GeneralHandbackOutcome::Repair(
+            crate::loan::LoanError::TargetMismatch,
+            returned,
+        ) => returned,
+        other => return Err(format!("phase source repair: {other:?}").into()),
+    };
+    loan.phase_swap_dependencies(0)?;
+    let saved = loan.phase_replace_outcome(0, PhaseCellOutcome::Pending)?;
+    assert_eq!(saved, PhaseCellOutcome::Complete);
+    loan = match crate::observer_dispatch::with_observer(observer.clone(), || {
+        tracing::callsite::rebuild_interest_cache();
+        heap.handback_general_loan(loan, account)
+    }) {
+        crate::loan::GeneralHandbackOutcome::Repair(
+            crate::loan::LoanError::CoverageMismatch,
+            returned,
+        ) => returned,
+        other => return Err(format!("phase status repair: {other:?}").into()),
+    };
+    assert_eq!(
+        loan.phase_replace_outcome(0, saved)?,
+        PhaseCellOutcome::Pending
+    );
+    Ok(loan)
+}
+
+/// Complete an evaluated loan, preserving the owner through each repair path.
+fn finish_phase_publication(
+    heap: &mut Heap,
+    mut loan: crate::loan::OwnedGeneralLoan,
+    account: &mut ExecutionAccount,
+    law: &super::super::RetainedPhase,
+    publication_boundary: bool,
+    publication_observer: &super::layout_events::LayoutObserver,
+) -> TestResult {
+    if publication_boundary {
+        loan = assert_phase_repairs(heap, loan, account, publication_observer)?;
+        let prior = account.ledger.usage().work;
+        let saved = std::mem::replace(
+            &mut account.ledger,
+            Budget::new(nrz_bindings::Limits {
+                work: prior + 46,
+                ..native_budget()?.limits().clone()
+            })?,
+        );
+        account
+            .ledger
+            .work(prior, nrz_cas::Location::new("phase prior Work"))?;
+        loan = match heap.handback_general_loan(loan, account) {
+            crate::loan::GeneralHandbackOutcome::Repair(
+                crate::loan::LoanError::Budget(_),
+                returned,
+            ) => returned,
+            crate::loan::GeneralHandbackOutcome::Repair(error, _) => {
+                return Err(format!("phase one-below cause: {error:?}").into());
+            }
+            crate::loan::GeneralHandbackOutcome::Published(_) => {
+                return Err("phase one-below published".into());
+            }
+        };
+        assert!(account.ledger.usage().work > prior + 7);
+        assert!(account.ledger.usage().work <= prior + 46);
+        assert_eq!(
+            loan.phase_outcome(0)?,
+            super::super::payload::PhaseCellOutcome::Complete
+        );
+        account.ledger = saved;
+    }
+    let prior = account.ledger.usage().work;
+    let tile = match crate::observer_dispatch::with_observer(publication_observer.clone(), || {
+        tracing::callsite::rebuild_interest_cache();
+        heap.handback_general_loan(loan, account)
+    }) {
+        crate::loan::GeneralHandbackOutcome::Published(tile) => tile,
+        crate::loan::GeneralHandbackOutcome::Repair(error, returned) => {
+            assert!(matches!(
+                heap.cancel_general_loan(returned, account),
+                crate::loan::GeneralCancelOutcome::Cancelled(_)
+            ));
+            return Err(format!("phase publication: {error:?}").into());
+        }
+    };
+    assert_eq!(account.ledger.usage().work - prior, 47);
+    if publication_boundary {
+        publication_observer.assert_both();
+    }
+    {
+        let current = tile.reader(heap, account)?;
+        let phase = current.phase_alternatives()?;
+        if law.format()? == 32 {
+            let alternative = phase.read_f32(0, 0, 0, account)?;
+            assert!(alternative.values()[0] < alternative.values()[1]);
+            assert_eq!(alternative.face_support().chart(), 0);
+            assert!(matches!(
+                phase.read_f32(0, 0, 1, account),
+                Err(crate::loan::LoanError::CoverageMismatch)
+            ));
+        } else {
+            let alternative = phase.read_f64(0, 0, 0, account)?;
+            assert!(alternative.values()[0] < alternative.values()[1]);
+            assert_eq!(alternative.face_support().chart(), 0);
+            assert!(matches!(
+                phase.read_f64(0, 0, 1, account),
+                Err(crate::loan::LoanError::CoverageMismatch)
+            ));
+        }
+    }
+    let historical = tile.pin().historical_reader(account)?;
+    let phase = historical.phase_alternatives()?;
+    if law.format()? == 32 {
+        assert!(phase.read_f32(0, 0, 0, account)?.values()[2] > 0.0);
+    } else {
+        assert!(phase.read_f64(0, 0, 0, account)?.values()[2] > 0.0);
+    }
+    Ok(())
 }
 
 /// Admit one phase member with direct source dependencies and four fresh targets.
@@ -1360,9 +2529,13 @@ pub(super) fn admit_phase_member(
     arithmetic: &ArithmeticContext,
     sources: [&BindingSymbols; 2],
 ) -> TestResult {
-    let exact_boundaries = matches!(&source, PhaseOperationSource::RealPair { .. });
+    let publication_boundary = matches!(&source, PhaseOperationSource::RealPair { .. });
+    let exact_boundaries =
+        matches!(&source, PhaseOperationSource::RealPair { .. }) && law.format()? == 32;
     let mut request = build_phase_request(heap, account, law, source, angle, arithmetic, sources)?;
-    phase_request_refusals(&mut request, account.identity)?;
+    if exact_boundaries {
+        phase_request_refusals(&mut request, account.identity)?;
+    }
     let observer = super::layout_events::LayoutObserver::new(
         "general phase source preflight",
         "identity-comparison",
@@ -1394,7 +2567,7 @@ pub(super) fn admit_phase_member(
         account.ledger = prior_ledger;
         account
             .ledger
-            .work(38, nrz_cas::Location::new("phase native admission"))?;
+            .work(40, nrz_cas::Location::new("phase native admission"))?;
         admitted?
     } else {
         match heap.request_general_loan(request, account) {
@@ -1407,28 +2580,33 @@ pub(super) fn admit_phase_member(
     if exact_boundaries {
         observer.assert_both();
     }
-    let returned = match heap.handback_general_loan(loan, account) {
-        crate::loan::GeneralHandbackOutcome::Repair(
-            crate::loan::LoanError::UnsupportedContract,
-            returned,
-        ) => returned,
-        other => return Err(format!("phase repair-only handback: {other:?}").into()),
-    };
-    assert!(matches!(
-        heap.cancel_general_loan(returned, account),
-        crate::loan::GeneralCancelOutcome::Cancelled(_)
-    ));
-    Ok(())
+    let mut loan = loan;
+    assert_phase_evaluation(&mut loan, law, arithmetic, account, exact_boundaries)?;
+    let publication_observer = super::layout_events::LayoutObserver::for_phase(
+        "phase masked publication",
+        "metadata-visit",
+        "publication",
+    );
+    finish_phase_publication(
+        heap,
+        loan,
+        account,
+        law,
+        publication_boundary,
+        &publication_observer,
+    )
 }
 
 /// A varying Real source retains checked phase evidence and reports source exits.
 /// ´test:unit:retained-phase-real-pair-authority´
 #[test]
 fn retained_phase_real_pair_authority() -> TestResult {
-    exercise_real_pair(PhaseChart::PositiveReal, false, false)?;
-    exercise_real_pair(PhaseChart::LowerLeft, false, false)?;
-    exercise_real_pair(PhaseChart::PositiveReal, false, true)?;
-    exercise_real_pair(PhaseChart::PositiveReal, true, false)?;
+    exercise_real_pair(PhaseChart::PositiveReal, false, false, 0, false)?;
+    exercise_real_pair(PhaseChart::LowerLeft, false, false, 0, false)?;
+    exercise_real_pair(PhaseChart::PositiveReal, false, true, 0, false)?;
+    exercise_real_pair(PhaseChart::PositiveReal, true, false, 0, false)?;
+    exercise_real_pair(PhaseChart::PositiveReal, false, false, 1, false)?;
+    exercise_real_pair(PhaseChart::PositiveReal, false, true, 0, true)?;
     Ok(())
 }
 
@@ -1436,7 +2614,13 @@ fn retained_phase_real_pair_authority() -> TestResult {
     clippy::too_many_lines,
     reason = "the original proof and owner remain in one fixture"
 )]
-fn exercise_real_pair(chart_kind: PhaseChart, use_b_ratio: bool, axis: bool) -> TestResult {
+fn exercise_real_pair(
+    chart_kind: PhaseChart,
+    use_b_ratio: bool,
+    axis: bool,
+    source_selection: usize,
+    axis_recipe: bool,
+) -> TestResult {
     let voltage = Kind::Named(
         "voltage".into(),
         Box::new(Dimension::integers([2, 1, -3, -1, 0, 0, 0])?),
@@ -1535,7 +2719,8 @@ fn exercise_real_pair(chart_kind: PhaseChart, use_b_ratio: bool, axis: bool) -> 
                 b_coordinate,
                 &direct[1],
                 chart_kind,
-                use_b_ratio,
+                use_b_ratio || axis_recipe,
+                axis_recipe,
             )
             .map_err(|_| PhaseCorrespondenceError::Source)
         },
@@ -1592,10 +2777,22 @@ fn exercise_real_pair(chart_kind: PhaseChart, use_b_ratio: bool, axis: bool) -> 
         Err(PhaseCorrespondenceError::Consumer)
     ));
 
-    let (source_a, binding_a, root_a) =
-        direct_source_row(&owner, &a, LcWaveformRole::InitialVoltage, "v0", 0)?;
-    let (source_i, binding_i, root_i) =
-        direct_source_row(&owner, &i, LcWaveformRole::InitialCurrent, "i0", 0)?;
+    let (source_a, binding_a, root_a) = direct_source_row(
+        &owner,
+        &a,
+        LcWaveformRole::InitialVoltage,
+        "v0",
+        0,
+        source_selection,
+    )?;
+    let (source_i, binding_i, root_i) = direct_source_row(
+        &owner,
+        &i,
+        LcWaveformRole::InitialCurrent,
+        "i0",
+        0,
+        source_selection,
+    )?;
     let bounds = if chart_kind == PhaseChart::LowerLeft {
         [
             [
@@ -1716,6 +2913,8 @@ fn exercise_real_pair(chart_kind: PhaseChart, use_b_ratio: bool, axis: bool) -> 
         let schedule = PhaseRow {
             recipe: if use_b_ratio {
                 PhaseRecipe::BDenominator { positive_b: true }
+            } else if axis_recipe {
+                PhaseRecipe::PositiveRealAxis
             } else {
                 PhaseRecipe::ADenominator(if chart_kind == PhaseChart::LowerLeft {
                     PhaseShift::NegativePi
@@ -1777,6 +2976,46 @@ fn exercise_real_pair(chart_kind: PhaseChart, use_b_ratio: bool, axis: bool) -> 
     limits.staged_payload_bytes = 16_000_000;
     let (mut heap, mut account, result) = admit32(limits.clone(), 0)?;
     let law = result?;
+    if axis_recipe {
+        assert_direct_phase_row(
+            &mut heap,
+            &mut account,
+            &law,
+            PhaseOperationSource::RealPair {
+                owner: &owner,
+                coordinates: [&a, &b],
+            },
+            meaning.angle(),
+            &arithmetic,
+            [&binding_a.symbols, &binding_i.symbols],
+            [3.0, 0.0],
+            0.01,
+        )?;
+        return Ok(());
+    }
+    if source_selection == 1 {
+        let super::super::FrozenLaw::Binary32(frozen) = law.frozen()? else {
+            return Err("wrong binary format".into());
+        };
+        let maps = frozen.maps.as_ref().ok_or("missing selected maps")?;
+        assert_eq!(maps[0].leaves()[0].selection, 1);
+        assert_eq!(maps[1].leaves()[0].selection, 1);
+        assert_direct_phase_row(
+            &mut heap,
+            &mut account,
+            &law,
+            PhaseOperationSource::RealPair {
+                owner: &owner,
+                coordinates: [&a, &b],
+            },
+            meaning.angle(),
+            &arithmetic,
+            [&binding_a.symbols, &binding_i.symbols],
+            [3.0, 4.0],
+            0.1,
+        )?;
+        return Ok(());
+    }
     let admission_work = account.usage().work;
     let (expected_work, expected_staged, expected_output) = match (chart_kind, use_b_ratio, axis) {
         (PhaseChart::LowerLeft, false, false) => (156_346_659, 62_606, 18_452),
@@ -2026,8 +3265,50 @@ fn exercise_real_pair(chart_kind: PhaseChart, use_b_ratio: bool, axis: bool) -> 
         &mut native_budget()?,
     )?;
     operation.authenticate(&law, meaning.angle(), &mut native_budget()?)?;
+    if chart_kind == PhaseChart::PositiveReal && (use_b_ratio || axis) {
+        assert_direct_phase_row(
+            &mut heap,
+            &mut account,
+            &law,
+            PhaseOperationSource::RealPair {
+                owner: &owner,
+                coordinates: [&a, &b],
+            },
+            meaning.angle(),
+            &arithmetic,
+            [&binding_a.symbols, &binding_i.symbols],
+            [3.0, if axis { 0.0 } else { 4.0 }],
+            if use_b_ratio { 0.1 } else { 0.01 },
+        )?;
+    }
+    if chart_kind == PhaseChart::LowerLeft {
+        assert_lower_left_rectangle(
+            &mut heap,
+            &mut account,
+            &law,
+            PhaseOperationSource::RealPair {
+                owner: &owner,
+                coordinates: [&a, &b],
+            },
+            meaning.angle(),
+            &arithmetic,
+            [&binding_a.symbols, &binding_i.symbols],
+        )?;
+    }
     if chart_kind == PhaseChart::PositiveReal && !axis && !use_b_ratio {
         admit_phase_member(
+            &mut heap,
+            &mut account,
+            &law,
+            PhaseOperationSource::RealPair {
+                owner: &owner,
+                coordinates: [&a, &b],
+            },
+            meaning.angle(),
+            &arithmetic,
+            [&binding_a.symbols, &binding_i.symbols],
+        )?;
+        assert_two_parent_phase(
             &mut heap,
             &mut account,
             &law,
@@ -2052,6 +3333,18 @@ fn exercise_real_pair(chart_kind: PhaseChart, use_b_ratio: bool, axis: bool) -> 
             [&binding_a.symbols, &binding_i.symbols],
         )?;
         phase_allocation_prefix(&mut heap, &mut account, request)?;
+        assert_target_phase_refusal(
+            &mut heap,
+            &mut account,
+            &law,
+            PhaseOperationSource::RealPair {
+                owner: &owner,
+                coordinates: [&a, &b],
+            },
+            meaning.angle(),
+            &arithmetic,
+            [&binding_a.symbols, &binding_i.symbols],
+        )?;
     }
     assert!(matches!(
         PreparedPhaseOperation::new(
@@ -2183,6 +3476,20 @@ fn exercise_real_pair(chart_kind: PhaseChart, use_b_ratio: bool, axis: bool) -> 
     ));
     shell.validate_current(&heap)?;
     drop(shell);
+    if chart_kind == PhaseChart::PositiveReal && !axis && !use_b_ratio {
+        assert_missing_phase_source(
+            &mut heap,
+            &mut account,
+            &law,
+            PhaseOperationSource::RealPair {
+                owner: &owner,
+                coordinates: [&a, &b],
+            },
+            meaning.angle(),
+            &arithmetic,
+            [&binding_a.symbols, &binding_i.symbols],
+        )?;
+    }
     heap.release_retained_phase(law, &mut account)
         .map_err(|(error, _)| error)?;
     let native64 = if chart_kind == PhaseChart::LowerLeft {
@@ -2253,6 +3560,8 @@ fn exercise_real_pair(chart_kind: PhaseChart, use_b_ratio: bool, axis: bool) -> 
                     schedule: PhaseRow {
                         recipe: if use_b_ratio {
                             PhaseRecipe::BDenominator { positive_b: true }
+                        } else if axis_recipe {
+                            PhaseRecipe::PositiveRealAxis
                         } else {
                             PhaseRecipe::ADenominator(if chart_kind == PhaseChart::LowerLeft {
                                 PhaseShift::NegativePi
@@ -2322,6 +3631,44 @@ fn exercise_real_pair(chart_kind: PhaseChart, use_b_ratio: bool, axis: bool) -> 
             [&binding_a.symbols, &binding_i.symbols],
         )?;
         phase_allocation_prefix(&mut heap64, &mut account64, request)?;
+        admit_phase_member(
+            &mut heap64,
+            &mut account64,
+            &law64,
+            PhaseOperationSource::RealPair {
+                owner: &owner,
+                coordinates: [&a, &b],
+            },
+            meaning.angle(),
+            &arithmetic,
+            [&binding_a.symbols, &binding_i.symbols],
+        )?;
+        assert_two_parent_phase(
+            &mut heap64,
+            &mut account64,
+            &law64,
+            PhaseOperationSource::RealPair {
+                owner: &owner,
+                coordinates: [&a, &b],
+            },
+            meaning.angle(),
+            &arithmetic,
+            [&binding_a.symbols, &binding_i.symbols],
+        )?;
+    }
+    if chart_kind == PhaseChart::PositiveReal && !axis && !use_b_ratio {
+        assert_missing_phase_source(
+            &mut heap64,
+            &mut account64,
+            &law64,
+            PhaseOperationSource::RealPair {
+                owner: &owner,
+                coordinates: [&a, &b],
+            },
+            meaning.angle(),
+            &arithmetic,
+            [&binding_a.symbols, &binding_i.symbols],
+        )?;
     }
     heap64
         .release_retained_phase(law64, &mut account64)
@@ -2335,4 +3682,376 @@ fn exercise_real_pair(chart_kind: PhaseChart, use_b_ratio: bool, axis: bool) -> 
         crate::loan::ScanOutcome::Complete
     ));
     Ok(())
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "the checked cut cover crosses three preparation rows"
+)]
+fn three_chart_case(case: u8) -> TestResult {
+    use crate::loan::{GeneralHandbackOutcome, GeneralLoanRequest};
+    let voltage = Kind::Named(
+        "voltage".into(),
+        Box::new(Dimension::integers([2, 1, -3, -1, 0, 0, 0])?),
+    );
+    let impedance = Kind::Named(
+        "impedance".into(),
+        Box::new(Dimension::integers([2, 1, -3, -2, 0, 0, 0])?),
+    );
+    let current = Kind::Named(
+        "current".into(),
+        Box::new(Dimension::integers([0, 0, 0, 1, 0, 0, 0])?),
+    );
+    let mut registry = Registry::new(ExponentPolicy::Rational);
+    registry.register_binary(
+        BinaryOp::Multiply,
+        impedance.clone(),
+        current.clone(),
+        voltage.clone(),
+    )?;
+    let environment = nrz_cas::syntax::Environment {
+        declarations: ["R", "i0", "rho", "v0"]
+            .into_iter()
+            .map(|key| nrz_cas::syntax::Declaration {
+                key: key.into(),
+                display_name: key.into(),
+                sort: Sort::Value(AtomicSort::Scalar(Field::Real)),
+            })
+            .collect(),
+        ..Default::default()
+    };
+    let mut context = Context::with_cas_limits(
+        registry,
+        Limits::default(),
+        environment,
+        native_budget()?.limits().clone(),
+    )?;
+    context.declare(
+        "R".into(),
+        Declaration::Constant {
+            descriptor: Descriptor::new(impedance, Measure::coherent(), Role::Difference)?,
+            value: Rational::from_ratio(-1, 1, &mut budget()?)?,
+            evidence: Evidence::default(),
+        },
+    )?;
+    for (name, kind) in [("v0", voltage), ("i0", current)] {
+        context.declare(
+            name.into(),
+            Declaration::Input {
+                descriptor: Descriptor::new(kind, Measure::coherent(), Role::Difference)?,
+                nonzero: false,
+                evidence: Evidence::default(),
+            },
+        )?;
+    }
+    let a = Rc::new(context.check(&context.parse("phase:cut:a", "v0")?)?);
+    let b = Rc::new(context.check(&context.parse("phase:cut:b", "-(R*i0)")?)?);
+    let r = Rc::new(context.check(&context.parse("phase:cut:r", "R")?)?);
+    let i = Rc::new(context.check(&context.parse("phase:cut:i", "i0")?)?);
+    let proof = context.with_real_phase_source(
+        &a,
+        &b,
+        &[&a, &i],
+        &mut native_budget()?,
+        |cas, semantic, source, direct, _budget| {
+            let PhaseSource::RealPair { a, b } = source.source() else {
+                return Err(PhaseCorrespondenceError::Source);
+            };
+            three_chart_phase_proofs(cas, semantic, a, b, &direct[1])
+                .map_err(|_| PhaseCorrespondenceError::Source)
+        },
+    )?;
+    assert_eq!(proof.charts.len(), 3);
+    let owner = Rc::new(context.freeze()?);
+    let cas = owner.cas()?;
+    let attached = CheckedPhaseCorrespondence::real_pair(&owner, &a, &b, &mut budget()?)?;
+    let angle = Descriptor::new(Kind::Angle, Measure::coherent(), Role::Difference)?;
+    let meaning = CheckedPhaseMeaning::oscillation(
+        &cas,
+        attached,
+        &r,
+        &i,
+        proof.witness.clone(),
+        angle,
+        &mut budget()?,
+    )?;
+    let waveform_checked = [Rc::clone(&a), Rc::clone(&r), Rc::clone(&i)];
+    let (declaration, token) = waveform_pair(&waveform_checked, "R")?;
+    let meaning = meaning.join_waveform(&cas, &declaration, &token, &mut budget()?)?;
+    let authority = Rc::new(CheckedPhasePreparationAuthority::new(
+        PhaseAuthorityStore::RealPair(Rc::clone(&owner)),
+        &meaning,
+        PhaseAuthorityRequest {
+            source_guards: PhaseSourceGuards::RealPair {
+                a: &proof.defined_a,
+                b: &proof.defined_b,
+            },
+            normalization: PhaseNormalizationEvidence {
+                context: &proof.root,
+                domain: &proof.domain,
+                rho: &proof.rho,
+                positive: &proof.positive_rho,
+                equality: &proof.equality,
+            },
+            cover: PhaseCoverEvidence {
+                charts: &proof.charts,
+                cover: &proof.cover,
+                subsets: &proof.subsets,
+                disjoint: &proof.disjoint,
+            },
+        },
+        &mut native_budget()?,
+    )?);
+    let (source_a, binding_a, root_a) =
+        direct_source_row(&owner, &a, LcWaveformRole::InitialVoltage, "v0", 0, 0)?;
+    let (source_i, binding_i, root_i) =
+        direct_source_row(&owner, &i, LcWaveformRole::InitialCurrent, "i0", 0, 0)?;
+    let number =
+        |value| -> TestResult<Rational> { Ok(Rational::from_ratio(value, 1, &mut budget()?)?) };
+    let bounds = [
+        [
+            [
+                number(if case == 1 || case == 2 { -3 } else { -4 })?,
+                number(-3)?,
+            ],
+            [number(i64::from(case == 2))?, number(1)?],
+        ],
+        [
+            [number(if case == 1 { -3 } else { -4 })?, number(-3)?],
+            [number(-1)?, number(0)?],
+        ],
+        [
+            [number(if case == 1 { -3 } else { -4 })?, number(-3)?],
+            [number(0)?, number(0)?],
+        ],
+    ];
+    let mut rows = Vec::new();
+    for (index, bounds) in bounds.into_iter().enumerate() {
+        let support = Rc::new(CheckedPhaseSupport::with_coordinate_equalities(
+            Rc::clone(&authority),
+            PhaseSupportRequest {
+                sources: [Rc::clone(&source_a), Rc::clone(&source_i)],
+                bindings: [&binding_a, &binding_i],
+                selected_roots: [&root_a, &root_i],
+                bounds,
+                chart: index,
+            },
+            [None, Some(proof.coordinate_proof.clone())],
+            &mut native_budget()?,
+        )?);
+        let x_bounds = [
+            if case == 1 || (case == 2 && index == 0) {
+                -3.0_f32
+            } else {
+                -4.0_f32
+            },
+            -3.0_f32,
+        ];
+        let y_bounds = if index == 0 {
+            [if case == 2 { 1.0_f32 } else { 0.0_f32 }, 1.0_f32]
+        } else if index == 1 {
+            [-1.0_f32, 0.0_f32]
+        } else {
+            [0.0_f32, 0.0_f32]
+        };
+        let native_corners = if (case == 1 && index == 2) || (case == 2 && index == 0) {
+            vec![(x_bounds[0], y_bounds[0])]
+        } else {
+            vec![
+                (x_bounds[0], y_bounds[0]),
+                (x_bounds[0], y_bounds[1]),
+                (x_bounds[1], y_bounds[0]),
+                (x_bounds[1], y_bounds[1]),
+            ]
+        };
+        let corners = native_corners
+            .into_iter()
+            .enumerate()
+            .map(|(corner, (na, nb))| {
+                Ok(CheckedPhaseEndpointPair::new(
+                    PhaseEndpointRequest {
+                        support: Rc::clone(&support),
+                        corner,
+                        native: [
+                            Enclosure::singleton(Finite::new(na)?),
+                            Enclosure::singleton(Finite::new(nb)?),
+                        ],
+                        discrepancy: [Rational::zero(), Rational::zero()],
+                    },
+                    &mut native_budget()?,
+                )?)
+            })
+            .collect::<TestResult<Vec<_>>>()?;
+        let recipe = match index {
+            0 => PhaseRecipe::ADenominator(PhaseShift::PositivePi),
+            1 => PhaseRecipe::ADenominator(PhaseShift::NegativePi),
+            _ => PhaseRecipe::NegativeRealAxis,
+        };
+        rows.push(PhasePreparationRow {
+            chart: proof.charts[index].clone(),
+            support,
+            schedule: PhaseRow {
+                recipe,
+                scale: 1.0_f32,
+                denominator_floor: 1.0,
+                ratio_cap: 2.0,
+                reduced_cap: 0.339_f32,
+                radius_numerator: 17,
+                radius_denominator: 50,
+                endpoint_error: 0.01,
+                target: 0.01,
+            },
+            corners,
+            row_sign: None,
+        });
+    }
+    let arithmetic = ArithmeticContext::new()?;
+    let envelopes_a = [NumericalInputEnvelope {
+        domain: Enclosure::new(-4.0_f32, -3.0)?,
+        diameter: 1.0,
+    }];
+    let envelopes_i = [NumericalInputEnvelope {
+        domain: Enclosure::new(-2.0_f32, 2.0)?,
+        diameter: 4.0,
+    }];
+    let mut limits = native_budget()?.limits().clone();
+    limits.output_bytes = 16_000_000;
+    limits.staged_payload_bytes = 16_000_000;
+    let mut heap = Heap::new(HeapLimits::default())?;
+    let mut account = ExecutionAccount::new(Budget::new(limits)?)?;
+    let law = heap.prepare_retained_phase(
+        &authority,
+        PhasePreparationSpec::Binary32 {
+            request: PhasePreparationRequest {
+                goals: &[0.001_f32],
+                max_degree: 2,
+                pi_limits: PiLimits {
+                    work: 100_000,
+                    steps: 100,
+                    staged_bytes: 1024,
+                    output_bytes: 4096,
+                },
+                rows,
+            },
+            source: PhaseSourceSpec::RealPair {
+                owner: &owner,
+                coordinates: [&a, &b],
+                semantic: [&source_a, &source_i],
+                bindings: [
+                    std::slice::from_ref(&binding_a),
+                    std::slice::from_ref(&binding_i),
+                ],
+                envelopes: [&envelopes_a, &envelopes_i],
+            },
+        },
+        &arithmetic,
+        &mut account,
+    )?;
+    let super::super::FrozenLaw::Binary32(frozen) = law.frozen()? else {
+        return Err("wrong cut format".into());
+    };
+    assert_eq!(frozen.preparation.rows().len(), 3);
+    let request = build_phase_request_rows_values(
+        &mut heap,
+        &mut account,
+        &law,
+        PhaseOperationSource::RealPair {
+            owner: &owner,
+            coordinates: [&a, &b],
+        },
+        meaning.angle(),
+        &arithmetic,
+        [&binding_a.symbols, &binding_i.symbols],
+        [&[if case == 1 { -3.0_f32 } else { -3.5_f32 }], &[0.0_f32]],
+        [0.0, if case == 2 { 0.0 } else { 0.5 }],
+        3,
+    )?;
+    let mut loan = match heap.request_general_loan(request, &mut account) {
+        GeneralLoanRequest::Granted(loan) => loan,
+        GeneralLoanRequest::Refused(error, _) => return Err(error.into()),
+    };
+    loan.evaluate_masked_phase(&arithmetic, &mut account)?;
+    assert_eq!(
+        loan.phase_outcome(0)?,
+        super::super::payload::PhaseCellOutcome::Complete
+    );
+    let tile = match heap.handback_general_loan(loan, &mut account) {
+        GeneralHandbackOutcome::Published(tile) => tile,
+        GeneralHandbackOutcome::Repair(error, _) => return Err(error.into()),
+    };
+    let reader = tile.reader(&heap, &mut account)?;
+    let alternatives = reader.phase_alternatives()?;
+    let upper = alternatives.read_f32(0, 0, 0, &mut account)?;
+    let lower = alternatives.read_f32(0, 0, 1, &mut account)?;
+    let axis = alternatives.read_f32(0, 0, 2, &mut account)?;
+    assert_eq!(upper.chart(), PhaseChart::UpperLeft);
+    assert_eq!(lower.chart(), PhaseChart::LowerLeft);
+    assert_eq!(axis.chart(), PhaseChart::NegativeRealAxis);
+    assert!(upper.values()[0] > 0.0);
+    assert!(lower.values()[1] < 0.0);
+    assert!(axis.values()[0] <= std::f32::consts::PI);
+    assert!(std::f32::consts::PI <= axis.values()[1]);
+    if case == 2 {
+        let expected = std::f32::consts::PI - (1.0_f32 / 3.0).atan();
+        assert!(upper.values()[0] <= expected);
+        assert!(expected <= upper.values()[1]);
+        assert!(upper.values()[1] < std::f32::consts::PI);
+    }
+    if case == 0 {
+        let request = build_phase_request_rows_values(
+            &mut heap,
+            &mut account,
+            &law,
+            PhaseOperationSource::RealPair {
+                owner: &owner,
+                coordinates: [&a, &b],
+            },
+            meaning.angle(),
+            &arithmetic,
+            [&binding_a.symbols, &binding_i.symbols],
+            [&[-3.5_f32], &[1.5_f32]],
+            [0.0, 0.0],
+            3,
+        )?;
+        let mut loan = match heap.request_general_loan(request, &mut account) {
+            GeneralLoanRequest::Granted(loan) => loan,
+            GeneralLoanRequest::Refused(error, _) => return Err(error.into()),
+        };
+        loan.evaluate_masked_phase(&arithmetic, &mut account)?;
+        assert!(matches!(
+            loan.phase_outcome(0)?,
+            super::super::payload::PhaseCellOutcome::Refused {
+                cause: super::super::payload::PhaseRefusalCause::UnresolvedRow,
+                ..
+            }
+        ));
+        let _tile = match heap.handback_general_loan(loan, &mut account) {
+            GeneralHandbackOutcome::Published(tile) => tile,
+            GeneralHandbackOutcome::Repair(error, _) => return Err(error.into()),
+        };
+    }
+    heap.release_retained_phase(law, &mut account)
+        .map_err(|(error, _)| error)?;
+    Ok(())
+}
+
+/// A checked negative-real cut retains three original rectangle alternatives.
+/// ´test:unit:retained-phase-three-chart-source´
+#[test]
+fn retained_phase_three_chart_source() -> TestResult {
+    three_chart_case(0)
+}
+
+/// A point axis row evaluates its frozen negative-real closure corner.
+/// ´test:unit:retained-phase-point-axis-corner´
+#[test]
+fn retained_phase_point_axis_corner() -> TestResult {
+    three_chart_case(1)
+}
+
+/// A point upper-left row retains its own frozen phase away from the live box.
+/// ´test:unit:retained-phase-point-upper-corner´
+#[test]
+fn retained_phase_point_upper_corner() -> TestResult {
+    three_chart_case(2)
 }

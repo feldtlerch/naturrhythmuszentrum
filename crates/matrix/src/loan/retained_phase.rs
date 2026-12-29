@@ -8,8 +8,10 @@
 
 mod admission;
 pub(in crate::loan) mod application;
+pub(in crate::loan) mod evaluation;
 pub(crate) mod operation;
 pub(super) mod payload;
+mod reader;
 mod retention;
 #[cfg(test)]
 mod tests;
@@ -31,6 +33,7 @@ use crate::{NumericalInputEnvelope, PreparedPublishedNumericalInput};
 
 pub use application::{PhaseApplicationRequest, PhasePublishedDependency};
 pub use operation::PreparedPhaseOperation;
+pub use reader::{PhaseAlternative, PhaseAlternativeReader};
 
 /// One ordered preparation-time source, without live pin selections.
 #[derive(Debug)]
@@ -268,6 +271,14 @@ impl RetainedPhase {
 
     fn frozen(&self) -> Result<&FrozenLaw, LoanError> {
         self.owner()?.payload.as_ref().ok_or(LoanError::WrongLoan)
+    }
+
+    /// Degree of the frozen native coefficient schedule.
+    pub(in crate::loan) fn evaluation_degree(&self) -> Result<usize, LoanError> {
+        Ok(match self.frozen()? {
+            FrozenLaw::Binary32(law) => law.preparation.candidate().degree(),
+            FrozenLaw::Binary64(law) => law.preparation.candidate().degree(),
+        })
     }
 
     /// Match the exact original account without borrowing its mutable ledger.
