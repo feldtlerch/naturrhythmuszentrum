@@ -285,7 +285,7 @@ mod tests {
         budget.work(7, AT)?;
         let completed = Arc::new(Mutex::new(Vec::new()));
         let result =
-            tracing::subscriber::with_default(LayoutObserver(Arc::clone(&completed)), || {
+            crate::observer_dispatch::with_observer(LayoutObserver(Arc::clone(&completed)), || {
                 context.with_real_phase_source(
                     &a,
                     &b,
@@ -301,15 +301,16 @@ mod tests {
         result?;
         event_fields(&completed, "completed");
         let refused = Arc::new(Mutex::new(Vec::new()));
-        let bad = tracing::subscriber::with_default(LayoutObserver(Arc::clone(&refused)), || {
-            context.with_real_phase_source(
-                &a,
-                &b,
-                &[&p],
-                &mut Budget::new(Limits::default())?,
-                |_cas, _semantic, _source, _coordinates, _budget| Ok(()),
-            )
-        });
+        let bad =
+            crate::observer_dispatch::with_observer(LayoutObserver(Arc::clone(&refused)), || {
+                context.with_real_phase_source(
+                    &a,
+                    &b,
+                    &[&p],
+                    &mut Budget::new(Limits::default())?,
+                    |_cas, _semantic, _source, _coordinates, _budget| Ok(()),
+                )
+            });
         assert!(matches!(bad, Err(PhaseCorrespondenceError::Source)));
         event_fields(&refused, "refused");
         assert!(budget.usage().work > 12);

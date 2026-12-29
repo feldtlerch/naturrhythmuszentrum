@@ -672,18 +672,13 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         LazyLock::force(&NOOP);
-        let disabled = tracing::subscriber::with_default(
+        let disabled = crate::observer_dispatch::with_observer(
             tracing::subscriber::NoSubscriber::default(),
-            || {
-                tracing::callsite::rebuild_interest_cache();
-                run()
-            },
+            run,
         )?;
         let spans = Arc::new(Mutex::new(Vec::new()));
-        let enabled = tracing::subscriber::with_default(WorkObserver(Arc::clone(&spans)), || {
-            tracing::callsite::rebuild_interest_cache();
-            run()
-        })?;
+        let enabled =
+            crate::observer_dispatch::with_observer(WorkObserver(Arc::clone(&spans)), run)?;
         assert_eq!(enabled, disabled);
         assert!(
             spans
@@ -1561,8 +1556,7 @@ mod tests {
         let root = root()?;
         let spans = Arc::new(Mutex::new(Vec::new()));
         let mut caller = Budget::new(Limits::default())?;
-        tracing::subscriber::with_default(WorkObserver(Arc::clone(&spans)), || {
-            tracing::callsite::rebuild_interest_cache();
+        crate::observer_dispatch::with_observer(WorkObserver(Arc::clone(&spans)), || {
             root.append(
                 LocalUnaryMember::Square,
                 &LimitsOverride::default(),

@@ -290,15 +290,12 @@ fn lc_omega_correspondence_observation_equivalence() -> TestResult {
         Ok((budget.usage(), value.retained_bytes()))
     };
     let observer = LayoutObserver::default();
-    let enabled = tracing::subscriber::with_default(observer.clone(), || {
-        tracing::callsite::rebuild_interest_cache();
-        execute()
-    })?;
+    let enabled = crate::observer_dispatch::with_observer(observer.clone(), execute)?;
     let disabled =
-        tracing::subscriber::with_default(tracing::subscriber::NoSubscriber::new(), execute)?;
+        crate::observer_dispatch::with_observer(tracing::subscriber::NoSubscriber::new(), execute)?;
     assert_eq!(enabled, disabled);
     assert!(observer.0.load(std::sync::atomic::Ordering::Relaxed));
-    tracing::subscriber::with_default(observer.clone(), || -> TestResult {
+    crate::observer_dispatch::with_observer(observer.clone(), || -> TestResult {
         let mut bounded = Budget::new(Limits {
             work: 0,
             ..Limits::default()

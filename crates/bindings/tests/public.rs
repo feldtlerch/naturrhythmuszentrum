@@ -6,5 +6,8 @@ use nrz_bindings as test_api;
 #[path = "../src/testing/public.rs"]
 mod testing;
 
+#[path = "../src/testing/observer_dispatch.rs"]
+mod observer_dispatch;
+
 mod conformance;
 mod integration;

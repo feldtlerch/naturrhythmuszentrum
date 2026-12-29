@@ -466,13 +466,12 @@ fn bindings_lattice_all_owners_observation() -> TestResult {
         fn exit(&self, _: &tracing::span::Id) {}
     }
     let events = Arc::new(AtomicUsize::new(0));
-    let enabled = tracing::subscriber::with_default(Enabled(Arc::clone(&events)), || {
-        tracing::callsite::rebuild_interest_cache();
+    let enabled = crate::observer_dispatch::with_observer(Enabled(Arc::clone(&events)), || {
         Ok::<_, Box<dyn std::error::Error>>([owner_receipts(true, 0)?, owner_receipts(true, 2)?])
     })?;
     assert!(events.load(Ordering::Relaxed) > 0);
     let disabled =
-        tracing::subscriber::with_default(tracing::subscriber::NoSubscriber::new(), || {
+        crate::observer_dispatch::with_observer(tracing::subscriber::NoSubscriber::new(), || {
             Ok::<_, Box<dyn std::error::Error>>([
                 owner_receipts(false, 0)?,
                 owner_receipts(false, 2)?,

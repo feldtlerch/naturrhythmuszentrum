@@ -332,15 +332,14 @@ fn reading_source_map_observation() -> TestResult {
         fn exit(&self, _: &tracing::span::Id) {}
     }
     let events = Arc::new(AtomicUsize::new(0));
-    let traced = tracing::subscriber::with_default(Enabled(Arc::clone(&events)), || {
-        tracing::callsite::rebuild_interest_cache();
+    let traced = crate::observer_dispatch::with_observer(Enabled(Arc::clone(&events)), || {
         Ok::<_, Box<dyn std::error::Error>>([
             source_map_receipts(false)?,
             source_map_receipts(true)?,
         ])
     })?;
     let silent =
-        tracing::subscriber::with_default(tracing::subscriber::NoSubscriber::new(), || {
+        crate::observer_dispatch::with_observer(tracing::subscriber::NoSubscriber::new(), || {
             Ok::<_, Box<dyn std::error::Error>>([
                 source_map_receipts(false)?,
                 source_map_receipts(true)?,

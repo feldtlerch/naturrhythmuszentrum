@@ -536,14 +536,13 @@ mod observation_tests {
             }
             Ok(result)
         }
-        let traced = tracing::subscriber::with_default(Enabled, || {
-            tracing::callsite::rebuild_interest_cache();
+        let traced = crate::observer_dispatch::with_observer(Enabled, || {
             Ok::<_, Box<dyn std::error::Error>>([receipts(false)?, receipts(true)?])
         })?;
-        let silent =
-            tracing::subscriber::with_default(tracing::subscriber::NoSubscriber::new(), || {
-                Ok::<_, Box<dyn std::error::Error>>([receipts(false)?, receipts(true)?])
-            })?;
+        let silent = crate::observer_dispatch::with_observer(
+            tracing::subscriber::NoSubscriber::new(),
+            || Ok::<_, Box<dyn std::error::Error>>([receipts(false)?, receipts(true)?]),
+        )?;
         assert_eq!(traced, silent);
         assert_eq!(traced[0], traced[1]);
         assert_eq!(traced[0], [(false, 17), (false, 20), (true, 24)]);

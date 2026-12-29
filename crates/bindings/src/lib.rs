@@ -50,6 +50,9 @@ mod evidence;
 mod exact;
 mod kind;
 mod lc_containment;
+#[cfg(test)]
+#[path = "testing/observer_dispatch.rs"]
+mod observer_dispatch;
 pub use lc_containment::{
     LcArithmeticMode, LcContainmentContract, LcContainmentError, LcFace, LcStratum,
     contains_binary32, contains_binary64, decode_binary32, decode_binary64, outward_total_binary32,

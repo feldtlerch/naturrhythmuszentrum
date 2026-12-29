@@ -3047,8 +3047,7 @@ impl tracing::Subscriber for FiniteLayoutObserver {
 #[test]
 fn finite_union_layout() -> TestResult {
     let observer = FiniteLayoutObserver::default();
-    tracing::subscriber::with_default(observer.clone(), || {
-        tracing::callsite::rebuild_interest_cache();
+    crate::observer_dispatch::with_observer(observer.clone(), || {
         finite_union_attempt(Limits {
             work: 100_000_000,
             ..Limits::blind_cubic()

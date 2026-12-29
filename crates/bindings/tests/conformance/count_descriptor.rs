@@ -759,26 +759,22 @@ fn bindings_count_unrelated_observation() -> TestResult {
         ])
     };
     let events = Arc::new(AtomicUsize::new(0));
-    let enabled = tracing::subscriber::with_default(Enabled(Arc::clone(&events)), || {
-        tracing::callsite::rebuild_interest_cache();
-        run()
-    })?;
+    let enabled = crate::observer_dispatch::with_observer(Enabled(Arc::clone(&events)), run)?;
     assert!(events.load(Ordering::Relaxed) > 0);
     let disabled =
-        tracing::subscriber::with_default(tracing::subscriber::NoSubscriber::new(), run)?;
+        crate::observer_dispatch::with_observer(tracing::subscriber::NoSubscriber::new(), run)?;
     assert_eq!(enabled, disabled);
     assert_eq!(enabled[0], enabled[1]);
     assert_eq!(enabled[2], enabled[3]);
     assert_eq!(enabled[0], (true, 114));
-    let enabled = tracing::subscriber::with_default(Enabled(Arc::clone(&events)), || {
-        tracing::callsite::rebuild_interest_cache();
+    let enabled = crate::observer_dispatch::with_observer(Enabled(Arc::clone(&events)), || {
         observed_other_count_routes(false)
     })?;
-    let grown = tracing::subscriber::with_default(Enabled(Arc::clone(&events)), || {
+    let grown = crate::observer_dispatch::with_observer(Enabled(Arc::clone(&events)), || {
         observed_other_count_routes(true)
     })?;
     let disabled =
-        tracing::subscriber::with_default(tracing::subscriber::NoSubscriber::new(), || {
+        crate::observer_dispatch::with_observer(tracing::subscriber::NoSubscriber::new(), || {
             observed_other_count_routes(false)
         })?;
     assert_eq!(enabled, disabled);

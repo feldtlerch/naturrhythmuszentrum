@@ -167,11 +167,9 @@ fn trig_lowering_observation_equivalence() -> TestResult {
         Ok([accepted.usage().work, refused.usage().work])
     };
     let events = Arc::new(AtomicUsize::new(0));
-    let observed = tracing::subscriber::with_default(Enabled(Arc::clone(&events)), || {
-        tracing::callsite::rebuild_interest_cache();
-        run()
-    })?;
-    let silent = tracing::subscriber::with_default(tracing::subscriber::NoSubscriber::new(), run)?;
+    let observed = crate::observer_dispatch::with_observer(Enabled(Arc::clone(&events)), run)?;
+    let silent =
+        crate::observer_dispatch::with_observer(tracing::subscriber::NoSubscriber::new(), run)?;
     assert_eq!(observed, silent);
     assert!(events.load(Ordering::Relaxed) > 0);
     Ok(())

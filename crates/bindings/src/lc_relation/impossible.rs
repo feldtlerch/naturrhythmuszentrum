@@ -357,12 +357,9 @@ mod tests {
             Ok((budget.usage(), proof.retained_payload_bytes()))
         };
         let observer = Observer::default();
-        let enabled = tracing::subscriber::with_default(observer.clone(), || {
-            tracing::callsite::rebuild_interest_cache();
-            run()
-        })?;
+        let enabled = crate::observer_dispatch::with_observer(observer.clone(), run)?;
         let disabled =
-            tracing::subscriber::with_default(tracing::subscriber::NoSubscriber::new(), run)?;
+            crate::observer_dispatch::with_observer(tracing::subscriber::NoSubscriber::new(), run)?;
         assert_eq!(enabled, disabled);
         let seen = observer.0.lock().map_err(|_| "observer lock")?;
         assert!(

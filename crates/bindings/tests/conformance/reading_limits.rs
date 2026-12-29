@@ -495,15 +495,14 @@ fn physical_reading_entry_observation() -> TestResult {
         fn exit(&self, _: &tracing::span::Id) {}
     }
     let events = Arc::new(Mutex::new(Vec::new()));
-    let traced = tracing::subscriber::with_default(Enabled(Arc::clone(&events)), || {
-        tracing::callsite::rebuild_interest_cache();
+    let traced = crate::observer_dispatch::with_observer(Enabled(Arc::clone(&events)), || {
         Ok::<_, Box<dyn std::error::Error>>([
             core_entry_receipts(false)?,
             core_entry_receipts(true)?,
         ])
     })?;
     let silent =
-        tracing::subscriber::with_default(tracing::subscriber::NoSubscriber::new(), || {
+        crate::observer_dispatch::with_observer(tracing::subscriber::NoSubscriber::new(), || {
             Ok::<_, Box<dyn std::error::Error>>([
                 core_entry_receipts(false)?,
                 core_entry_receipts(true)?,

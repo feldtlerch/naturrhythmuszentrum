@@ -621,13 +621,10 @@ fn bindings_decision_observation_equivalence() -> TestResult {
         Ok(receipts)
     };
     let events = Arc::new(AtomicUsize::new(0));
-    let enabled = tracing::subscriber::with_default(Enabled(Arc::clone(&events)), || {
-        tracing::callsite::rebuild_interest_cache();
-        run()
-    })?;
+    let enabled = crate::observer_dispatch::with_observer(Enabled(Arc::clone(&events)), run)?;
     assert!(events.load(Ordering::Relaxed) > 0);
     let disabled =
-        tracing::subscriber::with_default(tracing::subscriber::NoSubscriber::new(), run)?;
+        crate::observer_dispatch::with_observer(tracing::subscriber::NoSubscriber::new(), run)?;
     assert_eq!(enabled, disabled);
     Ok(())
 }

@@ -3755,20 +3755,14 @@ mod tests {
             )?;
             Ok((budget.usage().work, result.direct_bytes()))
         };
-        let disabled = tracing::subscriber::with_default(
+        let disabled = crate::observer_dispatch::with_observer(
             tracing::subscriber::NoSubscriber::default(),
-            || {
-                tracing::callsite::rebuild_interest_cache();
-                run()
-            },
+            run,
         )?;
         let observed = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let enabled = tracing::subscriber::with_default(
+        let enabled = crate::observer_dispatch::with_observer(
             RectangleObserver(std::sync::Arc::clone(&observed)),
-            || {
-                tracing::callsite::rebuild_interest_cache();
-                run()
-            },
+            run,
         )?;
         assert_eq!(enabled, disabled);
         assert!(observed.load(std::sync::atomic::Ordering::Relaxed) > 0);
