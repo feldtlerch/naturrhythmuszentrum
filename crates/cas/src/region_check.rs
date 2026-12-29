@@ -119,17 +119,42 @@ pub(crate) fn selector_partition(
     {
         return Err(invalid());
     }
-    let RegionExpr::GuardTrue {
-        base: guarded_base,
-        predicate: range_id,
-    } = domain.expression
-    else {
-        return Err(invalid());
-    };
-    if guarded_base != base_id {
-        return Err(invalid());
+    let mut cursor = domain_id;
+    let mut steps = 0_u64;
+    let mut range = None;
+    while cursor != base_id {
+        let ancestor = cas.state.region(cursor, budget)?;
+        if ancestor.header != base.header
+            || ancestor.scope != base.scope
+            || ancestor.ambient != AmbientDomain::Assignments
+        {
+            return Err(invalid());
+        }
+        let RegionExpr::GuardTrue {
+            base: parent,
+            predicate,
+        } = ancestor.expression
+        else {
+            return Err(invalid());
+        };
+        steps = steps.checked_add(1).ok_or_else(invalid)?;
+        if steps > 1 {
+            budget.check(BudgetKind::Depth, steps, AT)?;
+            budget.work(1, AT)?;
+        }
+        if range.is_none() {
+            let arguments =
+                selector_predicate_arguments(cas, predicate, &PredicateKind::IntegerRange, budget);
+            if let Ok(arguments) = arguments
+                && arguments.len() == 3
+                && arguments[0] == selector_id
+            {
+                range = Some((predicate, arguments));
+            }
+        }
+        cursor = parent;
     }
-    let range = selector_predicate_arguments(cas, range_id, &PredicateKind::IntegerRange, budget)?;
+    let (range_id, range) = range.ok_or_else(invalid)?;
     if range.len() != 3 || range[0] != selector_id {
         return Err(invalid());
     }
@@ -147,7 +172,34 @@ pub(crate) fn selector_partition(
             let record = cas.state.region(region.logical_id(), budget)?;
             matches!(record.expression, RegionExpr::GuardTrue { predicate: face, .. } if face == predicate.logical_id())
         } else {
-            false
+            let mut cursor = region.logical_id();
+            let mut depth = 0_u64;
+            let mut found = false;
+            while cursor != domain_id {
+                let record = cas.state.region(cursor, budget)?;
+                if record.header != base.header
+                    || record.scope != base.scope
+                    || record.ambient != AmbientDomain::Assignments
+                {
+                    break;
+                }
+                let RegionExpr::GuardTrue {
+                    base: parent,
+                    predicate: face,
+                } = record.expression
+                else {
+                    break;
+                };
+                depth = depth.checked_add(1).ok_or_else(invalid)?;
+                budget.check(BudgetKind::Depth, depth, AT)?;
+                budget.work(1, AT)?;
+                if value.cells.iter().any(|cell| cell.logical_id() == cursor) {
+                    found = face == predicate.logical_id();
+                    break;
+                }
+                cursor = parent;
+            }
+            found
         }
     } else {
         false

@@ -299,7 +299,7 @@ pub(crate) struct ExpectedInventory<'a> {
     /// Optional explicit original rest predicate.
     pub(super) rest: Option<&'a Handle>,
     /// Original Integer selector coordinate.
-    pub(super) selector: &'a Handle,
+    pub(super) selectors: &'a [Handle],
     /// Complete child statements in declaration order.
     pub(super) children: &'a [FutureRayRequest],
     /// Complete typed map claims in future-leaf traversal order.
@@ -376,8 +376,8 @@ pub(super) fn encode_inventory(
             cas.checked(witness.proof(), budget)?,
         ));
     }
-    for handle in [candidate.expected.domain, candidate.expected.selector]
-        .into_iter()
+    for handle in std::iter::once(candidate.expected.domain)
+        .chain(candidate.expected.selectors.iter())
         .chain(candidate.expected.rest)
     {
         roots.push(crate::wire_build::Entity::Object(
@@ -488,14 +488,16 @@ fn replay_inventory_inner(
         return Err(invalid());
     }
     let objects = &decoded.objects;
-    if objects.len() < 2 + usize::from(has_rest)
+    let selector_count = expected.selectors.len();
+    if selector_count == 0
+        || objects.len() < 1 + selector_count + usize::from(has_rest)
         || objects[0] != *expected.domain
-        || objects[1] != *expected.selector
+        || objects[1..=selector_count] != *expected.selectors
     {
         return Err(invalid());
     }
-    let cover_offset = 2 + usize::from(has_rest);
-    if has_rest && Some(&objects[2]) != expected.rest {
+    let cover_offset = 1 + selector_count + usize::from(has_rest);
+    if has_rest && objects.get(1 + selector_count) != expected.rest {
         return Err(invalid());
     }
     let nodes = decode_cover(cover_bytes, &objects[cover_offset..], budget)?;
@@ -544,7 +546,7 @@ fn replay_inventory_inner(
         start: &start,
         nodes: &nodes,
         cover_authorities: &cover_refs,
-        selector: expected.selector,
+        selectors: expected.selectors,
         selector_values: &values,
         selector_facts: &selector_refs,
         expected_children: expected.children,

@@ -26,6 +26,7 @@ pub(crate) mod growth;
 mod inventory;
 mod physical;
 mod service;
+mod staged;
 pub(crate) mod window;
 pub(crate) mod wire;
 
@@ -36,7 +37,11 @@ pub use crate::wire_build::{
 };
 pub use cover::{Edge as UnionCoverEdge, Form as UnionCoverForm, Node as UnionCoverNode};
 pub use dependencies::RootBranchBinding as UnionRootBranchBinding;
-pub use service::{ExpectedUnionRequest, Receipt, UnionBridgeEvidence, UnionConstructionRequest};
+pub use service::{
+    ExpectedUnionRequest, Receipt, StagedUnionConstructionRequest, UnionBridgeEvidence,
+    UnionConstructionRequest,
+};
+pub use staged::{StagedSelectorLevel, StagedSelectorTree};
 
 /// Closed checked-inventory schema for a complete original future union.
 pub(crate) const SCHEMA: crate::proof::LemmaSchema = crate::proof::LemmaSchema {

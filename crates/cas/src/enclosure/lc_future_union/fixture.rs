@@ -227,7 +227,7 @@ pub(crate) fn clipped_shared_inventory(
         sources,
         domain,
         rest: None,
-        selector,
+        selectors: std::slice::from_ref(selector),
         children,
         bridges: &claims,
         values: &values,
@@ -354,7 +354,7 @@ pub(crate) fn clipped_shared_inventory(
         start: &start,
         nodes: &nodes,
         cover_authorities: &authorities,
-        selector,
+        selectors: std::slice::from_ref(selector),
         selector_values: &values,
         selector_facts: &selector_facts,
         expected_children: children,
@@ -493,7 +493,7 @@ pub(crate) fn clipped_shared_inventory(
             receipts.len(),
             bridges.len(),
         ),
-        156_114
+        156_138
     );
     let mut unmatched_values = expected.clone();
     unmatched_values.values.reverse();
@@ -527,7 +527,7 @@ pub(crate) fn clipped_shared_inventory(
     changed.rest = Some(domain.clone());
     reject_changed(changed)?;
     let mut changed = expected.clone();
-    changed.selector = domain.clone();
+    changed.selectors = vec![domain.clone()];
     reject_changed(changed)?;
     let mut changed = expected.clone();
     changed.children.reverse();
@@ -546,15 +546,15 @@ pub(crate) fn clipped_shared_inventory(
             (wire, receipt)
         };
         assert!(foreign_receipt.claim(cas, &mut budget()?).is_err());
-        let replay_work = if first_split { 19_365_512 } else { 18_651_823 };
+        let replay_work = if first_split { 19_365_536 } else { 18_651_847 };
         let publication = Cas::lc_future_union_publication_bytes(
             &expected,
             foreign_wire.len(),
             receipts.len(),
             bridges.len(),
         );
-        assert_eq!(publication, if first_split { 157_278 } else { 156_114 });
-        let output_total = if first_split { 298_821 } else { 297_657 };
+        assert_eq!(publication, if first_split { 157_302 } else { 156_138 });
+        let output_total = if first_split { 298_845 } else { 297_681 };
         let mut short_output = Budget::new(Limits {
             output_bytes: output_total - 1,
             ..Limits::blind_cubic()
@@ -741,7 +741,7 @@ pub(crate) fn clipped_shared_inventory(
             .is_err()
     );
     let mut short_construct = Budget::new(Limits {
-        work: 21_179_612,
+        work: 21_179_636,
         ..Limits::blind_cubic()
     })?;
     short_construct.work(17, super::AT)?;
@@ -766,7 +766,7 @@ pub(crate) fn clipped_shared_inventory(
         (
             crate::budget::BudgetKind::OutputBytes,
             Limits {
-                output_bytes: 297_656,
+                output_bytes: 297_680,
                 ..Limits::blind_cubic()
             },
         ),
@@ -779,14 +779,14 @@ pub(crate) fn clipped_shared_inventory(
         assert!(matches!(fault.kind, crate::FaultKind::Exhausted { budget, .. } if budget == kind));
     }
     let mut exact_bytes = Budget::new(Limits {
-        work: 21_179_613,
+        work: 21_179_637,
         staged_payload_bytes: 1_331_831,
-        output_bytes: 297_657,
+        output_bytes: 297_681,
         ..Limits::blind_cubic()
     })?;
     exact_bytes.work(17, super::AT)?;
     let receipt = cas.construct_lc_future_union(&public_request, &mut exact_bytes)?;
-    assert_eq!(exact_bytes.usage().work, 21_179_613);
+    assert_eq!(exact_bytes.usage().work, 21_179_637);
     let mut short_physical_work = Budget::new(Limits {
         work: 38_390_295,
         ..Limits::blind_cubic()
@@ -813,7 +813,7 @@ pub(crate) fn clipped_shared_inventory(
     );
     assert!(short_physical_work.usage().work >= 17);
     let mut short_physical_staged = Budget::new(Limits {
-        staged_payload_bytes: 1_557_592,
+        staged_payload_bytes: 1_557_616,
         ..Limits::blind_cubic()
     })?;
     short_physical_staged.work(17, super::AT)?;
@@ -839,7 +839,7 @@ pub(crate) fn clipped_shared_inventory(
     assert!(short_physical_staged.usage().work >= 17);
     let mut physical_budget = Budget::new(Limits {
         work: 38_390_296,
-        staged_payload_bytes: 1_557_593,
+        staged_payload_bytes: 1_557_617,
         ..Limits::blind_cubic()
     })?;
     physical_budget.work(17, super::AT)?;
@@ -1027,7 +1027,7 @@ pub(crate) fn clipped_shared_inventory(
         .is_err()
     );
     let mut short_repeat = Budget::new(Limits {
-        work: 21_179_595,
+        work: 21_179_619,
         ..Limits::blind_cubic()
     })?;
     short_repeat.work(17, super::AT)?;
@@ -1045,14 +1045,14 @@ pub(crate) fn clipped_shared_inventory(
         (
             crate::budget::BudgetKind::StagedPayloadBytes,
             Limits {
-                staged_payload_bytes: 1_487_944,
+                staged_payload_bytes: 1_487_968,
                 ..Limits::blind_cubic()
             },
         ),
         (
             crate::budget::BudgetKind::OutputBytes,
             Limits {
-                output_bytes: 453_770,
+                output_bytes: 453_818,
                 ..Limits::blind_cubic()
             },
         ),
@@ -1065,14 +1065,14 @@ pub(crate) fn clipped_shared_inventory(
         assert!(matches!(fault.kind, crate::FaultKind::Exhausted { budget, .. } if budget == kind));
     }
     let mut repeat_budget = Budget::new(Limits {
-        work: 21_179_596,
-        staged_payload_bytes: 1_487_945,
-        output_bytes: 453_771,
+        work: 21_179_620,
+        staged_payload_bytes: 1_487_969,
+        output_bytes: 453_819,
         ..Limits::blind_cubic()
     })?;
     repeat_budget.work(17, super::AT)?;
     let public_receipt = cas.construct_lc_future_union(&public_request, &mut repeat_budget)?;
-    assert_eq!(repeat_budget.usage().work, 21_179_596);
+    assert_eq!(repeat_budget.usage().work, 21_179_620);
     assert_eq!(public_receipt.claim(cas, &mut budget()?)?, &expected);
     assert_eq!(
         cas.export_lc_future_union(&public_receipt, &mut budget()?)?,
@@ -1179,7 +1179,7 @@ pub(crate) fn clipped_shared_inventory(
         sources,
         domain,
         rest: None,
-        selector,
+        selectors: std::slice::from_ref(selector),
         children: &paired_children,
         bridges: &claims,
         values: &values,
@@ -2187,6 +2187,104 @@ fn relative_cover_on_base(frame: &mut Fixture, base: &Handle) -> TestResult<Veri
     )?)
 }
 
+/// A selector fact follows its member cell through a later guard.
+/// ´test:unit:lc-future-union-nested-selector-fact´
+#[test]
+fn nested_selector_fact_reaches_member_cell() -> TestResult {
+    let mut frame = source_frame_fixture()?;
+    let member = frame.nodes[1].domain.clone();
+    let descendant = admit(
+        &mut frame.cas,
+        Draft::Region(RegionDraft {
+            header: Reference::Existing(frame.header.clone()),
+            scope: Vec::new(),
+            ambient: AmbientDomain::Assignments,
+            expression: RegionExpr::GuardTrue {
+                base: Reference::Existing(member),
+                predicate: Reference::Existing(frame.foreign_expression.clone()),
+            },
+        }),
+    )?;
+    let certificate = frame
+        .selector_certificate
+        .clone()
+        .ok_or("selector certificate")?;
+    let witness = frame.cas.check_proof(
+        &frame.context,
+        &[ApplicationDraft {
+            rule: Primitive::RegionDecide,
+            context: frame.context.clone(),
+            conclusion: Statement::PredicateFact {
+                region: descendant,
+                predicate: frame.negative_equality.clone(),
+            },
+            premises: Vec::new(),
+            substitutions: Vec::new(),
+            certificate: Certificate::SelectorPartition(Box::new(certificate)),
+        }],
+        &mut budget()?,
+    )?;
+    assert!(witness.is_unconditional());
+    Ok(())
+}
+
+/// A selector range is found through a later admissible guard.
+/// ´test:unit:lc-future-union-selector-ancestor-range´
+#[test]
+fn selector_range_reaches_guarded_domain() -> TestResult {
+    let mut frame = source_frame_fixture()?;
+    let guarded = admit(
+        &mut frame.cas,
+        Draft::Region(RegionDraft {
+            header: Reference::Existing(frame.header.clone()),
+            scope: Vec::new(),
+            ambient: AmbientDomain::Assignments,
+            expression: RegionExpr::GuardTrue {
+                base: Reference::Existing(frame.domain.clone()),
+                predicate: Reference::Existing(frame.foreign_expression.clone()),
+            },
+        }),
+    )?;
+    let mut cells = Vec::new();
+    for equality in [&frame.negative_equality, &frame.zero_equality] {
+        cells.push(admit(
+            &mut frame.cas,
+            Draft::Region(RegionDraft {
+                header: Reference::Existing(frame.header.clone()),
+                scope: Vec::new(),
+                ambient: AmbientDomain::Assignments,
+                expression: RegionExpr::GuardTrue {
+                    base: Reference::Existing(guarded.clone()),
+                    predicate: Reference::Existing(equality.clone()),
+                },
+            }),
+        )?);
+    }
+    let mut certificate = frame
+        .selector_certificate
+        .clone()
+        .ok_or("selector certificate")?;
+    certificate.domain = guarded.clone();
+    certificate.cells.clone_from(&cells);
+    let witness = frame.cas.check_proof(
+        &frame.context,
+        &[ApplicationDraft {
+            rule: Primitive::RegionDecide,
+            context: frame.context.clone(),
+            conclusion: Statement::Cover {
+                domain: guarded,
+                members: cells,
+            },
+            premises: Vec::new(),
+            substitutions: Vec::new(),
+            certificate: Certificate::SelectorPartition(Box::new(certificate)),
+        }],
+        &mut budget()?,
+    )?;
+    assert!(witness.is_unconditional());
+    Ok(())
+}
+
 /// `test:unit:lc-future-union-relative-selector-preserves-source-base`.
 #[test]
 fn relative_selector_keeps_repeated_source_and_empty_base() -> TestResult {
@@ -2909,7 +3007,7 @@ fn integer_cell_bridge_frame_is_checked() -> TestResult {
             &frame.cas,
             &original,
             &foreign_nodes,
-            &frame.k,
+            std::slice::from_ref(&frame.k),
             &mut budget()?,
         )
         .is_err_and(|fault| fault.kind
@@ -2946,7 +3044,7 @@ fn integer_cell_bridge_frame_is_checked() -> TestResult {
         start: &horizon_start,
         nodes: &bridge_nodes,
         cover_authorities: &bridge_authorities,
-        selector: &frame.k,
+        selectors: std::slice::from_ref(&frame.k),
         selector_values: &selector_values,
         selector_facts: &selector_facts,
         expected_children: &children,

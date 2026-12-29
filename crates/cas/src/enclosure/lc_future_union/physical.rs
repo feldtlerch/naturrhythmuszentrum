@@ -33,7 +33,7 @@ fn check_expected_handles(
     for handle in expected.question.handles() {
         check_handle(cas, handle, budget)?;
     }
-    for handle in [&expected.domain, &expected.selector] {
+    for handle in std::iter::once(&expected.domain).chain(&expected.selectors) {
         check_handle(cas, handle, budget)?;
     }
     if let Some(rest) = &expected.rest {

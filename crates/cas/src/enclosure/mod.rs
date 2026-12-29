@@ -66,10 +66,10 @@ pub use lc_future_fibre_map::{
 };
 /// Portable checked union request and receipt surface.
 pub use lc_future_union::{
-    ExpectedUnionRequest, Receipt as LcFutureUnionReceipt, UnionBridgeClaim,
-    UnionBridgeCoordinates, UnionBridgeEvidence, UnionBridgeObservation, UnionConstructionRequest,
-    UnionCoverEdge, UnionCoverForm, UnionCoverNode, UnionInitialRestriction, UnionProof,
-    UnionQuestion, UnionRootBranchBinding,
+    ExpectedUnionRequest, Receipt as LcFutureUnionReceipt, StagedSelectorLevel, StagedSelectorTree,
+    StagedUnionConstructionRequest, UnionBridgeClaim, UnionBridgeCoordinates, UnionBridgeEvidence,
+    UnionBridgeObservation, UnionConstructionRequest, UnionCoverEdge, UnionCoverForm,
+    UnionCoverNode, UnionInitialRestriction, UnionProof, UnionQuestion, UnionRootBranchBinding,
 };
 pub use lc_joint::CheckedJointQuestion;
 pub mod lc_root;

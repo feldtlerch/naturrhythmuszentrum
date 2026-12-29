@@ -12,9 +12,10 @@ use nrz_cas::enclosure::lc_future_ray::{
 use nrz_cas::enclosure::{
     BridgeLinearOrder, BridgeLink, BridgePath, BridgePremise, BridgeProposal, BridgeStep,
     BridgeTurn, ExpectedUnionRequest, SelectorPartition, StagedBridgeProofProposal,
-    StagedBridgeScale, UnionBridgeClaim, UnionBridgeCoordinates, UnionBridgeEvidence,
-    UnionConstructionRequest, UnionCoverEdge, UnionCoverForm, UnionCoverNode,
-    UnionInitialRestriction, UnionQuestion, UnionRootBranchBinding,
+    StagedBridgeScale, StagedSelectorLevel, StagedSelectorTree, StagedUnionConstructionRequest,
+    UnionBridgeClaim, UnionBridgeCoordinates, UnionBridgeEvidence, UnionConstructionRequest,
+    UnionCoverEdge, UnionCoverForm, UnionCoverNode, UnionInitialRestriction, UnionQuestion,
+    UnionRootBranchBinding,
 };
 use nrz_cas::limits::{Budget, Limits};
 use nrz_cas::pi_bounds::PiBoundCertificate;
@@ -23,7 +24,7 @@ use nrz_cas::syntax::{
     AtomicSort, Constant, Declaration, Draft, Environment, ExpressionDraft, Field, Operator,
     PredicateKind, Sort,
 };
-use nrz_cas::{Cas, Fault, Handle, Rational, Reference};
+use nrz_cas::{Cas, Fault, Handle, Location, Rational, Reference};
 
 fn budget() -> Result<Budget, Fault> {
     Budget::new(Limits::blind_cubic())
@@ -306,6 +307,11 @@ fn source_request(cas: &Cas) -> TestResult<FutureRayRequest> {
 }
 
 struct PreparedUnion {
+    header: Handle,
+    base: Handle,
+    range: Handle,
+    equalities: Vec<Handle>,
+    secondary: Option<(Handle, Handle, Vec<Handle>)>,
     expected: ExpectedUnionRequest,
     children: Vec<Handle>,
     checked_children: Vec<nrz_cas::enclosure::CheckedFutureRay>,
@@ -399,17 +405,24 @@ fn publish_bridge(
     Ok(produced)
 }
 
+fn prepare_union(cas: &mut Cas) -> TestResult<PreparedUnion> {
+    prepare_union_with_selectors(cas, false)
+}
+
 #[expect(
     clippy::too_many_lines,
-    reason = "one independent public clipped request and proof assembly"
+    reason = "source-frame fixture keeps both selector forms aligned"
 )]
-fn prepare_union(cas: &mut Cas) -> TestResult<PreparedUnion> {
+fn prepare_union_with_selectors(cas: &mut Cas, two_selectors: bool) -> TestResult<PreparedUnion> {
     let mut environment = Environment::default();
-    for name in ["a", "alpha", "d", "s", "t", "delta", "k", "r"] {
+    for name in ["a", "alpha", "d", "s", "t", "delta", "k", "r", "z"]
+        .into_iter()
+        .filter(|name| two_selectors || *name != "z")
+    {
         environment.declarations.push(Declaration {
             key: name.into(),
             display_name: name.into(),
-            sort: if name == "k" {
+            sort: if name == "k" || name == "z" {
                 Sort::Value(AtomicSort::Integer)
             } else {
                 real()
@@ -428,6 +441,17 @@ fn prepare_union(cas: &mut Cas) -> TestResult<PreparedUnion> {
         &[],
     )?;
     let future = term(cas, &header, real(), Operator::Free("r".into()), &[])?;
+    let second_selector = two_selectors
+        .then(|| {
+            term(
+                cas,
+                &header,
+                Sort::Value(AtomicSort::Integer),
+                Operator::Free("z".into()),
+                &[],
+            )
+        })
+        .transpose()?;
     let coords = Coordinates {
         rate,
         initial,
@@ -457,15 +481,17 @@ fn prepare_union(cas: &mut Cas) -> TestResult<PreparedUnion> {
     root_source.pi = pi()?;
     root_source.observations[0].lift_domain = [0, 1];
     let mut sources = root_request.clone();
-    sources.branches[0].source = root_request.branches[0].source.clone();
-    let mut second_branch = sources.branches[0].clone();
-    second_branch.id = 1;
-    let FutureRaySource::Timing(second_source, _) = &mut second_branch.source else {
-        return Err("timing source".into());
-    };
-    second_source.observations[0].lift = 1;
-    second_source.observations[0].lift_domain = [0, 1];
-    sources.branches.push(second_branch);
+    sources.branches.clear();
+    for index in 0..if two_selectors { 4 } else { 2 } {
+        let mut branch = root_request.branches[0].clone();
+        branch.id = u64::try_from(index)?;
+        let FutureRaySource::Timing(source, _) = &mut branch.source else {
+            return Err("timing source".into());
+        };
+        source.observations[0].lift = (if two_selectors { index / 2 } else { index }).into();
+        source.observations[0].lift_domain = [0, 1];
+        sources.branches.push(branch);
+    }
     let mut fibres = Vec::new();
     for branch in &mut sources.branches {
         let FutureRaySource::Timing(source, certificate) = &mut branch.source else {
@@ -499,6 +525,67 @@ fn prepare_union(cas: &mut Cas) -> TestResult<PreparedUnion> {
             },
         }),
     )?;
+    let secondary = if let Some(selector) = &second_selector {
+        let zero = term(
+            cas,
+            &header,
+            Sort::Value(AtomicSort::Integer),
+            Operator::Rational(Rational::zero()),
+            &[],
+        )?;
+        let one = term(
+            cas,
+            &header,
+            Sort::Value(AtomicSort::Integer),
+            Operator::Rational(Rational::one()),
+            &[],
+        )?;
+        let two = term(
+            cas,
+            &header,
+            Sort::Value(AtomicSort::Integer),
+            Operator::Rational(q(2, 1)?),
+            &[],
+        )?;
+        let range = term(
+            cas,
+            &header,
+            Sort::Value(AtomicSort::Boolean),
+            Operator::Predicate(PredicateKind::IntegerRange),
+            &[selector.clone(), zero.clone(), two],
+        )?;
+        let equalities = [zero, one]
+            .into_iter()
+            .map(|value| {
+                term(
+                    cas,
+                    &header,
+                    Sort::Value(AtomicSort::Boolean),
+                    Operator::Predicate(PredicateKind::Equal),
+                    &[selector.clone(), value],
+                )
+            })
+            .collect::<TestResult<Vec<_>>>()?;
+        Some((selector.clone(), range, equalities))
+    } else {
+        None
+    };
+    let domain = if let Some((_, range, _)) = &secondary {
+        admit(
+            cas,
+            Draft::Region(RegionDraft {
+                header: Reference::Existing(header.clone()),
+                scope: Vec::new(),
+                ambient: AmbientDomain::Assignments,
+                expression: RegionExpr::GuardTrue {
+                    base: Reference::Existing(domain),
+                    predicate: Reference::Existing(range.clone()),
+                },
+            }),
+        )?
+    } else {
+        domain
+    };
     let context = admit(
         cas,
         Draft::Context(ContextDraft::Root {
@@ -513,9 +600,11 @@ fn prepare_union(cas: &mut Cas) -> TestResult<PreparedUnion> {
         constraints.extend([occurrence.lower.clone(), occurrence.upper.clone()]);
     }
     constraints.push(wide_turn.clone());
+    let mut variables = first.variables.clone();
+    variables.extend(second_selector.iter().cloned());
     let question = UnionQuestion {
         context: context.clone(),
-        variables: first.variables.clone(),
+        variables,
         constraints: constraints.clone(),
         predicates: constraints,
         denominators: vec![coords.rate.clone()],
@@ -539,14 +628,15 @@ fn prepare_union(cas: &mut Cas) -> TestResult<PreparedUnion> {
     let mut leaves = Vec::new();
     let mut equalities = Vec::new();
     for (index, fibre) in fibres.iter().enumerate() {
+        let turn_value = if two_selectors { index / 2 } else { index };
         let mut child = root_request.clone();
         child.branches[0].id = u64::try_from(index)?;
         let FutureRaySource::Timing(source, certificate) = &mut child.branches[0].source else {
             return Err("timing child".into());
         };
-        source.observations[0].lift = i64::try_from(index)?;
-        source.observations[0].lift_domain = [i64::try_from(index)?; 2];
-        source.initial = if index == 0 {
+        source.observations[0].lift = i64::try_from(turn_value)?;
+        source.observations[0].lift_domain = [i64::try_from(turn_value)?; 2];
+        source.initial = if turn_value == 0 {
             [Rational::zero(), Rational::one()]
         } else {
             [q(2, 1)?, q(6, 1)?]
@@ -557,7 +647,7 @@ fn prepare_union(cas: &mut Cas) -> TestResult<PreparedUnion> {
             .certificate(cas, &mut budget()?)?;
         let ray = cas.construct_lc_future_ray(&child, &mut budget()?)?;
         let checked = cas.retain_checked_future_ray(ray, &context, &mut budget()?)?;
-        let leaf = admit(
+        let turn_cell = admit(
             cas,
             Draft::Region(RegionDraft {
                 header: Reference::Existing(header.clone()),
@@ -569,6 +659,22 @@ fn prepare_union(cas: &mut Cas) -> TestResult<PreparedUnion> {
                 },
             }),
         )?;
+        let leaf = if let Some((_, _, equalities)) = &secondary {
+            admit(
+                cas,
+                Draft::Region(RegionDraft {
+                    header: Reference::Existing(header.clone()),
+                    scope: Vec::new(),
+                    ambient: AmbientDomain::Assignments,
+                    expression: RegionExpr::GuardTrue {
+                        base: Reference::Existing(turn_cell),
+                        predicate: Reference::Existing(equalities[index % 2].clone()),
+                    },
+                }),
+            )?
+        } else {
+            turn_cell
+        };
         let claim = UnionBridgeClaim {
             cell: leaf.clone(),
             future_time: future.clone(),
@@ -585,7 +691,7 @@ fn prepare_union(cas: &mut Cas) -> TestResult<PreparedUnion> {
             },
             roles: roles.clone(),
             occurrences: positions.clone(),
-            leaf_guards: vec![[u32::try_from(turn_index)?, 0]],
+            leaf_guards: vec![[u32::try_from(turn_index)?, u32::from(two_selectors)]],
             restrictions: vec![UnionInitialRestriction {
                 source_position: 1,
                 source_version: 1,
@@ -606,7 +712,11 @@ fn prepare_union(cas: &mut Cas) -> TestResult<PreparedUnion> {
             local: &[],
             root: &[],
         };
-        let frame = cas.prepare_lc_future_union_bridge(&empty, &mut budget()?)?;
+        let frame = cas
+            .prepare_lc_future_union_bridge(&empty, &mut budget()?)
+            .map_err(|fault| -> Box<dyn std::error::Error> {
+                format!("bridge frame {index}: {fault:?}").into()
+            })?;
         let root = frame.root_domain();
         let ordinal = |predicate: &Handle| -> TestResult<u32> {
             Ok(u32::try_from(
@@ -617,22 +727,22 @@ fn prepare_union(cas: &mut Cas) -> TestResult<PreparedUnion> {
                     .ok_or("guard ordinal")?,
             )?)
         };
-        let phase = if index == 0 {
+        let phase = if turn_value == 0 {
             &fibre.occurrences[3].upper
         } else {
             &fibre.occurrences[3].lower
         };
-        let time_bound = if index == 0 {
+        let time_bound = if turn_value == 0 {
             &fibre.occurrences[2].lower
         } else {
             &fibre.occurrences[2].upper
         };
-        let rate_bound = if index == 0 {
+        let rate_bound = if turn_value == 0 {
             &fibre.occurrences[0].lower
         } else {
             &fibre.occurrences[0].upper
         };
-        let child_endpoint = if index == 0 {
+        let child_endpoint = if turn_value == 0 {
             &frame.child_occurrences()[1][1]
         } else {
             &frame.child_occurrences()[1][0]
@@ -651,7 +761,7 @@ fn prepare_union(cas: &mut Cas) -> TestResult<PreparedUnion> {
         };
         let staged_path = |premises: Vec<BridgePremise>| -> TestResult<Vec<BridgePath>> {
             Ok(vec![BridgePath {
-                source: if index == 0 { 4 } else { 3 },
+                source: if turn_value == 0 { 4 } else { 3 },
                 links: vec![BridgeLink {
                     source: phase.clone(),
                     target: child_endpoint.clone(),
@@ -661,7 +771,7 @@ fn prepare_union(cas: &mut Cas) -> TestResult<PreparedUnion> {
                         coordinates: frame.child_coordinates().to_vec(),
                         turn: Some(BridgeTurn {
                             coordinate: coords.turn.clone(),
-                            literal: q(i64::try_from(index)?, 1)?,
+                            literal: q(i64::try_from(turn_value)?, 1)?,
                             equality: turn_equality.clone(),
                             ordinal: ordinal(turn_equality)?,
                         }),
@@ -718,12 +828,12 @@ fn prepare_union(cas: &mut Cas) -> TestResult<PreparedUnion> {
             &mut budget()?,
         )?;
         let time_one = scalar(cas, &header, Rational::one())?;
-        let left = if index == 0 {
+        let left = if turn_value == 0 {
             coords.time.clone()
         } else {
             time_one.clone()
         };
-        let right = if index == 0 {
+        let right = if turn_value == 0 {
             time_one
         } else {
             coords.time.clone()
@@ -753,7 +863,7 @@ fn prepare_union(cas: &mut Cas) -> TestResult<PreparedUnion> {
             },
         ];
         let path = BridgePath {
-            source: if index == 0 { 4 } else { 3 },
+            source: if turn_value == 0 { 4 } else { 3 },
             links: vec![BridgeLink {
                 source: phase.clone(),
                 target: child_endpoint.clone(),
@@ -763,7 +873,7 @@ fn prepare_union(cas: &mut Cas) -> TestResult<PreparedUnion> {
                     coordinates: frame.child_coordinates().to_vec(),
                     turn: Some(BridgeTurn {
                         coordinate: coords.turn.clone(),
-                        literal: q(i64::try_from(index)?, 1)?,
+                        literal: q(i64::try_from(turn_value)?, 1)?,
                         equality: turn_equality.clone(),
                         ordinal: ordinal(turn_equality)?,
                     }),
@@ -776,122 +886,188 @@ fn prepare_union(cas: &mut Cas) -> TestResult<PreparedUnion> {
             root: std::slice::from_ref(&path),
             ..empty
         };
-        let (forward_work, forward_staged, forward_output) = if index == 0 {
+        let (forward_work, forward_staged, forward_output) = if turn_value == 0 {
             (894_367, 98_470, 41_147)
         } else {
             (931_742, 169_135, 108_843)
         };
-        let forward = publish_bridge(cas, &proposal, forward_work, forward_staged, forward_output)?;
-        let staged = cas.construct_staged_lc_future_union_bridge(
-            StagedBridgeProofProposal {
-                bridge: empty,
-                root: staged_path(vec![
-                    unscaled(phase)?,
-                    unscaled(time_bound)?,
-                    unscaled(rate_bound)?,
-                ])?,
-                frame: &frame,
-                scales: std::slice::from_ref(&scale),
-                wrapper_output_bytes: 0,
-            },
-            &mut budget()?,
-        )?;
-        assert_eq!(staged.judgment(), forward.judgment());
-        assert_eq!(staged.transcript(), forward.transcript());
+        let forward = if two_selectors {
+            cas.construct_lc_future_union_bridge(&proposal, &mut budget()?)
+                .map_err(|fault| -> Box<dyn std::error::Error> {
+                    format!("bridge proof {index}: {fault:?}").into()
+                })?
+        } else {
+            publish_bridge(cas, &proposal, forward_work, forward_staged, forward_output)?
+        };
+        if !two_selectors {
+            let staged = cas.construct_staged_lc_future_union_bridge(
+                StagedBridgeProofProposal {
+                    bridge: empty,
+                    root: staged_path(vec![
+                        unscaled(phase)?,
+                        unscaled(time_bound)?,
+                        unscaled(rate_bound)?,
+                    ])?,
+                    frame: &frame,
+                    scales: std::slice::from_ref(&scale),
+                    wrapper_output_bytes: 0,
+                },
+                &mut budget()?,
+            )?;
+            assert_eq!(staged.judgment(), forward.judgment());
+            assert_eq!(staged.transcript(), forward.transcript());
+        }
         bridges.push(forward);
         bridge_paths.push(path.clone());
         checked_children.push(checked.clone());
-        let nonzero = predicate(cas, &header, PredicateKind::NonZero, &coords.rate)?;
-        let source: Vec<_> = std::iter::once(fibre.rate_positive.clone())
-            .chain(
-                fibre
-                    .occurrences
+        if !two_selectors {
+            let nonzero = predicate(cas, &header, PredicateKind::NonZero, &coords.rate)?;
+            let source: Vec<_> = std::iter::once(fibre.rate_positive.clone())
+                .chain(
+                    fibre
+                        .occurrences
+                        .iter()
+                        .flat_map(|item| [item.lower.clone(), item.upper.clone()]),
+                )
+                .chain(std::iter::once(nonzero))
+                .collect();
+            let root_endpoint = if turn_value == 0 {
+                &fibre.occurrences[1].upper
+            } else {
+                &fibre.occurrences[1].lower
+            };
+            let child_ordinal = u32::try_from(
+                frame
+                    .child_targets()
                     .iter()
-                    .flat_map(|item| [item.lower.clone(), item.upper.clone()]),
-            )
-            .chain(std::iter::once(nonzero))
-            .collect();
-        let root_endpoint = if index == 0 {
-            &fibre.occurrences[1].upper
-        } else {
-            &fibre.occurrences[1].lower
-        };
-        let child_ordinal = u32::try_from(
-            frame
-                .child_targets()
+                    .position(|item| item == child_endpoint)
+                    .ok_or("child endpoint guard")?,
+            )?;
+            let lifting_paths: Vec<_> = frame
+                .root_targets()
                 .iter()
-                .position(|item| item == child_endpoint)
-                .ok_or("child endpoint guard")?,
-        )?;
-        let lifting_paths: Vec<_> = frame
-            .root_targets()
-            .iter()
-            .map(|target| {
-                if target == root_endpoint {
-                    Ok(BridgePath {
-                        source: path.source,
-                        links: vec![BridgeLink {
-                            source: child_endpoint.clone(),
-                            target: target.clone(),
-                            domain: frame.child_domain().clone(),
-                            step: BridgeStep::LinearOrder(Box::new(BridgeLinearOrder {
-                                rate: coords.rate.clone(),
-                                coordinates: frame.child_coordinates().to_vec(),
-                                turn: None,
-                                premises: vec![BridgePremise {
-                                    predicate: child_endpoint.clone(),
-                                    ordinal: child_ordinal,
-                                    multiplier: Rational::one(),
-                                    scaled: None,
-                                }],
-                                pi: None,
-                            })),
-                        }],
-                    })
-                } else if target
-                    == &question.constraints[usize::try_from(positions[turn_index][1])?]
-                {
-                    Ok(BridgePath {
-                        source: 0,
-                        links: Vec::new(),
-                    })
-                } else {
-                    Ok(BridgePath {
-                        source: u32::try_from(
-                            source
-                                .iter()
-                                .position(|item| item == target)
-                                .ok_or("root target in child source")?,
-                        )?,
-                        links: Vec::new(),
-                    })
-                }
-            })
-            .collect::<TestResult<Vec<_>>>()?;
-        let mut lifting_claim = claim.clone();
-        lifting_claim.direction = 1;
-        let lifting_proposal = BridgeProposal {
-            claim: &lifting_claim,
-            root: &lifting_paths,
-            ..empty
-        };
-        let (lifting_work, lifting_staged, lifting_output) = if index == 0 {
-            (1_015_031, 110_342, 65_664)
-        } else {
-            (1_017_245, 215_474, 133_553)
-        };
-        let lifting = publish_bridge(
-            cas,
-            &lifting_proposal,
-            lifting_work,
-            lifting_staged,
-            lifting_output,
-        )?;
-        assert_eq!(lifting.claim().direction, 1);
+                .map(|target| {
+                    if target == root_endpoint {
+                        Ok(BridgePath {
+                            source: path.source,
+                            links: vec![BridgeLink {
+                                source: child_endpoint.clone(),
+                                target: target.clone(),
+                                domain: frame.child_domain().clone(),
+                                step: BridgeStep::LinearOrder(Box::new(BridgeLinearOrder {
+                                    rate: coords.rate.clone(),
+                                    coordinates: frame.child_coordinates().to_vec(),
+                                    turn: None,
+                                    premises: vec![BridgePremise {
+                                        predicate: child_endpoint.clone(),
+                                        ordinal: child_ordinal,
+                                        multiplier: Rational::one(),
+                                        scaled: None,
+                                    }],
+                                    pi: None,
+                                })),
+                            }],
+                        })
+                    } else if target
+                        == &question.constraints[usize::try_from(positions[turn_index][1])?]
+                    {
+                        Ok(BridgePath {
+                            source: 0,
+                            links: Vec::new(),
+                        })
+                    } else {
+                        Ok(BridgePath {
+                            source: u32::try_from(
+                                source
+                                    .iter()
+                                    .position(|item| item == target)
+                                    .ok_or("root target in child source")?,
+                            )?,
+                            links: Vec::new(),
+                        })
+                    }
+                })
+                .collect::<TestResult<Vec<_>>>()?;
+            let mut lifting_claim = claim.clone();
+            lifting_claim.direction = 1;
+            let lifting_proposal = BridgeProposal {
+                claim: &lifting_claim,
+                root: &lifting_paths,
+                ..empty
+            };
+            let (lifting_work, lifting_staged, lifting_output) = if turn_value == 0 {
+                (1_015_031, 110_342, 65_664)
+            } else {
+                (1_017_245, 215_474, 133_553)
+            };
+            let lifting = publish_bridge(
+                cas,
+                &lifting_proposal,
+                lifting_work,
+                lifting_staged,
+                lifting_output,
+            )?;
+            assert_eq!(lifting.claim().direction, 1);
+        }
         children.push(child);
         child_handles.push(checked.handle().clone());
         leaves.push(leaf);
         equalities.push(turn_equality.clone());
+    }
+    let base_for_tree = ambient.clone();
+    let range_for_tree = wide_turn.clone();
+    if two_selectors {
+        let bindings = sources
+            .branches
+            .iter()
+            .map(|branch| match &branch.source {
+                FutureRaySource::Timing(_, certificate) => {
+                    certificate.to_bytes(&mut budget()?).map_err(Into::into)
+                }
+                _ => Err("timing source".into()),
+            })
+            .collect::<TestResult<Vec<_>>>()?;
+        let (selector, _, _) = secondary.as_ref().ok_or("second selector")?;
+        let expected = ExpectedUnionRequest {
+            question,
+            sources,
+            domain,
+            rest: None,
+            selectors: vec![coords.turn, selector.clone()],
+            children,
+            bridges: bridges
+                .iter()
+                .map(|bridge| bridge.claim().clone())
+                .collect(),
+            values: vec![
+                Rational::zero(),
+                Rational::zero(),
+                Rational::zero(),
+                Rational::one(),
+                Rational::one(),
+                Rational::zero(),
+                Rational::one(),
+                Rational::one(),
+            ],
+            branches: vec![[0, 0], [1, 0], [2, 0], [3, 0]],
+            start,
+        };
+        return Ok(PreparedUnion {
+            header,
+            base: ambient,
+            range: wide_turn,
+            equalities: vec![equalities[0].clone(), equalities[2].clone()],
+            secondary,
+            expected,
+            children: child_handles,
+            checked_children,
+            bridge_paths,
+            bridges,
+            bindings,
+            cover: Vec::new(),
+            authorities: Vec::new(),
+            selectors: Vec::new(),
+        });
     }
     let partition = SelectorPartition {
         context: context.clone(),
@@ -997,7 +1173,7 @@ fn prepare_union(cas: &mut Cas) -> TestResult<PreparedUnion> {
         sources,
         domain,
         rest: None,
-        selector: coords.turn,
+        selectors: vec![coords.turn],
         children,
         bridges: bridges
             .iter()
@@ -1008,6 +1184,11 @@ fn prepare_union(cas: &mut Cas) -> TestResult<PreparedUnion> {
         start,
     };
     Ok(PreparedUnion {
+        header,
+        base: base_for_tree,
+        range: range_for_tree,
+        equalities,
+        secondary,
         expected,
         children: child_handles,
         checked_children,
@@ -1058,6 +1239,42 @@ fn external_clipped_union_constructs_and_replays() -> TestResult {
         cover_authorities: &authority_refs,
         selector_facts: &selector_refs,
     };
+    let existing_proofs: Vec<_> = authority_refs
+        .iter()
+        .chain(&selector_refs)
+        .copied()
+        .collect();
+    let cover_positions: Vec<_> = (0..authority_refs.len()).collect();
+    let selector_positions: Vec<_> = (authority_refs.len()..existing_proofs.len()).collect();
+    let before_staged = sender.counts();
+    let staged_refusal = sender.construct_staged_lc_future_union(
+        &StagedUnionConstructionRequest {
+            expected: &built.expected,
+            children: &built.children,
+            root_bindings: &bindings,
+            bridges: &evidence,
+            cover: &built.cover,
+            selector_tree: None,
+            drafts: &[],
+            existing_proofs: &existing_proofs,
+            proofs: &[],
+            cover_authorities: &cover_positions,
+            selector_facts: &selector_positions,
+            wrapper_output_bytes: u64::MAX,
+        },
+        &mut budget()?,
+    );
+    assert!(matches!(
+        staged_refusal,
+        Err(Fault {
+            kind: nrz_cas::FaultKind::Exhausted {
+                budget: nrz_cas::limits::BudgetKind::OutputBytes,
+                ..
+            },
+            ..
+        })
+    ));
+    assert_eq!(sender.counts(), before_staged);
     let mut receiver = Cas::new(Limits::blind_cubic())?;
     let independent = prepare_union(&mut receiver)?;
     let bridge_proposal = BridgeProposal {
@@ -1202,7 +1419,7 @@ fn external_clipped_union_constructs_and_replays() -> TestResult {
         })
     ));
     let mut work_short = Budget::new(Limits {
-        work: 20_352_348,
+        work: 20_352_372,
         ..Limits::blind_cubic()
     })?;
     work_short.work(17, nrz_cas::Location::new("prior external union"))?;
@@ -1228,7 +1445,7 @@ fn external_clipped_union_constructs_and_replays() -> TestResult {
         (
             nrz_cas::limits::BudgetKind::OutputBytes,
             Limits {
-                output_bytes: 281_112,
+                output_bytes: 281_136,
                 ..Limits::blind_cubic()
             },
         ),
@@ -1244,14 +1461,35 @@ fn external_clipped_union_constructs_and_replays() -> TestResult {
         assert!(short.usage().work >= 17);
     }
     let mut exact = Budget::new(Limits {
-        work: 20_352_349,
+        work: 20_352_373,
         staged_payload_bytes: 1_255_409,
-        output_bytes: 281_113,
+        output_bytes: 281_137,
         ..Limits::blind_cubic()
     })?;
     exact.work(17, nrz_cas::Location::new("prior external union"))?;
     let receipt = sender.construct_lc_future_union(&request, &mut exact)?;
-    assert_eq!(exact.usage().work, 20_352_349);
+    assert_eq!(exact.usage().work, 20_352_373);
+    let staged = sender.construct_staged_lc_future_union(
+        &StagedUnionConstructionRequest {
+            expected: &built.expected,
+            children: &built.children,
+            root_bindings: &bindings,
+            bridges: &evidence,
+            cover: &built.cover,
+            selector_tree: None,
+            drafts: &[],
+            existing_proofs: &existing_proofs,
+            proofs: &[],
+            cover_authorities: &cover_positions,
+            selector_facts: &selector_positions,
+            wrapper_output_bytes: 0,
+        },
+        &mut budget()?,
+    )?;
+    assert_eq!(
+        staged.claim(&sender, &mut budget()?)?,
+        receipt.claim(&sender, &mut budget()?)?
+    );
     let wire = receipt.certificate(&sender, &mut budget()?)?;
     let imported = receiver.check_lc_future_union(&independent.expected, &wire, &mut budget()?)?;
     assert_eq!(
@@ -1259,5 +1497,464 @@ fn external_clipped_union_constructs_and_replays() -> TestResult {
         &independent.expected
     );
     assert_eq!(imported.certificate(&receiver, &mut budget()?)?, wire);
+    Ok(())
+}
+
+/// A staged selector tree reuses exact leaf regions and rolls back output refusal.
+/// ´test:integration:lc-future-union-staged-selector-tree´
+#[test]
+fn staged_selector_tree_rolls_back_and_replays() -> TestResult {
+    let mut sender = Cas::new(Limits::blind_cubic())?;
+    let built = prepare_union(&mut sender)?;
+    let tree = StagedSelectorTree {
+        header: built.header.clone(),
+        base: built.base.clone(),
+        levels: vec![StagedSelectorLevel {
+            selector: built.expected.selectors[0].clone(),
+            lower: Rational::zero(),
+            upper: Rational::one(),
+            range: built.range.clone(),
+            equalities: built.equalities.clone(),
+        }],
+    };
+    let bindings: Vec<_> = built
+        .bindings
+        .iter()
+        .map(|bytes| UnionRootBranchBinding::Own(bytes))
+        .collect();
+    let evidence: Vec<_> = built
+        .bridges
+        .iter()
+        .enumerate()
+        .map(|(index, bridge)| {
+            Ok(UnionBridgeEvidence {
+                child: u32::try_from(index)?,
+                claim: bridge.claim().clone(),
+                transcript: bridge.transcript(),
+                paths: bridge.references(),
+            })
+        })
+        .collect::<Result<_, std::num::TryFromIntError>>()?;
+    let before = sender.counts();
+    let proposal = StagedUnionConstructionRequest {
+        expected: &built.expected,
+        children: &built.children,
+        root_bindings: &bindings,
+        bridges: &evidence,
+        cover: &[],
+        selector_tree: Some(&tree),
+        drafts: &[],
+        existing_proofs: &[],
+        proofs: &[],
+        cover_authorities: &[],
+        selector_facts: &[],
+        wrapper_output_bytes: u64::MAX,
+    };
+    assert!(matches!(
+        sender.construct_staged_lc_future_union(&proposal, &mut budget()?),
+        Err(Fault {
+            kind: nrz_cas::FaultKind::Exhausted {
+                budget: nrz_cas::limits::BudgetKind::OutputBytes,
+                ..
+            },
+            ..
+        })
+    ));
+    assert_eq!(sender.counts(), before);
+    let mut exact = budget()?;
+    let receipt = sender.construct_staged_lc_future_union(
+        &StagedUnionConstructionRequest {
+            wrapper_output_bytes: 0,
+            ..proposal
+        },
+        &mut exact,
+    )?;
+    assert_eq!(exact.usage().work, 20_354_224);
+    let wire = receipt.certificate(&sender, &mut budget()?)?;
+    let mut receiver = Cas::new(Limits::blind_cubic())?;
+    let independent = prepare_union(&mut receiver)?;
+    let replayed = receiver.check_lc_future_union(&independent.expected, &wire, &mut budget()?)?;
+    assert_eq!(
+        replayed.claim(&receiver, &mut budget()?)?,
+        &independent.expected
+    );
+    Ok(())
+}
+
+/// A four-leaf selector tree constructs and replays checked physical bridges.
+/// ´test:integration:lc-future-union-two-selector-physical-replay´
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "four-branch construction and replay share one physical fixture"
+)]
+fn two_selector_physical_union_constructs_and_replays() -> TestResult {
+    let mut sender = Cas::new(Limits::blind_cubic())?;
+    let built = prepare_union_with_selectors(&mut sender, true)?;
+    let (selector, range, equalities) = built.secondary.as_ref().ok_or("second selector")?;
+    let tree = StagedSelectorTree {
+        header: built.header.clone(),
+        base: built.base.clone(),
+        levels: vec![
+            StagedSelectorLevel {
+                selector: built.expected.selectors[0].clone(),
+                lower: Rational::zero(),
+                upper: Rational::one(),
+                range: built.range.clone(),
+                equalities: built.equalities.clone(),
+            },
+            StagedSelectorLevel {
+                selector: selector.clone(),
+                lower: Rational::zero(),
+                upper: Rational::one(),
+                range: range.clone(),
+                equalities: equalities.clone(),
+            },
+        ],
+    };
+    for (index, bridge) in built.bridges.iter().enumerate() {
+        let kcell = admit(
+            &mut sender,
+            Draft::Region(RegionDraft {
+                header: Reference::Existing(built.header.clone()),
+                scope: Vec::new(),
+                ambient: AmbientDomain::Assignments,
+                expression: RegionExpr::GuardTrue {
+                    base: Reference::Existing(built.expected.domain.clone()),
+                    predicate: Reference::Existing(built.equalities[index / 2].clone()),
+                },
+            }),
+        )?;
+        let leaf = admit(
+            &mut sender,
+            Draft::Region(RegionDraft {
+                header: Reference::Existing(built.header.clone()),
+                scope: Vec::new(),
+                ambient: AmbientDomain::Assignments,
+                expression: RegionExpr::GuardTrue {
+                    base: Reference::Existing(kcell),
+                    predicate: Reference::Existing(equalities[index % 2].clone()),
+                },
+            }),
+        )?;
+        assert_eq!(leaf, bridge.claim().cell);
+    }
+    let bindings: Vec<_> = built
+        .bindings
+        .iter()
+        .map(|bytes| UnionRootBranchBinding::Own(bytes))
+        .collect();
+    let evidence: Vec<_> = built
+        .bridges
+        .iter()
+        .enumerate()
+        .map(|(index, bridge)| {
+            Ok(UnionBridgeEvidence {
+                child: u32::try_from(index)?,
+                claim: bridge.claim().clone(),
+                transcript: bridge.transcript(),
+                paths: bridge.references(),
+            })
+        })
+        .collect::<Result<_, std::num::TryFromIntError>>()?;
+    let proposal = StagedUnionConstructionRequest {
+        expected: &built.expected,
+        children: &built.children,
+        root_bindings: &bindings,
+        bridges: &evidence,
+        cover: &[],
+        selector_tree: Some(&tree),
+        drafts: &[],
+        existing_proofs: &[],
+        proofs: &[],
+        cover_authorities: &[],
+        selector_facts: &[],
+        wrapper_output_bytes: u64::MAX,
+    };
+    let before = sender.counts();
+    assert!(matches!(
+        sender.construct_staged_lc_future_union(&proposal, &mut budget()?),
+        Err(Fault {
+            kind: nrz_cas::FaultKind::Exhausted {
+                budget: nrz_cas::limits::BudgetKind::OutputBytes,
+                ..
+            },
+            ..
+        })
+    ));
+    assert_eq!(sender.counts(), before);
+    let mut exact = budget()?;
+    let receipt = sender.construct_staged_lc_future_union(
+        &StagedUnionConstructionRequest {
+            wrapper_output_bytes: 0,
+            ..proposal
+        },
+        &mut exact,
+    )?;
+    let wire = sender.export_lc_future_union(&receipt, &mut budget()?)?;
+    assert_eq!(exact.usage().work, 56_387_004);
+    let mut receiver = Cas::new(Limits::blind_cubic())?;
+    let independent = prepare_union_with_selectors(&mut receiver, true)?;
+    let replayed = receiver.check_lc_future_union(&independent.expected, &wire, &mut budget()?)?;
+    assert_eq!(
+        replayed.claim(&receiver, &mut budget()?)?,
+        &independent.expected
+    );
+    Ok(())
+}
+
+/// Run one isolated four-branch staged attempt with a caller ledger.
+fn four_branch_attempt(limits: Limits, mutation: u8) -> TestResult<(Result<(), Fault>, u64)> {
+    let mut sender = Cas::new(Limits::blind_cubic())?;
+    let mut built = prepare_union_with_selectors(&mut sender, true)?;
+    let (selector, range, equalities) = built.secondary.as_ref().ok_or("second selector")?;
+    let mut tree = StagedSelectorTree {
+        header: built.header.clone(),
+        base: built.base.clone(),
+        levels: vec![
+            StagedSelectorLevel {
+                selector: built.expected.selectors[0].clone(),
+                lower: Rational::zero(),
+                upper: Rational::one(),
+                range: built.range.clone(),
+                equalities: built.equalities.clone(),
+            },
+            StagedSelectorLevel {
+                selector: selector.clone(),
+                lower: Rational::zero(),
+                upper: Rational::one(),
+                range: range.clone(),
+                equalities: equalities.clone(),
+            },
+        ],
+    };
+    match mutation {
+        0 => {}
+        1 => built.expected.selectors[1] = built.expected.question.variables[0].clone(),
+        2 => built.expected.selectors[1] = built.expected.selectors[0].clone(),
+        3 => {
+            tree.levels[1].equalities.pop();
+        }
+        4 => {
+            tree.levels[1].equalities.swap(0, 1);
+        }
+        _ => return Err("unknown selector mutation".into()),
+    }
+    let bindings: Vec<_> = built
+        .bindings
+        .iter()
+        .map(|bytes| UnionRootBranchBinding::Own(bytes))
+        .collect();
+    let evidence: Vec<_> = built
+        .bridges
+        .iter()
+        .enumerate()
+        .map(|(index, bridge)| {
+            Ok(UnionBridgeEvidence {
+                child: u32::try_from(index)?,
+                claim: bridge.claim().clone(),
+                transcript: bridge.transcript(),
+                paths: bridge.references(),
+            })
+        })
+        .collect::<Result<_, std::num::TryFromIntError>>()?;
+    let proposal = StagedUnionConstructionRequest {
+        expected: &built.expected,
+        children: &built.children,
+        root_bindings: &bindings,
+        bridges: &evidence,
+        cover: &[],
+        selector_tree: Some(&tree),
+        drafts: &[],
+        existing_proofs: &[],
+        proofs: &[],
+        cover_authorities: &[],
+        selector_facts: &[],
+        wrapper_output_bytes: 0,
+    };
+    let before = sender.counts();
+    let mut budget = Budget::new(limits)?;
+    budget.work(17, Location::new("prior staged union"))?;
+    let result = sender.construct_staged_lc_future_union(&proposal, &mut budget);
+    if result.is_err() {
+        assert_eq!(sender.counts(), before);
+    }
+    Ok((result.map(|_| ()), budget.usage().work))
+}
+
+/// The staged four-branch route has finite exact resource ceilings.
+/// ´test:integration:lc-future-union-two-selector-boundaries´
+#[test]
+fn two_selector_staged_boundaries() -> TestResult {
+    let (exact, work) = four_branch_attempt(Limits::blind_cubic(), 0)?;
+    exact?;
+    assert_eq!(work, 56_387_021);
+    for (limits, kind) in [
+        (
+            Limits {
+                work: 56_387_020,
+                ..Limits::blind_cubic()
+            },
+            nrz_cas::limits::BudgetKind::Work,
+        ),
+        (
+            Limits {
+                staged_payload_bytes: 2_595_106,
+                ..Limits::blind_cubic()
+            },
+            nrz_cas::limits::BudgetKind::StagedPayloadBytes,
+        ),
+        (
+            Limits {
+                output_bytes: 778_273,
+                ..Limits::blind_cubic()
+            },
+            nrz_cas::limits::BudgetKind::OutputBytes,
+        ),
+    ] {
+        let (short, _) = four_branch_attempt(limits, 0)?;
+        assert!(matches!(
+            short, Err(Fault { kind: nrz_cas::FaultKind::Exhausted {
+                budget, ..
+            }, .. }) if budget == kind
+        ));
+    }
+    for limits in [
+        Limits {
+            work: 56_387_021,
+            ..Limits::blind_cubic()
+        },
+        Limits {
+            staged_payload_bytes: 2_595_107,
+            ..Limits::blind_cubic()
+        },
+        Limits {
+            output_bytes: 778_274,
+            ..Limits::blind_cubic()
+        },
+    ] {
+        let (exact, _) = four_branch_attempt(limits, 0)?;
+        exact?;
+    }
+    Ok(())
+}
+
+/// Invalid selectors and leaf facts refuse without retaining cover graph state.
+/// ´test:integration:lc-future-union-two-selector-refusals´
+#[test]
+fn two_selector_staged_refusals() -> TestResult {
+    for mutation in 1..=4 {
+        let (result, spent) = four_branch_attempt(Limits::blind_cubic(), mutation)?;
+        assert!(spent > 17);
+        assert!(
+            matches!(
+                result,
+                Err(Fault {
+                    kind: nrz_cas::FaultKind::Invalid(_),
+                    ..
+                })
+            ),
+            "mutation {mutation}: {result:?}"
+        );
+    }
+    Ok(())
+}
+
+/// The staged union emits a complete bounded layout record on both outcomes.
+/// ´test:integration:lc-future-union-staged-layout-outcomes´
+#[test]
+fn staged_union_layout_outcomes() -> TestResult {
+    use std::collections::BTreeMap;
+    use std::sync::{Arc, Mutex};
+    use tracing::field::{Field, Visit};
+    use tracing::span::{Attributes, Id, Record};
+    use tracing::subscriber::Interest;
+    use tracing::{Event, Metadata, Subscriber};
+
+    struct Fields(BTreeMap<String, String>);
+    impl Visit for Fields {
+        fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+            self.0.insert(field.name().to_owned(), format!("{value:?}"));
+        }
+    }
+    struct Recorder(Arc<Mutex<Vec<BTreeMap<String, String>>>>);
+    impl Subscriber for Recorder {
+        fn register_callsite(&self, metadata: &'static Metadata<'static>) -> Interest {
+            if self.enabled(metadata) {
+                Interest::sometimes()
+            } else {
+                Interest::never()
+            }
+        }
+        fn enabled(&self, metadata: &Metadata<'_>) -> bool {
+            metadata.target() == "nrz::work" && metadata.name() == "nrz.layout"
+        }
+        fn new_span(&self, _: &Attributes<'_>) -> Id {
+            Id::from_u64(1)
+        }
+        fn record(&self, _: &Id, _: &Record<'_>) {}
+        fn record_follows_from(&self, _: &Id, _: &Id) {}
+        fn event(&self, event: &Event<'_>) {
+            let mut fields = Fields(BTreeMap::new());
+            event.record(&mut fields);
+            self.0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(fields.0);
+        }
+        fn enter(&self, _: &Id) {}
+        fn exit(&self, _: &Id) {}
+    }
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    tracing::subscriber::with_default(Recorder(Arc::clone(&seen)), || -> TestResult {
+        tracing::callsite::rebuild_interest_cache();
+        for (mutation, success) in [(0, true), (3, false)] {
+            let (result, _) = four_branch_attempt(Limits::blind_cubic(), mutation)?;
+            assert_eq!(result.is_ok(), success);
+        }
+        Ok(())
+    })?;
+    let events: Vec<_> = seen
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .filter(|fields| {
+            fields
+                .get("operation")
+                .is_some_and(|value| value.contains("construct staged union"))
+        })
+        .cloned()
+        .collect();
+    assert_eq!(events.len(), 2);
+    for (fields, outcome) in events.into_iter().zip(["completed", "refused"]) {
+        assert_eq!(fields.len(), 10);
+        for name in [
+            "family",
+            "operation",
+            "tariff_revision",
+            "phase",
+            "action",
+            "count",
+            "unit",
+            "outcome",
+            "complete",
+            "loss",
+        ] {
+            assert!(fields.contains_key(name), "missing {name}");
+        }
+        for (name, value) in [
+            ("family", "cas.future-union"),
+            ("operation", "construct staged union"),
+            ("tariff_revision", "1"),
+            ("phase", "build"),
+            ("action", "record-visit"),
+            ("unit", "records"),
+            ("outcome", outcome),
+            ("complete", "true"),
+            ("loss", "false"),
+        ] {
+            assert!(fields[name].contains(value), "{name}: {}", fields[name]);
+        }
+    }
     Ok(())
 }

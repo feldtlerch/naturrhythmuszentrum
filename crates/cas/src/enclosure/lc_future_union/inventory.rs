@@ -118,8 +118,8 @@ pub(super) struct LeafBridgeInventoryInput<'a> {
     /// Proofs cited by the cover transcript.
     pub cover_authorities: &'a [&'a VerifiedWitness],
     /// Original Integer selector shared by the leaf partition.
-    pub selector: &'a Handle,
-    /// Selector values in future-leaf traversal order.
+    pub selectors: &'a [Handle],
+    /// Selector values in future-leaf traversal order, flattened by leaf.
     pub selector_values: &'a [Rational],
     /// Checked leaf selector facts in the same order.
     pub selector_facts: &'a [&'a VerifiedWitness],
@@ -151,12 +151,24 @@ pub(super) fn check_leaf_bridge_inventory(
         budget,
     )?;
     let count = pending.future.len();
+    if input.selectors.len() > 1 {
+        check_selector_product(cas, &input.original, input.nodes, input.selectors, budget)?;
+    }
+    if input
+        .selectors
+        .iter()
+        .enumerate()
+        .any(|(index, selector)| input.selectors[..index].contains(selector))
+    {
+        return Err(invalid());
+    }
     if input.expected_children.len() != input.receipts.len()
         || input.expected_children.len() != input.original.child_count
         || input.bridges.len() != count
         || input.branches.len() != count
-        || input.selector_values.len() != count
-        || input.selector_facts.len() != count
+        || input.selectors.is_empty()
+        || input.selector_values.len() != count.saturating_mul(input.selectors.len())
+        || input.selector_facts.len() != count.saturating_mul(input.selectors.len())
     {
         return Err(invalid());
     }
@@ -187,15 +199,21 @@ pub(super) fn check_leaf_bridge_inventory(
         if context != &input.original.question.context || request != expected_child {
             return Err(invalid());
         }
-        check_source_selector(
-            cas,
-            &input.original,
-            node,
-            input.selector,
-            &input.selector_values[index],
-            input.selector_facts[index],
-            budget,
-        )?;
+        for (coordinate, selector) in input.selectors.iter().enumerate() {
+            let position = index
+                .checked_mul(input.selectors.len())
+                .and_then(|value| value.checked_add(coordinate))
+                .ok_or_else(invalid)?;
+            check_source_selector(
+                cas,
+                &input.original,
+                node,
+                selector,
+                &input.selector_values[position],
+                input.selector_facts[position],
+                budget,
+            )?;
+        }
         attachment::check_leaf_bridge(
             cas,
             input.original.question,
@@ -609,7 +627,13 @@ fn check_identity_inventory(
         budget,
     )?;
     if let Some(selector) = input.root.selector {
-        check_selector_product(cas, &input.root.original, input.nodes, selector, budget)?;
+        check_selector_product(
+            cas,
+            &input.root.original,
+            input.nodes,
+            std::slice::from_ref(selector),
+            budget,
+        )?;
     } else if input.root.cells.len() != 1 || !input.selector_authorities.is_empty() {
         return Err(invalid());
     }
@@ -2419,7 +2443,7 @@ pub(super) fn check_selector_product(
     cas: &Cas,
     original: &Original<'_>,
     nodes: &[Node],
-    selector: &Handle,
+    selectors: &[Handle],
     budget: &mut Budget,
 ) -> Result<(), Fault> {
     budget.work(1, AT)?;
@@ -2427,15 +2451,31 @@ pub(super) fn check_selector_product(
     let context = cas
         .state
         .context(cas.checked(&question.context, budget)?, budget)?;
+    let selector = selectors.first().ok_or_else(invalid)?;
     let selector_expr = cas
         .state
         .expression(cas.checked(selector, budget)?, budget)?;
     let Operator::Free(key) = &selector_expr.operator else {
         return Err(invalid());
     };
+    for (index, coordinate) in selectors.iter().enumerate().skip(1) {
+        budget.work(1, AT)?;
+        if selectors[..index].contains(coordinate) {
+            return Err(invalid());
+        }
+        let expression = cas
+            .state
+            .expression(cas.checked(coordinate, budget)?, budget)?;
+        if !matches!(&expression.operator, Operator::Free(_))
+            || expression.sort != Sort::Value(AtomicSort::Integer)
+        {
+            return Err(invalid());
+        }
+    }
     budget.work(question.queries.len() as u64 + 1, AT)?;
     let recoverable_queries = question.queries.iter().all(|query| query == selector);
-    let independent_graph_scope = question.variables.len() == 1
+    let independent_graph_scope = selectors.len() == 1
+        && question.variables.len() == 1
         && question.variables[0] == *selector
         && recoverable_queries
         && question.solve_problem.is_none()
@@ -2451,12 +2491,14 @@ pub(super) fn check_selector_product(
             AT,
         )?;
         question.variables.len() > 1
-            && question
-                .variables
-                .iter()
-                .filter(|variable| *variable == selector)
-                .count()
-                == 1
+            && selectors.iter().all(|coordinate| {
+                question
+                    .variables
+                    .iter()
+                    .filter(|variable| *variable == coordinate)
+                    .count()
+                    == 1
+            })
             && !question.queries.is_empty()
             && question.solve_problem.is_none()
             && question.solve_domain.is_none()
@@ -2479,7 +2521,7 @@ pub(super) fn check_selector_product(
         }
     }
     if let Some(rest) = original.rest {
-        check_selector_predicate(cas, question, selector, rest, source_graph_scope, budget)?;
+        check_selector_predicate(cas, question, selectors, rest, source_graph_scope, budget)?;
     }
     let capacity = nodes
         .len()
@@ -2551,7 +2593,7 @@ pub(super) fn check_selector_product(
                 check_selector_predicate(
                     cas,
                     question,
-                    selector,
+                    selectors,
                     &cas.handle(*predicate),
                     source_graph_scope,
                     budget,
@@ -2576,7 +2618,7 @@ pub(super) fn check_selector_product(
 fn check_selector_predicate(
     cas: &Cas,
     question: &Question,
-    selector: &Handle,
+    selectors: &[Handle],
     predicate: &Handle,
     source_graph_scope: bool,
     budget: &mut Budget,
@@ -2602,7 +2644,9 @@ fn check_selector_predicate(
             let expression = cas
                 .state
                 .expression(cas.checked(&argument, budget)?, budget)?;
-            if argument != *selector && !matches!(&expression.operator, Operator::Rational(_)) {
+            if !selectors.contains(&argument)
+                && !matches!(&expression.operator, Operator::Rational(_))
+            {
                 return Err(invalid());
             }
         }
@@ -3234,7 +3278,13 @@ mod tests {
             rest: None,
             child_count: 2,
         };
-        check_selector_product(&cas, &original, &nodes, &k, &mut budget()?)?;
+        check_selector_product(
+            &cas,
+            &original,
+            &nodes,
+            std::slice::from_ref(&k),
+            &mut budget()?,
+        )?;
         let correlated_question = Question {
             constraints: vec![zero_expression.clone(), zero_expression.clone()],
             predicates: vec![zero_expression.clone(), zero_expression.clone()],
@@ -3256,7 +3306,7 @@ mod tests {
             &cas,
             &correlated_original,
             &correlated_nodes,
-            &k,
+            std::slice::from_ref(&k),
             &mut budget()?,
         )?;
         let foreign_question = Question {
@@ -3276,9 +3326,14 @@ mod tests {
                 node
             })
             .collect();
-        let foreign =
-            check_selector_product(&cas, &foreign_original, &foreign_nodes, &k, &mut budget()?)
-                .expect_err("an original predicate on an unbound key has no source map");
+        let foreign = check_selector_product(
+            &cas,
+            &foreign_original,
+            &foreign_nodes,
+            std::slice::from_ref(&k),
+            &mut budget()?,
+        )
+        .expect_err("an original predicate on an unbound key has no source map");
         assert_eq!(
             foreign.kind,
             crate::FaultKind::Invalid(crate::InvalidCode::UnsupportedCertificate)
@@ -3292,7 +3347,13 @@ mod tests {
             question: &queried_question,
             ..original
         };
-        check_selector_product(&cas, &queried_original, &nodes, &k, &mut budget()?)?;
+        check_selector_product(
+            &cas,
+            &queried_original,
+            &nodes,
+            std::slice::from_ref(&k),
+            &mut budget()?,
+        )?;
         let derived_question = Question {
             queries: vec![k.clone(), zero_expression],
             ..question.clone()
@@ -3301,11 +3362,80 @@ mod tests {
             question: &derived_question,
             ..original
         };
-        let queried = check_selector_product(&cas, &derived_original, &nodes, &k, &mut budget()?)
-            .expect_err("a derived query needs a checked original-to-child map");
+        let queried = check_selector_product(
+            &cas,
+            &derived_original,
+            &nodes,
+            std::slice::from_ref(&k),
+            &mut budget()?,
+        )
+        .expect_err("a derived query needs a checked original-to-child map");
         assert_eq!(
             queried.kind,
             crate::FaultKind::Invalid(crate::InvalidCode::UnsupportedCertificate)
+        );
+        Ok(())
+    }
+
+    /// Two distinct Integer coordinates may own a source-frame selector product.
+    /// ´test:unit:lc-future-union-two-selector-source-frame´
+    #[test]
+    fn two_selector_source_frame_requires_distinct_coordinates() -> TestResult {
+        let mut frame = super::super::fixture::source_frame_fixture()?;
+        let z = frame
+            .cas
+            .admit(
+                &[crate::graph::Draft::Expression(
+                    crate::graph::ExpressionDraft {
+                        space: None,
+                        header: crate::graph::Reference::Existing(frame.header.clone()),
+                        scope: Vec::new(),
+                        sort: Sort::Value(AtomicSort::Integer),
+                        operator: Operator::Free("z".into()),
+                        binding: None,
+                        operands: Vec::new(),
+                    },
+                )],
+                &mut budget()?,
+            )?
+            .remove(0);
+        let question = Question {
+            context: frame.context.clone(),
+            variables: vec![frame.k.clone(), z.clone()],
+            constraints: Vec::new(),
+            predicates: Vec::new(),
+            denominators: Vec::new(),
+            queries: vec![frame.k.clone()],
+            solve_problem: None,
+            solve_domain: None,
+        };
+        let original = Original {
+            question: &question,
+            domain: &frame.domain,
+            rest: None,
+            child_count: 2,
+        };
+        for node in &mut frame.nodes {
+            node.binders.clone_from(&question.variables);
+        }
+        check_selector_product(
+            &frame.cas,
+            &original,
+            &frame.nodes,
+            &[frame.k.clone(), z],
+            &mut budget()?,
+        )?;
+        let duplicate = check_selector_product(
+            &frame.cas,
+            &original,
+            &frame.nodes,
+            &[frame.k.clone(), frame.k.clone()],
+            &mut budget()?,
+        )
+        .expect_err("duplicate selectors cannot define a Cartesian product");
+        assert_eq!(
+            duplicate.kind,
+            FaultKind::Invalid(InvalidCode::UnsupportedCertificate),
         );
         Ok(())
     }
@@ -3336,7 +3466,7 @@ mod tests {
             &fixture.cas,
             &original,
             &fixture.nodes,
-            &fixture.k,
+            std::slice::from_ref(&fixture.k),
             &mut Budget::new(visit_limits)?,
         )?;
         let mut limits = Limits::blind_cubic();
@@ -3345,7 +3475,7 @@ mod tests {
             &fixture.cas,
             &original,
             &fixture.nodes,
-            &fixture.k,
+            std::slice::from_ref(&fixture.k),
             &mut Budget::new(limits.clone())?,
         )?;
         limits.staged_payload_bytes = 1535;
@@ -3353,7 +3483,7 @@ mod tests {
             &fixture.cas,
             &original,
             &fixture.nodes,
-            &fixture.k,
+            std::slice::from_ref(&fixture.k),
             &mut Budget::new(limits)?,
         )
         .expect_err("one byte below the four-region set ceiling");

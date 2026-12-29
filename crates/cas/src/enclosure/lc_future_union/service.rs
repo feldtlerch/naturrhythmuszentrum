@@ -20,8 +20,8 @@ pub struct ExpectedUnionRequest {
     pub domain: Handle,
     /// Optional original rest predicate.
     pub rest: Option<Handle>,
-    /// Original Integer selector coordinate.
-    pub selector: Handle,
+    /// Ordered original Integer selector coordinates.
+    pub selectors: Vec<Handle>,
     /// Ordered complete child requests.
     pub children: Vec<FutureRayRequest>,
     /// Ordered typed original-to-child map claims.
@@ -82,6 +82,9 @@ impl ExpectedUnionRequest {
                 .saturating_add(lc_future_ray::rational_storage(&bridge.start.pi))
             }));
         question
+            .saturating_add(
+                (self.selectors.len() as u64).saturating_mul(size_of::<Handle>() as u64),
+            )
             .saturating_add(lc_future_ray::request_heap_storage(&self.sources))
             .saturating_add(children)
             .saturating_add(bridges)
@@ -102,7 +105,7 @@ impl ExpectedUnionRequest {
             sources: &self.sources,
             domain: &self.domain,
             rest: self.rest.as_ref(),
-            selector: &self.selector,
+            selectors: &self.selectors,
             children: &self.children,
             bridges: &self.bridges,
             values: &self.values,
@@ -194,7 +197,191 @@ pub struct UnionConstructionRequest<'a> {
     pub selector_facts: &'a [&'a crate::proof_model::VerifiedWitness],
 }
 
+/// Callback-free staged construction with ordered proof applications.
+#[derive(Clone, Debug)]
+pub struct StagedUnionConstructionRequest<'a> {
+    /// Complete independently expected claim.
+    pub expected: &'a ExpectedUnionRequest,
+    /// Checked child judgments.
+    pub children: &'a [Handle],
+    /// Source certificate bindings.
+    pub root_bindings: &'a [super::dependencies::RootBranchBinding<'a>],
+    /// Produced bridge evidence.
+    pub bridges: &'a [UnionBridgeEvidence<'a>],
+    /// Complete cover in parent-before-child order.
+    pub cover: &'a [super::cover::Node],
+    /// Optional Cartesian selector tree built inside the transaction.
+    pub selector_tree: Option<&'a super::staged::StagedSelectorTree>,
+    /// Child-before-parent graph drafts admitted inside the transaction.
+    pub drafts: &'a [crate::graph::Draft],
+    /// Already checked proof witnesses supplied by the receiving store.
+    pub existing_proofs: &'a [&'a crate::proof_model::VerifiedWitness],
+    /// Ordered proof applications checked inside the transaction.
+    pub proofs: &'a [crate::proof_model::ApplicationDraft],
+    /// Positions in `existing_proofs` followed by `proofs` for cover authorities.
+    pub cover_authorities: &'a [usize],
+    /// Positions in `existing_proofs` followed by `proofs` for leaf facts.
+    pub selector_facts: &'a [usize],
+    /// Additional retained bindings output bytes.
+    pub wrapper_output_bytes: u64,
+}
+
+/// Check ordered staged applications while keeping earlier witnesses retained.
+fn check_staged_proofs(
+    cas: &mut Cas,
+    proposal: &StagedUnionConstructionRequest<'_>,
+    generated_held: u64,
+    budget: &mut Budget,
+) -> Result<(Vec<crate::proof_model::VerifiedWitness>, u64), Fault> {
+    let mut proofs = Vec::new();
+    proofs
+        .try_reserve_exact(proposal.proofs.len())
+        .map_err(|_| Fault::allocation(AT))?;
+    let mut proof_held = 0_u64;
+    for draft in proposal.proofs {
+        let prior = generated_held.saturating_add(proof_held);
+        let witness = budget.with_retained_payload(prior, AT, |budget| {
+            cas.check_proof(
+                &proposal.expected.question.context,
+                std::slice::from_ref(draft),
+                budget,
+            )
+        })?;
+        proof_held = proof_held
+            .checked_add(super::staged::held_bytes(&witness)?)
+            .ok_or_else(|| Fault::capacity(BudgetKind::StagedPayloadBytes, AT))?;
+        budget.check(
+            BudgetKind::StagedPayloadBytes,
+            generated_held.saturating_add(proof_held),
+            AT,
+        )?;
+        proofs.push(witness);
+    }
+    Ok((proofs, proof_held))
+}
+
+/// Check the wrapper, wire and graph bytes before the transaction commits.
+fn check_staged_output(
+    cas: &Cas,
+    receipt: &Receipt,
+    wrapper: u64,
+    budget: &mut Budget,
+) -> Result<(), Fault> {
+    let wire_len = cas.lc_future_union_wire(receipt.judgment(), budget)?.len() as u64;
+    budget.check(
+        BudgetKind::OutputBytes,
+        wrapper
+            .saturating_add(wire_len)
+            .saturating_add(cas.counts().payload_bytes),
+        AT,
+    )
+}
+
 impl Cas {
+    /// Admit cover drafts and proofs, then construct the union atomically.
+    ///
+    /// # Errors
+    /// Refuses invalid proof indices, graph claims, or exhausted limits.
+    pub fn construct_staged_lc_future_union(
+        &mut self,
+        proposal: &StagedUnionConstructionRequest<'_>,
+        budget: &mut Budget,
+    ) -> Result<Receipt, Fault> {
+        budget.work(1, AT)?;
+        let mut visited = 0_u64;
+        let result = self.transaction(budget, |cas, budget| {
+            let reserve = proposal.selector_tree.map_or(0, |tree| {
+                super::staged::storage_bound(tree, proposal.expected)
+            });
+            budget.with_retained_payload(reserve, AT, |budget| {
+                cas.admit(proposal.drafts, budget)?;
+                if proposal.selector_tree.is_some()
+                    && (!proposal.cover.is_empty()
+                        || !proposal.cover_authorities.is_empty()
+                        || !proposal.selector_facts.is_empty())
+                {
+                    return Err(Fault::invalid(InvalidCode::UnsupportedCertificate, AT));
+                }
+                let generated = proposal
+                    .selector_tree
+                    .map(|tree| {
+                        super::staged::build(cas, proposal.expected, tree, &mut visited, budget)
+                    })
+                    .transpose()?;
+                let generated_held = generated.as_ref().map_or(0, |item| item.held);
+                let (proofs, proof_held) =
+                    check_staged_proofs(cas, proposal, generated_held, budget)?;
+                budget.with_retained_payload(
+                    generated_held.saturating_add(proof_held),
+                    AT,
+                    |budget| {
+                        let all: Vec<_> = proposal
+                            .existing_proofs
+                            .iter()
+                            .copied()
+                            .chain(&proofs)
+                            .collect();
+                        let select = |indices: &[usize]| -> Result<
+                            Vec<&crate::proof_model::VerifiedWitness>,
+                            Fault,
+                        > {
+                            indices
+                                .iter()
+                                .map(|&index| {
+                                    all.get(index).copied().ok_or_else(|| {
+                                        Fault::invalid(InvalidCode::UnsupportedCertificate, AT)
+                                    })
+                                })
+                                .collect()
+                        };
+                        let (cover, cover_authorities, selector_facts) =
+                            if let Some(generated) = &generated {
+                                (
+                                    generated.nodes.as_slice(),
+                                    generated.authorities.iter().collect::<Vec<_>>(),
+                                    generated.facts.iter().collect::<Vec<_>>(),
+                                )
+                            } else {
+                                (
+                                    proposal.cover,
+                                    select(proposal.cover_authorities)?,
+                                    select(proposal.selector_facts)?,
+                                )
+                            };
+                        let request = UnionConstructionRequest {
+                            expected: proposal.expected,
+                            children: proposal.children,
+                            root_bindings: proposal.root_bindings,
+                            bridges: proposal.bridges,
+                            cover,
+                            cover_authorities: &cover_authorities,
+                            selector_facts: &selector_facts,
+                        };
+                        let receipt = cas.construct_lc_future_union(&request, budget)?;
+                        check_staged_output(cas, &receipt, proposal.wrapper_output_bytes, budget)?;
+                        Ok(receipt)
+                    },
+                )
+            })
+        });
+        tracing::event!(
+            name: "nrz.layout",
+            target: "nrz::work",
+            tracing::Level::TRACE,
+            family = "cas.future-union",
+            operation = "construct staged union",
+            tariff_revision = 1_u64,
+            phase = "build",
+            action = "record-visit",
+            count = visited,
+            unit = "records",
+            outcome = if result.is_ok() { "completed" } else { "refused" },
+            complete = true,
+            loss = false
+        );
+        result
+    }
+
     /// Construct a checked portable union from typed original and child evidence.
     ///
     /// # Errors
@@ -427,7 +614,7 @@ impl<'a> From<wire::ExpectedInventory<'a>> for ExpectedUnionRequest {
             sources: value.sources.clone(),
             domain: value.domain.clone(),
             rest: value.rest.cloned(),
-            selector: value.selector.clone(),
+            selectors: value.selectors.to_vec(),
             children: value.children.to_vec(),
             bridges: value.bridges.to_vec(),
             values: value.values.to_vec(),
