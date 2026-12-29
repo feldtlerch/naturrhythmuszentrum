@@ -1,6 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Complete finite outer inventory from retained plain-timing branch proofs.
 
+mod verdict;
+pub use verdict::{
+    LcJointGrowthVerdict, LcJointRelativeClaim, LcJointRelativeOutcome, LcJointRelativeVerdict,
+    LcJointUnionScope, LcJointWindowClaim, LcJointWindowVerdict,
+};
+
 use super::bridge::LcJointBridgeDirection;
 use super::storage;
 use super::union_bridge::{

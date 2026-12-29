@@ -2447,7 +2447,7 @@ fn finite_proofs(
     original: &mut LcJointOriginal,
     source: &LcSampleTimes,
     domains: &[[i64; 2]; 2],
-    turns: &[[i64; 2]; 2],
+    turns: &[[i64; 2]],
     direction: LcJointBridgeDirection,
 ) -> TestResult<(
     Vec<nrz_bindings::LcJointUnionBranchBridge>,
@@ -2473,7 +2473,7 @@ fn finite_proofs(
 }
 
 fn finite_entries<'a>(
-    turns: &'a [[i64; 2]; 2],
+    turns: &'a [[i64; 2]],
     prepared: &'a [nrz_bindings::LcJointUnionBranchBridge],
     forward: &'a [nrz_bindings::LcJointProvedUnionBranchBridge],
 ) -> Vec<LcJointFiniteUnionBranch<'a>> {
@@ -3029,11 +3029,9 @@ impl tracing::Subscriber for FiniteLayoutObserver {
         }
         let mut fields = FiniteFields(std::collections::BTreeMap::new());
         event.record(&mut fields);
-        if fields
-            .0
-            .get("operation")
-            .is_some_and(|value| value.contains("construct finite union"))
-            && let Ok(mut seen) = self.0.lock()
+        if fields.0.get("operation").is_some_and(|value| {
+            value.contains("construct finite union") || value.contains("check union ")
+        }) && let Ok(mut seen) = self.0.lock()
         {
             seen.push(fields.0);
         }
@@ -3104,6 +3102,447 @@ fn finite_union_layout() -> TestResult {
         assert_eq!(fields["outcome"].trim_matches('"'), outcome);
         assert_eq!(fields["complete"], "true");
         assert_eq!(fields["loss"], "false");
+    }
+    drop(seen);
+    Ok(())
+}
+use nrz_bindings::{
+    LcHorizonCoordinate, LcJointFiniteUnion, LcJointRelativeClaim, LcJointRelativeOutcome,
+    LcJointUnionScope, LcJointWindowClaim, Role,
+};
+use nrz_cas::enclosure::{
+    CheckedUnionRayConclusion, CheckedUnionWindowConclusion, UnionGapSelector, UnionGrowthProposal,
+    UnionRelativePeriodProposal, UnionWindowProposal, UnionWrapRange, lc_affine_fibre::PiAffine,
+};
+
+/// Time zero separates turn selection from growth. Fixed rate uses the two-turn source.
+fn verdict_fixture(
+    growing: bool,
+    lifts: usize,
+) -> TestResult<(LcJointOriginal, LcJointFiniteUnion)> {
+    let source = if growing {
+        let first_observation = 0;
+        let second_observation = 1;
+        let rows = vec![
+            input(Q::Rate, Some(number("1")?), Some(number("5")?))?,
+            input(Q::InitialPhase, Some(number("0")?), Some(number("6")?))?,
+            input(Q::Time(0), Some(number("0")?), Some(number("0")?))?,
+            input(Q::Time(1), Some(number("0")?), Some(number("0")?))?,
+            input(
+                Q::Phase(first_observation),
+                Some(number("0")?),
+                Some(number("6")?),
+            )?,
+            input(
+                Q::Phase(second_observation),
+                Some(number("-3")?),
+                Some(number("1")?),
+            )?,
+        ];
+        let relation = LcRelation::new("verdict epoch".into(), 2, rows, &mut joint_ledger()?)?;
+        LcSampleTimes::new(
+            relation,
+            vec![Rational::zero(), Rational::zero()],
+            &mut joint_ledger()?,
+        )?
+    } else {
+        union_source(["0", "6"], ["1", "7"])?
+    };
+    let domains = [[0, 0], [0, 1]];
+    let turns = [[0, 0], [0, 1]];
+    let mut current = request(&source)?;
+    current.turn_domains = &domains;
+    current.reference = rational("2")?;
+    let mut original = LcJointOriginal::new(current, &mut union_ledger()?)?;
+    let mut current = request(&source)?;
+    current.turn_domains = &domains;
+    current.reference = rational("2")?;
+    let (prepared, forward) = finite_proofs(
+        &mut original,
+        &source,
+        &domains,
+        &turns,
+        LcJointBridgeDirection::Forward,
+    )?;
+    let mut entries = finite_entries(&turns, &prepared, &forward);
+    let proofs;
+    if lifts > 0 {
+        proofs = finite_proofs(
+            &mut original,
+            &source,
+            &domains,
+            &turns,
+            LcJointBridgeDirection::Lifting,
+        )?;
+        for (entry, proof) in entries.iter_mut().zip(&proofs.1).take(lifts) {
+            entry.lifting = Some(proof);
+        }
+    }
+    let inventory = original.construct_finite_union(
+        &LcJointFiniteUnionRequest {
+            original: &current,
+            branches: &entries,
+        },
+        &mut union_ledger()?,
+    )?;
+
+    Ok((original, inventory))
+}
+
+fn verdict_window(growing: bool) -> TestResult<UnionWindowProposal> {
+    let start = PiAffine::rational(rational("2")?);
+    let end = PiAffine::rational(rational(if growing { "201/100" } else { "21/10" })?);
+    Ok(UnionWindowProposal {
+        start: start.clone(),
+        end: end.clone(),
+        cuts: vec![start, end],
+        wraps: vec![
+            UnionWrapRange {
+                first: Rational::zero(),
+                last: if growing {
+                    Rational::one()
+                } else {
+                    Rational::zero()
+                },
+            },
+            UnionWrapRange {
+                first: Rational::zero(),
+                last: rational(if growing { "2" } else { "1" })?,
+            },
+        ],
+        max_copies: 5,
+    })
+}
+
+fn periodic_exclusion() -> TestResult<UnionRelativePeriodProposal> {
+    Ok(UnionRelativePeriodProposal {
+        fundamental: verdict_window(false)?,
+        period: PiAffine::rational(rational("1/10")?),
+        drift: PiAffine::rational(Rational::one()),
+        windings: vec![Rational::zero(); 2],
+    })
+}
+
+/// A growing image spans at least nine radians from the original reference.
+/// ´test:integration:lc-joint-original-growth-coverage´
+#[test]
+fn verdict_growth() -> TestResult {
+    let (mut original, inventory) = verdict_fixture(true, 2)?;
+    let proposal = UnionGrowthProposal {
+        window: verdict_window(true)?,
+        tail_leaf: 0,
+    };
+    for scope in [LcJointUnionScope::Outer, LcJointUnionScope::Physical] {
+        let mut ledger = union_ledger()?;
+        let window = inventory.check_window(
+            &mut original,
+            &proposal.window,
+            LcJointWindowClaim::Full(scope),
+            &mut ledger,
+        )?;
+        assert_eq!(window.checked().start, proposal.window.start);
+        assert_eq!(window.checked().end, proposal.window.end);
+        assert_eq!(window.coordinate(), LcHorizonCoordinate::ActualTime);
+        assert_eq!(window.descriptor(), &Q::NaturalTime.descriptor()?);
+        assert_eq!(window.descriptor().role(), Role::Difference);
+        assert_eq!(window.source().relation().epoch(), "verdict epoch");
+        assert_eq!(
+            window.checked().conclusion,
+            match scope {
+                LcJointUnionScope::Outer => CheckedUnionWindowConclusion::OuterFull,
+                LcJointUnionScope::Physical => CheckedUnionWindowConclusion::PhysicalFull,
+            }
+        );
+        let ray =
+            inventory.check_growth_ray(&mut original, &proposal, scope, &mut union_ledger()?)?;
+        assert_eq!(ray.checked().join, proposal.window.end);
+        assert_eq!(
+            ray.checked().conclusion,
+            match scope {
+                LcJointUnionScope::Outer => CheckedUnionRayConclusion::OuterFullRay,
+                LcJointUnionScope::Physical => CheckedUnionRayConclusion::PhysicalFullRay,
+            }
+        );
+    }
+    Ok(())
+}
+
+/// A rotating pair of arcs excludes phases once and periodically.
+/// ´test:integration:lc-joint-original-periodic-exclusion´
+#[test]
+fn verdict_gap() -> TestResult {
+    let (mut original, inventory) = verdict_fixture(false, 0)?;
+    let proposal = periodic_exclusion()?;
+    let witness = UnionGapSelector::Singleton(0);
+    let window = inventory.check_window(
+        &mut original,
+        &proposal.fundamental,
+        LcJointWindowClaim::Gap(witness),
+        &mut union_ledger()?,
+    )?;
+    assert!(matches!(
+        window.checked().conclusion,
+        CheckedUnionWindowConclusion::OuterGap(_)
+    ));
+    let ray = inventory.check_relative_period(
+        &mut original,
+        &proposal,
+        LcJointRelativeClaim::RecurringGap(witness),
+        &mut union_ledger()?,
+    )?;
+    assert_eq!(ray.period(), &proposal.period);
+    assert!(matches!(
+        ray.outcome(),
+        LcJointRelativeOutcome::RecurringGap(_)
+    ));
+    Ok(())
+}
+
+/// Measure each checked operation with a shared prefix.
+/// ´test:integration:lc-joint-original-verdict-admission´
+#[test]
+fn verdict_admission() -> TestResult {
+    let (mut owner, inventory) = verdict_fixture(true, 2)?;
+    let (mut fixed, periodic) = verdict_fixture(false, 0)?;
+    let growth = UnionGrowthProposal {
+        window: verdict_window(true)?,
+        tail_leaf: 0,
+    };
+    let law = periodic_exclusion()?;
+    for index in 0..3 {
+        let mut attempt = |limits: Limits| -> TestResult<(Result<(), LcJointOriginalError>, u64)> {
+            let mut budget = Budget::new(limits)?;
+            budget.work(17, Location::new("prior verdict work"))?;
+            let scope = LcJointUnionScope::Physical;
+            let result = match index {
+                0 => inventory
+                    .check_window(
+                        &mut owner,
+                        &growth.window,
+                        LcJointWindowClaim::Full(scope),
+                        &mut budget,
+                    )
+                    .map(drop),
+                1 => inventory
+                    .check_growth_ray(&mut owner, &growth, scope, &mut budget)
+                    .map(drop),
+                _ => periodic
+                    .check_relative_period(
+                        &mut fixed,
+                        &law,
+                        LcJointRelativeClaim::RecurringGap(UnionGapSelector::Singleton(0)),
+                        &mut budget,
+                    )
+                    .map(drop),
+            };
+            Ok((result, budget.usage().work))
+        };
+        let (work, output_bytes, staged_payload_bytes, operation) = match index {
+            0 => (43_354_824, 23_765, 2_016_913, "check union window"),
+            1 => (71_179_410, 23_765, 2_016_913, "check union growth ray"),
+            _ => (64_515_640, 32_630, 1_897_455, "check union relative period"),
+        };
+        let exact = Limits {
+            work,
+            output_bytes,
+            staged_payload_bytes,
+            ..Limits::blind_cubic()
+        };
+        let (result, spent) = attempt(exact.clone())?;
+        result?;
+        assert_eq!(spent, work);
+        let observer = FiniteLayoutObserver::default();
+        crate::observer_dispatch::with_observer(observer.clone(), || -> TestResult {
+            let (checked, usage) = attempt(exact.clone())?;
+            checked?;
+            assert_eq!(usage, spent);
+            for (kind, below) in [
+                (
+                    BudgetKind::Work,
+                    Limits {
+                        work: work - 1,
+                        ..exact.clone()
+                    },
+                ),
+                (
+                    BudgetKind::OutputBytes,
+                    Limits {
+                        output_bytes: output_bytes - 1,
+                        ..exact.clone()
+                    },
+                ),
+                (
+                    BudgetKind::StagedPayloadBytes,
+                    Limits {
+                        staged_payload_bytes: staged_payload_bytes - 1,
+                        ..exact.clone()
+                    },
+                ),
+            ] {
+                let (refusal, prefix) = attempt(below)?;
+                assert_eq!(
+                    exhaustion(&refusal.expect_err("one below admission")),
+                    Some(kind)
+                );
+                assert!(prefix > 17);
+            }
+            Ok(())
+        })?;
+        assert_verdict_layout(&observer, operation)?;
+    }
+    Ok(())
+}
+
+/// Both malformed period laws and false outer coverage reach the exact checker.
+fn assert_invalid_verdict<T>(result: &Result<T, LcJointOriginalError>) {
+    assert!(matches!(
+        result,
+        Err(LcJointOriginalError::Graph(nrz_cas::Fault {
+            kind: FaultKind::Invalid(InvalidCode::UnsupportedCertificate),
+            ..
+        }))
+    ));
+}
+
+/// Independent authenticated owners and incomplete lifts refuse before coverage.
+/// ´test:integration:lc-joint-original-verdict-refusals´
+#[test]
+fn verdict_refusals() -> TestResult {
+    let (mut owner, inventory) = verdict_fixture(true, 0)?;
+    let (mut foreign, _) = verdict_fixture(true, 2)?;
+    let (mut partial_owner, partial) = verdict_fixture(true, 1)?;
+    let view = inventory.check_window(
+        &mut owner,
+        &verdict_window(true)?,
+        LcJointWindowClaim::Full(LcJointUnionScope::Outer),
+        &mut union_ledger()?,
+    )?;
+    let mut duplicate = request(view.source())?;
+    duplicate.turn_domains = &[[0, 0], [0, 1]];
+    duplicate.reference = rational("2")?;
+    let mut same = LcJointOriginal::new(duplicate, &mut union_ledger()?)?;
+    let mut proposal = UnionGrowthProposal {
+        window: verdict_window(true)?,
+        tail_leaf: 0,
+    };
+    let physical = LcJointUnionScope::Physical;
+    let outer = LcJointUnionScope::Outer;
+    assert!(matches!(
+        inventory.check_growth_ray(&mut same, &proposal, outer, &mut union_ledger()?),
+        Err(LcJointOriginalError::Mismatch)
+    ));
+    assert!(matches!(
+        partial.check_window(
+            &mut partial_owner,
+            &proposal.window,
+            LcJointWindowClaim::Full(physical),
+            &mut union_ledger()?
+        ),
+        Err(LcJointOriginalError::Mismatch)
+    ));
+    assert!(matches!(
+        inventory.check_window(
+            &mut foreign,
+            &proposal.window,
+            LcJointWindowClaim::Full(outer),
+            &mut union_ledger()?
+        ),
+        Err(LcJointOriginalError::Mismatch)
+    ));
+    assert!(matches!(
+        inventory.check_growth_ray(&mut owner, &proposal, physical, &mut union_ledger()?),
+        Err(LcJointOriginalError::Mismatch)
+    ));
+    inventory.check_growth_ray(&mut owner, &proposal, outer, &mut union_ledger()?)?;
+    proposal.tail_leaf = 2;
+    assert!(
+        inventory
+            .check_growth_ray(&mut owner, &proposal, outer, &mut union_ledger()?)
+            .is_err()
+    );
+    proposal.window.cuts.pop();
+    assert!(
+        inventory
+            .check_window(
+                &mut owner,
+                &proposal.window,
+                LcJointWindowClaim::Full(outer),
+                &mut union_ledger()?
+            )
+            .is_err()
+    );
+    let (mut fixed, periodic) = verdict_fixture(false, 0)?;
+    let law = periodic_exclusion()?;
+    let gap = LcJointRelativeClaim::RecurringGap(UnionGapSelector::Singleton(0));
+    for i in 0..4 {
+        let mut bad = law.clone();
+        match i {
+            0 => bad.period = PiAffine::rational(Rational::zero()),
+            1 => bad.drift = PiAffine::rational(Rational::zero()),
+            2 => bad.windings[0] = Rational::one(),
+            _ => bad.fundamental.end = bad.fundamental.start.clone(),
+        }
+        assert_invalid_verdict(&periodic.check_relative_period(
+            &mut fixed,
+            &bad,
+            gap,
+            &mut union_ledger()?,
+        ));
+    }
+    assert_invalid_verdict(&periodic.check_relative_period(
+        &mut fixed,
+        &law,
+        LcJointRelativeClaim::Full(outer),
+        &mut union_ledger()?,
+    ));
+    assert!(matches!(
+        periodic.check_relative_period(
+            &mut fixed,
+            &law,
+            LcJointRelativeClaim::Full(physical),
+            &mut union_ledger()?
+        ),
+        Err(LcJointOriginalError::Mismatch)
+    ));
+    Ok(())
+}
+
+/// A seven-radian chart at unit rate overlaps a neighbouring turn.
+/// ´test:integration:lc-joint-original-unsplit-periodic-coverage´
+#[test]
+fn verdict_unsplit_periodic_coverage() -> TestResult {
+    let source = union_source_with_second(["0", "7"], ["1", "8"], ["1", "8"])?;
+    let domains = [[0, 0], [0, 0]];
+    let mut current = request(&source)?;
+    current.turn_domains = &domains;
+    current.reference = rational("2")?;
+    let refusal = LcJointOriginal::new(current, &mut union_ledger()?)
+        .expect_err("overlapping unwrapped turns");
+    assert!(matches!(
+        refusal,
+        LcJointOriginalError::Graph(nrz_cas::Fault {
+            kind: FaultKind::Invalid(InvalidCode::UnsupportedCertificate),
+            ..
+        })
+    ));
+    Ok(())
+}
+
+/// Check the scoped identifying fields independently of the measured visit count.
+fn assert_verdict_layout(observer: &FiniteLayoutObserver, operation: &str) -> TestResult {
+    let seen = observer.0.lock().map_err(|_| "verdict observer lock")?;
+    for outcome in ["completed", "refused"] {
+        assert!(seen.iter().any(|fields| fields.len() == 10
+            && fields["family"] == "bindings.lc-joint-finite-union"
+            && fields["operation"] == operation
+            && fields["phase"] == "check"
+            && fields["action"] == "record-visit"
+            && fields["unit"] == "records"
+            && fields["outcome"] == outcome
+            && fields["complete"] == "true"
+            && fields["loss"] == "false"
+            && fields.contains_key("count")
+            && fields.contains_key("tariff_revision")));
     }
     drop(seen);
     Ok(())
