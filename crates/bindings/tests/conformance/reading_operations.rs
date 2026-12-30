@@ -260,7 +260,7 @@ fn mixed_operator_refuses_axis_and_operand_substitution() -> TestResult {
 /// ´test:integration:reading-operation-resource-boundaries´
 #[test]
 fn reading_operation_resource_boundaries() -> TestResult {
-    for operation in 0..5 {
+    for operation in 0..7 {
         crate::testing::readings::boundaries(|limits, precharge| {
             let mut budget = Budget::new(limits)?;
             budget.work(
@@ -269,8 +269,10 @@ fn reading_operation_resource_boundaries() -> TestResult {
             )?;
             if operation < 2 {
                 affine_attempt(operation == 1, &mut budget)?;
-            } else {
+            } else if operation < 5 {
                 product_attempt(operation, &mut budget)?;
+            } else {
+                computed_operand(operation == 6, &mut budget)?;
             }
             Ok(budget.usage().work)
         })?;
@@ -383,4 +385,201 @@ fn operator_coefficients_retain_reference_quotients() -> TestResult {
     assert_eq!(operator.entries()[0].input(), &case.operator.domain()[0]);
     assert_eq!(operator.entries()[2].output(), &operator.codomain()[0]);
     Ok(())
+}
+
+/// A dimensionless matrix and its independently named identity image.
+fn coefficient_readings() -> TestResult<(Fixture, ReadingShape, AffineOperation)> {
+    use nrz_bindings::readings::EntryMeaning;
+    use nrz_bindings::{Descriptor, Kind, Measure, ReferenceDefinition, Role};
+    let integer = Sort::Value(AtomicSort::Integer);
+    let mut fixture = Fixture::new(&[
+        ("root", matrix(1, 1)),
+        ("x", matrix(1, 1)),
+        ("y", matrix(1, 1)),
+        ("bad", integer.clone()),
+        ("axis", integer),
+    ])?;
+    let descriptor = Descriptor::new(Kind::Ratio, Measure::coherent(), Role::Difference)?;
+    let reference = ReferenceDefinition::unit("ratio", &descriptor)?;
+    let coordinates = vec![EntryMeaning::new(
+        descriptor,
+        reference,
+        None,
+        &mut ledger()?,
+    )?];
+    let family = CoordinateFamily::new(
+        &fixture.cas,
+        &fixture.context,
+        &fixture.symbol("root")?,
+        coordinates.clone(),
+        &mut ledger()?,
+    )?;
+    let mut define = |key| {
+        fixture.define(
+            &family,
+            key,
+            SelectionSpec::Column(0),
+            AffineMap::identity(1, &mut ledger()?)?,
+            coordinates.clone(),
+        )
+    };
+    let x = define("x")?;
+    let y = define("y")?;
+    let index = axis(&fixture, "axis", 1)?;
+    let axes = [index.clone(), index];
+    let input = ReadingShape::new(
+        &x,
+        axes,
+        &[SelectionSpec::Block {
+            row: 0,
+            column: 0,
+            rows: 1,
+            columns: 1,
+        }],
+        &mut ledger()?,
+    )?;
+    let affine = AffineOperation::prove(
+        &mut fixture.cas,
+        &x,
+        &y,
+        AffineMap::identity(1, &mut ledger()?)?,
+        &mut ledger()?,
+    )?;
+    Ok((fixture, input, affine))
+}
+
+/// Keep the producer outside the measured coefficient admission.
+fn computed_operand(product_source: bool, budget: &mut Budget) -> TestResult {
+    use nrz_bindings::{ExponentPolicy, Registry};
+    let (mut fixture, input, affine) = coefficient_readings()?;
+    let coordinates = input.reading().entries().to_vec();
+    let axes = input.axes().clone();
+    let registry = Registry::new(ExponentPolicy::Rational);
+    let wrong = axis(&fixture, "bad", 2)?;
+    assert!(matches!(
+        LinearOperator::from_affine(
+            &fixture.cas,
+            &registry,
+            &affine,
+            [wrong, axes[1].clone()],
+            coordinates.clone(),
+            coordinates.clone(),
+            &mut ledger()?,
+        ),
+        Err(ReadingOperationError::Axis)
+    ));
+    let foreign = product()?;
+    assert!(
+        LinearOperator::from_affine(
+            &foreign.fixture.cas,
+            &registry,
+            &affine,
+            axes.clone(),
+            coordinates.clone(),
+            coordinates.clone(),
+            &mut ledger()?,
+        )
+        .is_err()
+    );
+    refuse_substitutions(&fixture, &affine, &axes)?;
+    let make = |funds: &mut Budget| {
+        LinearOperator::from_affine(
+            &fixture.cas,
+            &registry,
+            &affine,
+            axes.clone(),
+            coordinates.clone(),
+            coordinates.clone(),
+            funds,
+        )
+    };
+    let left = if product_source {
+        make(&mut ledger()?)?
+    } else {
+        make(budget)?
+    };
+    assert_eq!(left.node(), affine.output().node());
+    assert!(
+        left.source_witness()
+            .is_some_and(nrz_cas::proof::VerifiedWitness::is_discharged)
+    );
+    let first = OperatorApplication::define(&mut fixture.cas, &left, &input, &mut ledger()?)?;
+    let operator = if product_source {
+        let derived = LinearOperator::from_application(
+            &fixture.cas,
+            &registry,
+            &first,
+            coordinates.clone(),
+            coordinates,
+            budget,
+        )?;
+        assert_eq!(derived.node(), first.node());
+        assert_eq!(derived.axes(), first.axes());
+        derived
+    } else {
+        left
+    };
+    let result = OperatorApplication::define(&mut fixture.cas, &operator, &input, &mut ledger()?)?;
+    let syntax = fixture.cas.describe_syntax(result.node(), &mut ledger()?)?;
+    assert_eq!(syntax.dependencies[0].target, *operator.node());
+    let bytes = fixture
+        .cas
+        .export_witness(result.witness(), &mut ledger()?)?;
+    let checked =
+        OperatorApplication::replay(&mut fixture.cas, &operator, &input, &bytes, &mut ledger()?)?;
+    assert_eq!(checked.node(), result.node());
+    Ok(())
+}
+
+/// Hold the actual coefficient fixed while varying its claimed quotient and domain.
+fn refuse_substitutions(
+    fixture: &Fixture,
+    affine: &AffineOperation,
+    axes: &[ReadingAxis; 2],
+) -> TestResult {
+    use nrz_bindings::readings::EntryMeaning;
+    use nrz_bindings::{
+        Descriptor, ExponentPolicy, Kind, Measure, OriginDefinition, ReferenceDefinition, Registry,
+        Role, Scale,
+    };
+    use nrz_cas::Rational;
+    let registry = Registry::new(ExponentPolicy::Rational);
+    let input = affine.output().entries().to_vec();
+    let reject = |codomain| -> TestResult {
+        assert!(
+            LinearOperator::from_affine(
+                &fixture.cas,
+                &registry,
+                affine,
+                axes.clone(),
+                input.clone(),
+                vec![codomain],
+                &mut ledger()?,
+            )
+            .is_err()
+        );
+        Ok(())
+    };
+    reject(meaning("other_kind", [0; 7])?)?;
+    reject(meaning("distance", [1, 0, 0, 0, 0, 0, 0])?)?;
+    let two = Rational::from_ratio(2, 1, &mut ledger()?)?;
+    let scaled = Descriptor::new(
+        Kind::Ratio,
+        Measure::new("double", Scale::Exact(two.clone()), Rational::zero())?,
+        Role::Difference,
+    )?;
+    let unit = ReferenceDefinition::unit("scaled", &scaled)?;
+    reject(EntryMeaning::new(scaled, unit, None, &mut ledger()?)?)?;
+    let original = input[0].descriptor().clone();
+    let changed = ReferenceDefinition::new("twice", &original, Scale::Exact(two))?;
+    reject(EntryMeaning::new(original, changed, None, &mut ledger()?)?)?;
+    let point = Descriptor::new(Kind::Angle, Measure::coherent(), Role::Point)?;
+    let origin = OriginDefinition::new("origin", &point)?;
+    let reference = ReferenceDefinition::unit("angle", &point.difference())?;
+    reject(EntryMeaning::new(
+        point,
+        reference,
+        Some(origin),
+        &mut ledger()?,
+    )?)
 }

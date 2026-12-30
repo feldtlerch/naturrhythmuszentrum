@@ -853,7 +853,9 @@ fn place_edge(
 /// The role pair states which local target requires this companion cell.
 const fn required_companion_target(role: ManagedRole) -> Option<ManagedRole> {
     match role {
-        ManagedRole::NumericalError | ManagedRole::DeterministicBound => Some(ManagedRole::Value),
+        ManagedRole::NumericalError
+        | ManagedRole::DeterministicBound
+        | ManagedRole::ProductContribution(_) => Some(ManagedRole::Value),
         ManagedRole::ParameterBound | ManagedRole::ParameterError => Some(ManagedRole::Parameter),
         ManagedRole::Value | ManagedRole::Parameter => None,
     }

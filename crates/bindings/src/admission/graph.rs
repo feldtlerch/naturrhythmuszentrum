@@ -92,7 +92,7 @@ pub(super) fn freeze_environment(
     if companions[0] {
         uncertainty(UncertaintyMode::Radius, quantity, None, None)?;
     }
-    let environment = environment(&atomic(shape), companions, 0);
+    let environment = environment(&atomic(shape), companions, 0, 0);
     Ok(FrozenEnvironment::freeze(&environment, budget)?)
 }
 
@@ -111,6 +111,7 @@ pub(super) fn declare_schema(
         None,
         0,
         Some(&data.environment),
+        &[],
     );
     let mut cas = Cas::new(budget.limits().clone())?;
     let handles = cas.admit(&plan.drafts, budget)?;
@@ -161,7 +162,7 @@ pub(crate) fn declare(
         .ok_or(AdmissionError::ResourceLimit)?;
     let sort = atomic(shape);
     let local_source = source.filter(|symbol| matches!(symbol.0.graph, Authority::Local(_)));
-    let plan = plan(&sort, companions, local_source, state.next, None);
+    let plan = plan(&sort, companions, local_source, state.next, None, &[]);
     let handles = state.cas.admit(&plan.drafts, budget)?;
     state.next = next;
     drop(state);
@@ -287,7 +288,7 @@ fn declare_in_store(
         .next
         .checked_add(1)
         .ok_or(AdmissionError::ResourceLimit)?;
-    let plan = plan(&atomic(shape), companions, None, state.next, None);
+    let plan = plan(&atomic(shape), companions, None, state.next, None, &[]);
     let handles = state.cas.admit(&plan.drafts, budget)?;
     state.next = next;
     drop(state);
@@ -318,6 +319,7 @@ fn plan(
     source: Option<&QuantitySymbol>,
     serial: u64,
     frozen: Option<&FrozenEnvironment>,
+    terms: &[super::ProductContributionKind],
 ) -> Plan {
     let mut plan = Plan {
         companions,
@@ -333,8 +335,10 @@ fn plan(
             plan.kinds.push(SymbolKind::Companion(kind));
         }
     }
+    plan.kinds
+        .extend(terms.iter().copied().map(SymbolKind::ProductContribution));
     let header = frozen.map_or_else(
-        || HeaderDraft::Core(environment(sort, companions, serial)),
+        || HeaderDraft::Core(environment(sort, companions, serial, terms.len())),
         |environment| HeaderDraft::Frozen(environment.clone()),
     );
     plan.drafts.push(Draft::Header(header));
@@ -350,8 +354,8 @@ fn plan(
 }
 
 /// The closed declaration vocabulary is constructed only at its explicit freeze boundary.
-fn environment(sort: &AtomicSort, companions: [bool; 2], serial: u64) -> Environment {
-    let count = 1 + usize::from(companions[0]) + usize::from(companions[1]);
+fn environment(sort: &AtomicSort, companions: [bool; 2], serial: u64, terms: usize) -> Environment {
+    let count = 1 + usize::from(companions[0]) + usize::from(companions[1]) + terms;
     let declarations = (0..count)
         .map(|index| {
             let key = format!("q{serial:020}_{index}");
@@ -369,12 +373,13 @@ fn environment(sort: &AtomicSort, companions: [bool; 2], serial: u64) -> Environ
 }
 
 /// These constructors declare associations and never grant arithmetic proof authority.
-const fn relation_kind(kind: SymbolKind) -> CasRelation {
-    match kind {
+const fn relation_kind(kind: SymbolKind) -> Option<CasRelation> {
+    Some(match kind {
+        SymbolKind::ProductContribution(_) => return None,
         SymbolKind::Value => CasRelation::Copy,
         SymbolKind::Companion(CompanionKind::DeterministicBound) => CasRelation::DeterministicBound,
         SymbolKind::Companion(CompanionKind::NumericalError) => CasRelation::NumericalError,
-    }
+    })
 }
 
 /// The checked relation application retains both actual symbol nodes in order.
@@ -389,9 +394,13 @@ fn relation_nodes(plan: &mut Plan, source: Option<&QuantitySymbol>) {
         } else {
             Reference::Local(1)
         };
+        let Some(relation) = relation_kind(kind) else {
+            plan.relations.push(None);
+            continue;
+        };
         plan.relations.push(Some(plan.drafts.len()));
         plan.drafts.push(expression(
-            Operator::SymbolRelation(relation_kind(kind)),
+            Operator::SymbolRelation(relation),
             Sort::Value(AtomicSort::Boolean),
             vec![Reference::Local(position), target],
         ));
@@ -422,7 +431,7 @@ fn assemble(
     handles: &[Handle],
 ) -> Result<BindingSymbols, AdmissionError> {
     let mut symbols = Vec::new();
-    for (index, &kind) in plan.kinds.iter().enumerate() {
+    for (index, &kind) in plan.kinds.iter().take(3).enumerate() {
         let descriptor = if kind == SymbolKind::Value {
             quantity
         } else {
@@ -456,6 +465,52 @@ fn assemble(
         symbols.next(),
         symbols.next(),
     )
+}
+
+/// Keep partial bounds in the same header without granting total coverage.
+pub(super) fn declare_product(
+    quantity: &Descriptor,
+    shape: [u32; 2],
+    budget: &mut Budget,
+) -> Result<(BindingSymbols, [QuantitySymbol; 3]), AdmissionError> {
+    use super::ProductContributionKind::{Interaction, LeftLinear, RightLinear};
+    let radius = uncertainty(UncertaintyMode::Radius, quantity, None, None)?;
+    let terms = [RightLinear, LeftLinear, Interaction];
+    let plan = plan(&atomic(shape), [true, true], None, 0, None, &terms);
+    let mut cas = Cas::new(budget.limits().clone())?;
+    let handles = cas.admit(&plan.drafts, budget)?;
+    let graph = Rc::new(RefCell::new(Store { cas, next: 1 }));
+    let symbols = assemble(
+        &graph,
+        quantity,
+        Some(&radius),
+        shape,
+        None,
+        &plan,
+        &handles,
+    )?;
+    let nodes = [
+        handle(&handles, 4)?,
+        handle(&handles, 5)?,
+        handle(&handles, 6)?,
+    ];
+    let contributions = std::array::from_fn(|i| {
+        QuantitySymbol(Rc::new(SymbolData {
+            graph: Authority::Local(Rc::clone(&graph)),
+            lineage: None,
+            reading: None,
+            node: nodes[i].clone(),
+            sort: Sort::Value(atomic(shape)),
+            shape,
+            quantity: radius.clone(),
+            kind: SymbolKind::ProductContribution(terms[i]),
+            companions: [false, false],
+            relation: None,
+            target: Some(symbols.value().node().clone()),
+            named_point: None,
+        }))
+    });
+    Ok((symbols, contributions))
 }
 
 /// Missing admitted positions are typed internal-construction refusals.

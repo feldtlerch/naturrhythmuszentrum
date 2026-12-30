@@ -39,6 +39,67 @@ fn binding_symbols_retain_companion_kinds_and_edges() -> TestResult {
     Ok(())
 }
 
+/// Keep partial widths distinct even in an identical unit and shape.
+fn check_product_terms(budget: &mut Budget) -> TestResult {
+    use nrz_bindings::ProductContributionKind::{Interaction, LeftLinear, RightLinear};
+    let (symbols, terms) = BindingSymbols::declare_product(&Descriptor::ratio(), [1, 1], budget)?;
+    let value = |bundle: &BindingSymbols| {
+        ManagedChannel::new(
+            ManagedSymbol::Quantity(bundle.value().clone()),
+            ManagedRole::Value,
+            vec![vec![]],
+        )
+    };
+    let companion = |symbol: &nrz_bindings::QuantitySymbol, role| {
+        ManagedChannel::new(
+            ManagedSymbol::Quantity(symbol.clone()),
+            role,
+            vec![vec![ManagedTarget::Local {
+                channel: 0,
+                entry: 0,
+            }]],
+        )
+    };
+    let total = symbols.bound().ok_or("missing total")?;
+    let mut channels = vec![
+        value(&symbols),
+        companion(total, ManagedRole::DeterministicBound),
+        companion(
+            symbols.error().ok_or("missing error")?,
+            ManagedRole::NumericalError,
+        ),
+    ];
+    let foreign = BindingSymbols::declare(&Descriptor::ratio(), [1, 1], [true, true], budget)?;
+    for (i, (term, kind)) in terms
+        .iter()
+        .zip([RightLinear, LeftLinear, Interaction])
+        .enumerate()
+    {
+        assert_eq!(term.kind(), SymbolKind::ProductContribution(kind));
+        assert!(term.shares_graph(symbols.value()));
+        assert_eq!(term.target(), Some(symbols.value().node()));
+        assert!(term.relation().is_none());
+        assert_eq!(term.descriptor(), total.descriptor());
+        assert!(!terms[..i].contains(term));
+        let role = ManagedRole::ProductContribution(kind);
+        for bad in [
+            companion(term, ManagedRole::DeterministicBound),
+            companion(total, role),
+            companion(&terms[(i + 1) % 3], role),
+        ] {
+            assert!(ManagedInventory::check(vec![value(&symbols), bad], budget).is_err());
+        }
+        let edge = companion(term, role);
+        assert!(ManagedInventory::check(vec![value(&foreign), edge.clone()], budget).is_err());
+        channels.push(edge);
+    }
+    assert_eq!(
+        ManagedInventory::check(channels, budget)?.channels().len(),
+        6
+    );
+    Ok(())
+}
+
 /// General channel targets retain their original ordered symbols and entries.
 /// ´test:integration:managed-companion-inventory-targets´
 #[test]
@@ -81,6 +142,7 @@ fn managed_companion_inventory_targets() -> TestResult {
     let inventory =
         ManagedInventory::check(vec![value.clone(), bound, error.clone()], &mut budget)?;
     assert_eq!(inventory.channels().len(), 3);
+    check_product_terms(&mut budget)?;
     let wrong_entry = ManagedChannel::new(
         ManagedSymbol::Quantity(symbols.bound().ok_or("bound")?.clone()),
         ManagedRole::DeterministicBound,

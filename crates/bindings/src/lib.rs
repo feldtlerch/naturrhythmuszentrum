@@ -99,8 +99,8 @@ pub use admission::{
     AdmissionError, BindingSymbols, CompanionKind, CopyWitness, HomogeneousRecipe, ManagedChannel,
     ManagedInventory, ManagedRole, ManagedSymbol, ManagedTarget, NamedPointEntryTable,
     NamedPointRole, NamedPointSupport, NamedPointTarget, ParameterEntry, ParameterSymbol,
-    ParameterTarget, QuantitySymbol, SymbolBinding, SymbolKind, SymbolSchema, UnaryPairHeader,
-    UnaryPairSymbols,
+    ParameterTarget, ProductContributionKind, QuantitySymbol, SymbolBinding, SymbolKind,
+    SymbolSchema, UnaryPairHeader, UnaryPairSymbols,
 };
 
 pub use checked::{CheckedExpression, CompanionEvidence, NodeEvidence};

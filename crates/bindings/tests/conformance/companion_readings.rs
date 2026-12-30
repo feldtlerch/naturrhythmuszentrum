@@ -481,3 +481,64 @@ fn restored_reading_repeated_family_positions() -> TestResult {
     assert_eq!(work[0], work[1]);
     Ok(())
 }
+
+/// Six companion coordinates retain their physical order under rectangular admission.
+/// ´test:integration:rectangular-reading-radius-sort´
+#[test]
+fn rectangular_reading_radius_sort() -> TestResult {
+    use nrz_bindings::BindingSymbols;
+    use nrz_cas::syntax::{AtomicSort, Extent, Field, Sort};
+    let mut budget = ledger()?;
+    let mut fixture = Fixture::new(&[
+        ("root", matrix(2, 3)),
+        ("reading", matrix(2, 3)),
+        ("parameters", matrix(6, 1)),
+        ("radius", matrix(6, 1)),
+    ])?;
+    let entry = meaning("impedance", [2, 1, -3, -2, 0, 0, 0])?;
+    let family = CoordinateFamily::new(
+        &fixture.cas,
+        &fixture.context,
+        &fixture.symbol("root")?,
+        vec![entry.clone(); 6],
+        &mut budget,
+    )?;
+    let value = fixture.define(
+        &family,
+        "reading",
+        SelectionSpec::Block {
+            row: 0,
+            column: 0,
+            rows: 2,
+            columns: 3,
+        },
+        AffineMap::identity(6, &mut budget)?,
+        vec![entry; 6],
+    )?;
+    let targets = [value];
+    let parameters = CompanionParameters::new(
+        &fixture.cas,
+        &fixture.context,
+        &fixture.symbol("parameters")?,
+        CompanionReadingKind::Radius(CompanionKind::DeterministicBound),
+        &targets,
+        &mut budget,
+    )?;
+    let node = fixture.symbol("radius")?;
+    let companion =
+        CompanionReading::define(&mut fixture.cas, &node, &parameters, &targets, &mut budget)?;
+    let symbols =
+        BindingSymbols::from_reading(std::rc::Rc::new(fixture.cas), &targets[0], &mut budget)?
+            .with_reading_companions(&[&companion], &mut budget)?;
+    let bound = symbols.bound().ok_or("missing radius")?;
+    assert_eq!(bound.shape(), [2, 3]);
+    assert_eq!(
+        bound.sort(),
+        &Sort::Value(AtomicSort::Matrix {
+            field: Field::Real,
+            rows: Extent::Literal(6),
+            columns: Extent::Literal(1)
+        })
+    );
+    Ok(())
+}

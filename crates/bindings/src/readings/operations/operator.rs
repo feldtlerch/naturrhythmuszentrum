@@ -2,8 +2,9 @@
 //! Ordered physical operator coefficients have formal output/input meanings, including typed zeros.
 
 use super::super::{EntryMeaning, ReadingAxis, ReadingError, meaning, support};
-use super::ReadingOperationError;
-use crate::{PairingWitness, Role};
+use super::{AffineOperation, OperatorApplication, ReadingOperationError};
+use crate::{PairingWitness, Registry, Role};
+use nrz_cas::proof::VerifiedWitness;
 use nrz_cas::{Cas, ExactConstant, Handle, limits::Budget, syntax::Operator};
 
 /// One formal output/input coefficient with both exact reference identities retained.
@@ -42,7 +43,7 @@ impl OperatorCoefficient {
     }
 }
 
-/// A declared Real matrix with formal ordered difference-coordinate quotient entries.
+/// A declared or verified Real matrix with ordered difference-coordinate quotient entries.
 #[derive(Clone, Debug)]
 pub struct LinearOperator {
     /// Exact original coefficient expression or declaration.
@@ -57,6 +58,8 @@ pub struct LinearOperator {
     codomain: Vec<EntryMeaning>,
     /// Every formal output/input entry, including coefficients later equal to zero.
     entries: Vec<OperatorCoefficient>,
+    /// Proof for the original computed expression when supplied by a producer.
+    source_witness: Option<VerifiedWitness>,
 }
 
 impl LinearOperator {
@@ -81,6 +84,113 @@ impl LinearOperator {
         }
         Self::checked(cas, context, node, axes, domain, codomain, budget)
     }
+    /// Retain the checked affine result as the coefficient operand.
+    ///
+    /// # Errors
+    /// Refuses open evidence, incompatible axes, entry meanings or exhausted budgets.
+    pub fn from_affine(
+        cas: &Cas,
+        registry: &Registry,
+        operation: &AffineOperation,
+        axes: [ReadingAxis; 2],
+        domain: Vec<EntryMeaning>,
+        codomain: Vec<EntryMeaning>,
+        budget: &mut Budget,
+    ) -> Result<Self, ReadingOperationError> {
+        if !operation.witness().is_discharged() {
+            return Err(ReadingOperationError::Unproved);
+        }
+        let output = operation.output();
+        let operator = Self::checked(
+            cas,
+            output.family().context(),
+            output.node(),
+            axes,
+            domain,
+            codomain,
+            budget,
+        )?;
+        operator.check_computed_entries(registry, output.entries(), operation.witness(), budget)
+    }
+
+    /// Retain the ordered product and its original result axes as the coefficient operand.
+    ///
+    /// # Errors
+    /// Refuses open evidence, incompatible coordinates or exhausted budgets.
+    pub fn from_application(
+        cas: &Cas,
+        registry: &Registry,
+        application: &OperatorApplication,
+        domain: Vec<EntryMeaning>,
+        codomain: Vec<EntryMeaning>,
+        budget: &mut Budget,
+    ) -> Result<Self, ReadingOperationError> {
+        if !application.witness().is_discharged() {
+            return Err(ReadingOperationError::Unproved);
+        }
+        let operator = Self::checked(
+            cas,
+            application.operator().context(),
+            application.node(),
+            application.axes().clone(),
+            domain,
+            codomain,
+            budget,
+        )?;
+        operator.check_computed_entries(
+            registry,
+            application.entries(),
+            application.witness(),
+            budget,
+        )
+    }
+
+    /// Authenticate the entire column-major inventory before retaining its proof.
+    fn check_computed_entries(
+        mut self,
+        registry: &Registry,
+        entries: &[EntryMeaning],
+        witness: &VerifiedWitness,
+        budget: &mut Budget,
+    ) -> Result<Self, ReadingOperationError> {
+        let mut visits = 0_u64;
+        let result = (|| {
+            budget.work(1, support::AT)?;
+            if entries.len() != self.entries.len() {
+                return Err(ReadingError::Shape.into());
+            }
+            for (actual, expected) in entries.iter().zip(&self.entries) {
+                budget.work(1, support::AT)?;
+                visits += 1;
+                if actual.descriptor().role() != Role::Difference {
+                    return Err(ReadingOperationError::Point);
+                }
+                let conversion = expected
+                    .pairing()
+                    .check_entry(registry, actual.descriptor())?;
+                if conversion.scale != ExactConstant::one()
+                    || conversion.shift != ExactConstant::zero()
+                {
+                    return Err(ReadingError::Measure.into());
+                }
+                if actual.magnitude() != expected.reference() {
+                    return Err(ReadingError::Reference.into());
+                }
+            }
+            Ok(())
+        })();
+        support::layout("computed operator coefficients", visits, "entries", &result);
+        result?;
+        self.source_witness = Some(witness.clone());
+        Ok(self)
+    }
+
+    /// Original discharged operation evidence for a computed coefficient matrix.
+    #[must_use]
+    pub const fn source_witness(&self) -> Option<&VerifiedWitness> {
+        self.source_witness.as_ref()
+    }
+
     /// Validate a closed native product as thoroughly as an original operator declaration.
     pub(super) fn checked(
         cas: &Cas,
@@ -116,6 +226,7 @@ impl LinearOperator {
             domain,
             codomain,
             entries,
+            source_witness: None,
         })
     }
     /// Exact ordered coefficient expression, never selected by reporting name.

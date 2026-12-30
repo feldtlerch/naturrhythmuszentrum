@@ -159,7 +159,132 @@ pub struct GeneralTileReader<'a> {
     /// Original execution account; unrelated accounts cannot spend its reader Work.
     account: u64,
 }
+/// Spend one edge before consulting either the retained token or the live root.
+fn enqueue_current(
+    record: &GeneralUseRecord,
+    account: u64,
+    scratch: &mut [Option<GeneralLoanTicket>],
+    count: &mut usize,
+    remaining: &mut usize,
+    child: Option<u64>,
+) -> Result<(), LoanError> {
+    *remaining = remaining.checked_sub(1).ok_or(LoanError::CountOverflow)?;
+    let identity = record.group;
+    if record.account != account || identity.account != account {
+        return Err(LoanError::ForeignAccount);
+    }
+    if record.identity == 0
+        || record.token.key != record.identity
+        || record.token.receipt != identity.receipt
+        || child.is_some_and(|request| identity.request >= request)
+        || record
+            .bundle
+            .payload
+            .get()
+            .is_none_or(|bundle| bundle.identity != identity)
+    {
+        return Err(LoanError::WrongLoan);
+    }
+    let ticket = GeneralLoanTicket { identity };
+    if !scratch[..*count].contains(&Some(ticket)) {
+        *scratch.get_mut(*count).ok_or(LoanError::CountOverflow)? = Some(ticket);
+        *count += 1;
+    }
+    Ok(())
+}
+
 impl GeneralBundlePin {
+    /// Check whether these ordered general inputs and all their general ancestors
+    /// still name their original live publications for a new contraction.
+    ///
+    /// Provide one scratch slot per distinct reachable general occupation. The
+    /// returned prefix is in discovery order and preserves qualified identities
+    /// across repeated edges. Each parent limit counts nodes (including the root)
+    /// and edges in that parent's retained graph. Underestimates refuse before
+    /// visiting an unfunded item. Historical access uses its independent pin.
+    ///
+    /// # Errors
+    /// Refuses stale or foreign publications, fixed edges outside this profile,
+    /// insufficient scratch and exhausted Work.
+    pub fn check_contraction_ancestry(
+        heap: &Heap,
+        parents: &[(&Self, usize, usize)],
+        scratch: &mut [Option<GeneralLoanTicket>],
+        account: &mut ExecutionAccount,
+    ) -> Result<usize, LoanError> {
+        Self::walk_contraction_ancestry(
+            heap,
+            parents
+                .iter()
+                .map(|(pin, nodes, edges)| Ok((pin.record.as_ref(), *nodes, *edges))),
+            scratch,
+            account,
+        )
+    }
+
+    /// Check the moved input records directly, without acquiring replacement pins.
+    pub(in crate::loan) fn walk_contraction_ancestry<'a>(
+        heap: &Heap,
+        parents: impl Iterator<Item = Result<(&'a GeneralUseRecord, usize, usize), LoanError>> + Clone,
+        scratch: &mut [Option<GeneralLoanTicket>],
+        account: &mut ExecutionAccount,
+    ) -> Result<usize, LoanError> {
+        account
+            .ledger
+            .with_work_phase(super::FAMILY, "contraction ancestry", |budget| {
+                charge(budget, 1)?;
+                let allowance = parents.clone().try_fold(0_usize, |sum, parent| {
+                    let (_, nodes, edges) = parent?;
+                    sum.checked_add(1)
+                        .and_then(|v| v.checked_add(nodes))
+                        .and_then(|v| v.checked_add(edges))
+                        .ok_or(LoanError::CountOverflow)
+                })?;
+                charge(budget, allowance)?;
+                let mut remaining = allowance;
+                let mut count = 0;
+                for parent in parents {
+                    let (record, _, _) = parent?;
+                    enqueue_current(
+                        record,
+                        account.identity,
+                        scratch,
+                        &mut count,
+                        &mut remaining,
+                        None,
+                    )?;
+                }
+                let mut cursor = 0;
+                while cursor < count {
+                    remaining = remaining.checked_sub(1).ok_or(LoanError::CountOverflow)?;
+                    let ticket = scratch[cursor].ok_or(LoanError::WrongLoan)?;
+                    let group = heap.loans.general_group(ticket.identity)?;
+                    let GeneralState::Published(owner) = &group.state else {
+                        return Err(LoanError::StaleOccupation);
+                    };
+                    let bundle = owner.payload.get().ok_or(LoanError::WrongLoan)?;
+                    if bundle.identity != ticket.identity {
+                        return Err(LoanError::WrongLoan);
+                    }
+                    for source in &bundle.external {
+                        let GeneralExternalUse::General(parent) = source else {
+                            return Err(LoanError::UnsupportedContract);
+                        };
+                        enqueue_current(
+                            parent,
+                            account.identity,
+                            scratch,
+                            &mut count,
+                            &mut remaining,
+                            Some(bundle.identity.request),
+                        )?;
+                    }
+                    cursor += 1;
+                }
+                Ok(count)
+            })
+    }
+
     /// Historical selected access survives root retirement and heap destruction.
     /// # Errors
     /// Refuses a foreign account, incomplete shell or substituted compact use identity.

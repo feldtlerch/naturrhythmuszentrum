@@ -15,6 +15,17 @@ pub enum CompanionKind {
     NumericalError,
 }
 
+/// Ordered nonnegative parts of a product radius. Each part can omit other uncertainty.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ProductContributionKind {
+    /// Absolute left center times right radius.
+    RightLinear,
+    /// Left radius times absolute right center.
+    LeftLinear,
+    /// Interaction between the two radii.
+    Interaction,
+}
+
 /// Declared quantity kind; a companion is never an ordinary target value.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SymbolKind {
@@ -22,6 +33,8 @@ pub enum SymbolKind {
     Value,
     /// A bound with its explicit coverage interpretation.
     Companion(CompanionKind),
+    /// Partial radius with an exact result target and no total coverage claim.
+    ProductContribution(ProductContributionKind),
 }
 
 /// A checked symbol declaration with immutable sort, physical meaning and graph owner.
@@ -178,6 +191,18 @@ impl BindingSymbols {
         budget: &mut Budget,
     ) -> Result<Self, AdmissionError> {
         super::SymbolSchema::freeze(quantity, shape, companions, budget)?.declare(budget)
+    }
+
+    /// Declare a product with total and numerical coverage and distinct right,
+    /// left and interaction terms targeting its value, in that order.
+    /// # Errors
+    /// Refuses unsupported radius descriptors and exhausted graph limits.
+    pub fn declare_product(
+        quantity: &Descriptor,
+        shape: [u32; 2],
+        budget: &mut Budget,
+    ) -> Result<(Self, [QuantitySymbol; 3]), AdmissionError> {
+        graph::declare_product(quantity, shape, budget)
     }
 
     /// Derive fresh result and companion symbols before a selected exact copy runs.

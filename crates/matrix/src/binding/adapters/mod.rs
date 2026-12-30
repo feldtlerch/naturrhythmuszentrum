@@ -543,6 +543,46 @@ mod tests {
             &mut ledger()?,
         )?;
         assert_eq!(checked.output().reading(), &case.component);
+        let proof = case
+            .fixture
+            .cas
+            .export_witness(operation.witness(), &mut ledger()?)?;
+        let one = crate::ExactCoefficient::unit(&nrz_bindings::Descriptor::ratio())?;
+        let zero = crate::ExactCoefficient::zero(&nrz_bindings::Descriptor::ratio())?;
+        let definitions = [one, zero.clone(), zero];
+        let replay = checked.replay_fixed_affine(
+            &mut case.fixture.cas,
+            map(2, 1, &[1, 0], &[0])?,
+            &definitions,
+            &proof,
+            &mut ledger()?,
+        )?;
+        assert_eq!(replay.expression(), operation.expression());
+        assert!(replay.witness().is_discharged());
+        let prepared = checked.prepare_fixed_affine(
+            &mut case.fixture.cas,
+            map(2, 1, &[1, 0], &[0])?,
+            &definitions,
+            &proof,
+            &mut ledger()?,
+        )?;
+        assert_eq!(prepared.node(), case.component.node());
+        assert_eq!(prepared.witness().proof(), operation.witness().proof());
+        assert_eq!(prepared.entries(), checked.output().entries());
+        assert!(prepared.product().is_none());
+        let mut reversed = definitions;
+        reversed.swap(0, 1);
+        assert!(
+            checked
+                .replay_fixed_affine(
+                    &mut case.fixture.cas,
+                    map(2, 1, &[1, 0], &[0])?,
+                    &reversed,
+                    &proof,
+                    &mut ledger()?,
+                )
+                .is_err()
+        );
         assert!(matches!(
             AffineAdapter::new(operation, component, whole, &mut ledger()?),
             Err(ReadingAdapterError::Target)
@@ -629,7 +669,11 @@ mod tests {
     }
 
     /// Exact ordered product fixture supplies each coefficient and result contract independently.
-    fn product_parts() -> TestResult<(OperatorApplication, ReadingAdapter<u64>)> {
+    fn product_parts() -> TestResult<(
+        OperatorApplication,
+        ReadingAdapter<u64>,
+        nrz_bindings::readings::algebra::Cas,
+    )> {
         let integer = Sort::Value(AtomicSort::Integer);
         let mut fixture = Fixture::new(&[
             ("z", matrix(2, 1)),
@@ -703,6 +747,7 @@ mod tests {
         Ok((
             operation,
             ReadingAdapter::new(representation, tickets(1, &[0, 1]), &mut ledger()?)?,
+            fixture.cas,
         ))
     }
 
@@ -710,7 +755,7 @@ mod tests {
     /// ´test:unit:operator-adapter-refuses-incomplete-inventory´
     #[test]
     fn operator_adapter_refuses_incomplete_inventory() -> TestResult {
-        let (operation, input) = product_parts()?;
+        let (operation, input, mut cas) = product_parts()?;
         let checked = OperatorAdapter::new(
             operation.clone(),
             tickets(2, &[0, 1, 2, 3]),
@@ -720,6 +765,25 @@ mod tests {
         )?;
         assert_eq!(checked.operation().node(), operation.node());
         assert_eq!(checked.coefficients().len(), 4);
+        let wire = cas.export_witness(operation.witness(), &mut ledger()?)?;
+        let replayed = checked.replay_ordered_contraction(&mut cas, &wire, &mut ledger()?)?;
+        assert_eq!(replayed.node(), operation.node());
+        assert!(replayed.operator().source_witness().is_none());
+        let prepared =
+            checked.prepare_ordered_contraction(&mut cas, &wire, None, &mut ledger()?)?;
+        assert_eq!(prepared.entries(), checked.result());
+        assert_eq!(prepared.witness().proof(), operation.witness().proof());
+        assert!(prepared.affine().is_none());
+        assert!(
+            checked
+                .prepare_ordered_contraction(&mut cas, &wire, Some(&prepared), &mut ledger()?)
+                .is_err()
+        );
+        assert!(
+            checked
+                .replay_ordered_contraction(&mut cas, &[], &mut ledger()?)
+                .is_err()
+        );
         assert!(matches!(
             OperatorAdapter::new(
                 operation.clone(),
@@ -772,7 +836,7 @@ mod tests {
     /// Independent complete exact fixtures precede each measured metadata constructor.
     fn adapter_attempt(operation: u32, budget: &mut Budget) -> TestResult {
         if operation == 4 {
-            let (operation, input) = product_parts()?;
+            let (operation, input, _cas) = product_parts()?;
             OperatorAdapter::new(
                 operation,
                 tickets(2, &[0, 1, 2, 3]),

@@ -59,6 +59,7 @@ pub use crate::binding::symbols::{
     ManagedMembership, ManagedMembershipOutcome, ManagedMembershipRequest,
 };
 pub use account::ExecutionAccount;
+pub use application::contraction::correspondence::ContractionReplay;
 pub use application::{
     ApplicationCancellation, ApplicationError, ApplicationEvaluation, ApplicationPublication,
     ApplicationRequest, BinaryApplicationRequest, BinaryRegion, CellOutcome,
@@ -81,6 +82,9 @@ pub use error::LoanError;
 pub use inventory::LoanInventory;
 pub use lifecycle::publication::closure::ExternalPinSelection;
 pub(crate) use lifecycle::publication::closure::ExternalSource;
+pub use lifecycle::{
+    AffineLowering, ContractionAttempt, ContractionInputs, ContractionPublication,
+};
 pub use lifecycle::{
     CancelOutcome, GeneralCancelOutcome, GeneralHandbackOutcome, GeneralLoanRequest,
     HandbackOutcome, LoanRequest, OwnedGeneralLoan, OwnedLoan,

@@ -635,6 +635,31 @@ fn loan_general_four_channel_native_preflight() -> Result<(), Box<dyn std::error
     );
     let repaired_pin = repaired.into_pin();
     let repaired_ticket = repaired_pin.ticket()?;
+    // Two ordered pins to one parent spend both inventories. The external
+    // companion's value is visited once, even though both paths reach it.
+    let parents = [(&repaired_pin, 2, 1); 2];
+    let mut scratch = [None; 2];
+    let before = account.usage().work;
+    let distinct = super::GeneralBundlePin::check_contraction_ancestry(
+        &heap,
+        &parents,
+        &mut scratch,
+        &mut account,
+    )?;
+    assert_eq!(account.usage().work - before, 9);
+    assert_eq!(distinct, 2);
+    assert_eq!(scratch, [Some(repaired_ticket), Some(ticket)]);
+    let before = account.usage().work;
+    assert!(
+        super::GeneralBundlePin::check_contraction_ancestry(
+            &heap,
+            &parents,
+            &mut scratch[..1],
+            &mut account,
+        )
+        .is_err()
+    );
+    assert_eq!(account.usage().work - before, 9);
     drop(repaired_pin);
     heap.residence(&mut account, 1024)?;
     assert!(heap.loans.general_group(repaired_ticket.identity).is_err());

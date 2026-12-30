@@ -62,6 +62,8 @@ pub enum ManagedRole {
     Value,
     /// Deterministic total bound on the selected target.
     DeterministicBound,
+    /// One product radius term attached to the original result.
+    ProductContribution(super::ProductContributionKind),
     /// Numerical error on a quantity value.
     NumericalError,
     /// A paired or otherwise value-like parameter.
@@ -274,6 +276,17 @@ fn expected_targets(
         }
         (ManagedSymbol::Quantity(symbol), ManagedRole::DeterministicBound)
             if symbol.kind() == SymbolKind::Companion(super::CompanionKind::DeterministicBound) =>
+        {
+            Ok([
+                Some((
+                    symbol.target().ok_or(AdmissionError::CompanionMismatch)?,
+                    entry,
+                )),
+                None,
+            ])
+        }
+        (ManagedSymbol::Quantity(symbol), ManagedRole::ProductContribution(kind))
+            if symbol.kind() == SymbolKind::ProductContribution(kind) =>
         {
             Ok([
                 Some((

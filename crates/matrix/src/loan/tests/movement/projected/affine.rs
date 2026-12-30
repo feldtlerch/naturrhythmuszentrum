@@ -127,11 +127,44 @@ pub(super) fn operation<P: Scalar, Q: Scalar + 'static>(
 /// ´test:unit:loan-projected-affine-native-images´
 #[test]
 fn loan_projected_affine_native_images() -> TestResult {
+    contraction_import::<f32>()?;
+    contraction_import::<f64>()?;
     for kind in 0..4 {
         for product in [false, true] {
             direct::<f32>(kind, product)?;
             direct::<f64>(kind, product)?;
         }
+    }
+    Ok(())
+}
+
+/// A bounded native image does not authorize replacing an exact pi factor by a rational.
+fn contraction_import<P: Scalar + 'static>() -> TestResult {
+    use crate::kernels::arithmetic::Entry;
+    use crate::loan::application::contraction::{affine, correspondence::check_definition};
+    use nrz_accuracy::Nonnegative;
+    use nrz_bindings::readings::algebra::Rational;
+    let context = ArithmeticContext::new()?;
+    let mut budget = Budget::new(nrz_bindings::Limits::default())?;
+    for kind in 0..4 {
+        let lowered = prelude::<P>(kind, &mut budget)?.erase();
+        let [scale, offset] = lowered.bind::<P>(&context)?.coefficients;
+        let one = Rational::one();
+        let accepted = check_definition(&lowered.definitions()[0], &one);
+        assert_eq!(accepted.is_ok(), kind == 0);
+        let magnitude = Nonnegative::new(scale.enclosure.abs().upper().get())?;
+        let value = Entry {
+            center: P::parse_nearest("10").ok_or("center")?,
+            total: P::parse_nearest("3").ok_or("total")?,
+            error: P::ONE,
+        };
+        let result = affine(offset, std::iter::once((scale, magnitude, value)), &context)?;
+        oracle::check::<P>(
+            [result.center, result.total, result.error].map(Scalar::to_f64),
+            0,
+            0,
+            kind,
+        )?;
     }
     Ok(())
 }

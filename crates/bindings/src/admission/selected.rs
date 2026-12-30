@@ -401,15 +401,21 @@ fn radius_symbol(
         return Err(AdmissionError::CompanionMismatch);
     };
     observation.compared();
-    if target != reading || companion.map() != reading.map() || value.shape()[1] != 1 {
+    if target != reading || companion.map() != reading.map() {
         return Err(AdmissionError::UnsupportedRecipe);
     }
+    // The witness carries one radius per logical column-major position in a
+    // single CAS vector. Keep its actual sort and the target's native rectangle.
+    let [height, width] = value.shape();
+    let count = height
+        .checked_mul(width)
+        .ok_or(AdmissionError::ResourceLimit)?;
     Ok(QuantitySymbol(Rc::new(graph::SymbolData {
         graph: value.0.graph.clone(),
         node: companion.node().clone(),
         sort: Sort::Value(AtomicSort::Matrix {
             field: Field::Real,
-            rows: Extent::Literal(value.shape()[0]),
+            rows: Extent::Literal(count),
             columns: Extent::Literal(1),
         }),
         shape: value.shape(),

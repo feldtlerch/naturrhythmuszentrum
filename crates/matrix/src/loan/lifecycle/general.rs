@@ -20,6 +20,11 @@ use nrz_bindings::TrigBuiltin;
 use nrz_scalar::{ArithmeticContext, Enclosure, Finite, Scalar, SincosCriticalStatus};
 use std::rc::Rc;
 
+mod contraction;
+pub use contraction::{
+    AffineLowering, ContractionAttempt, ContractionInputs, ContractionPublication,
+};
+
 /// General admission returns the sole writable owner or the intact request with a typed refusal.
 #[derive(Debug)]
 #[expect(

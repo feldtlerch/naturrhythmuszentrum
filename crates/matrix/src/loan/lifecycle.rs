@@ -3,6 +3,7 @@
 
 pub(super) mod admission;
 mod general;
+pub use general::{AffineLowering, ContractionAttempt, ContractionInputs, ContractionPublication};
 mod phase;
 pub(super) mod publication;
 pub use general::{

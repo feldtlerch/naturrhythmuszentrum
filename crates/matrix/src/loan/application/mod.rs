@@ -6,6 +6,7 @@ pub(in crate::loan) mod affine;
 pub(super) mod binary;
 mod chain;
 mod contract;
+pub(in crate::loan) mod contraction;
 mod dyadic_power;
 pub use dyadic_power::{
     DyadicPowerApplicationRequest, PointwiseDyadicPowerRequest, PreparedDyadicPowerOperation,
