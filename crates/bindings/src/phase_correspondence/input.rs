@@ -64,65 +64,69 @@ impl CheckedPhaseInputCorrespondence {
         meaning: &CheckedPhaseMeaning,
         budget: &mut Budget,
     ) -> Result<Self, PhaseCorrespondenceError> {
-        budget.work(1, AT)?;
-        let original_map = match &meaning.correspondence().0 {
-            PhaseCorrespondenceInner::RealPair {
-                owner,
-                a,
-                b,
-                source,
-            } => {
-                meaning
-                    .correspondence()
-                    .check_expected_real(owner, a, b, budget)?;
-                source.check_expected(cas, source.source(), budget)?;
-                let conversion = |value: &crate::CheckedExpression| {
-                    value.nodes().last().map(|node| node.conversion.clone())
-                };
-                let a_conversion = conversion(a).ok_or(PhaseCorrespondenceError::Source)?;
-                let b_conversion = conversion(b).ok_or(PhaseCorrespondenceError::Source)?;
-                let values = [(a.as_ref(), &a_conversion), (b.as_ref(), &b_conversion)];
-                for (value, conversion) in values {
-                    budget.work(1, AT)?;
-                    if value.descriptor().role() != Role::Difference
-                        || conversion.scale != *value.descriptor().measure().scale()
-                        || !conversion.shift.is_zero()
-                    {
-                        return Err(PhaseCorrespondenceError::Source);
+        budget.with_work_phase("bindings.phase", "new", |budget| {
+            let components = match &meaning.correspondence().0 {
+                PhaseCorrespondenceInner::RealPair { .. } => 2,
+                PhaseCorrespondenceInner::ComplexReading { .. } => 3,
+            };
+            super::admit_phase(budget, components)?;
+            let original_map = match &meaning.correspondence().0 {
+                PhaseCorrespondenceInner::RealPair {
+                    owner,
+                    a,
+                    b,
+                    source,
+                } => {
+                    meaning
+                        .correspondence()
+                        .check_expected_real(owner, a, b, budget)?;
+                    source.check_expected(cas, source.source(), budget)?;
+                    let conversion = |value: &crate::CheckedExpression| {
+                        value.nodes().last().map(|node| node.conversion.clone())
+                    };
+                    let a_conversion = conversion(a).ok_or(PhaseCorrespondenceError::Source)?;
+                    let b_conversion = conversion(b).ok_or(PhaseCorrespondenceError::Source)?;
+                    let values = [(a.as_ref(), &a_conversion), (b.as_ref(), &b_conversion)];
+                    for (value, conversion) in values {
+                        if value.descriptor().role() != Role::Difference
+                            || conversion.scale != *value.descriptor().measure().scale()
+                            || !conversion.shift.is_zero()
+                        {
+                            return Err(PhaseCorrespondenceError::Source);
+                        }
+                    }
+                    PhaseOriginalMap::RealPair {
+                        conversions: [a_conversion, b_conversion],
+                        snapshots: [a.snapshot_id().clone(), b.snapshot_id().clone()],
                     }
                 }
-                PhaseOriginalMap::RealPair {
-                    conversions: [a_conversion, b_conversion],
-                    snapshots: [a.snapshot_id().clone(), b.snapshot_id().clone()],
+                PhaseCorrespondenceInner::ComplexReading { reading, source } => {
+                    meaning
+                        .correspondence()
+                        .check_expected_complex(cas, reading, budget)?;
+                    let PhaseSource::ComplexTarget { target, .. } = source.source() else {
+                        return Err(PhaseCorrespondenceError::Source);
+                    };
+                    PhaseOriginalMap::ComplexReading {
+                        target: target.clone(),
+                        selected: reading.selected().clone(),
+                        map: reading.map().clone(),
+                    }
                 }
-            }
-            PhaseCorrespondenceInner::ComplexReading { reading, source } => {
-                meaning
-                    .correspondence()
-                    .check_expected_complex(cas, reading, budget)?;
-                let PhaseSource::ComplexTarget { target, .. } = source.source() else {
-                    return Err(PhaseCorrespondenceError::Source);
-                };
-                PhaseOriginalMap::ComplexReading {
-                    target: target.clone(),
-                    selected: reading.selected().clone(),
-                    map: reading.map().clone(),
-                }
-            }
-        };
-        check_argument(
-            cas,
-            meaning.correspondence(),
-            meaning.argument(),
-            meaning.angle(),
-            budget,
-        )?;
-        let bytes = u64::try_from(size_of::<Self>()).unwrap_or(u64::MAX);
-        budget.work(bytes.saturating_add(2), AT)?;
-        budget.check(BudgetKind::OutputBytes, bytes, AT)?;
-        Ok(Self {
-            meaning: meaning.clone(),
-            original_map,
+            };
+            check_argument(
+                cas,
+                meaning.correspondence(),
+                meaning.argument(),
+                meaning.angle(),
+                budget,
+            )?;
+            let bytes = u64::try_from(size_of::<Self>()).unwrap_or(u64::MAX);
+            budget.check(BudgetKind::OutputBytes, bytes, AT)?;
+            Ok(Self {
+                meaning: meaning.clone(),
+                original_map,
+            })
         })
     }
 

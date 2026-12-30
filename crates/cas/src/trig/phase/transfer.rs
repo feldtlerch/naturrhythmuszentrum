@@ -111,77 +111,88 @@ pub fn check_phase_transfer(
     claim: PhaseTransferClaim,
     budget: &mut Budget,
 ) -> Result<CheckedPhaseTransfer, Fault> {
-    budget.work(1, AT)?;
-    let zero = Rational::zero();
-    let (format, magnitude, output, required) = match &claim {
-        PhaseTransferClaim::Division {
-            format,
-            numerator_diameter,
-            denominator_diameter,
-            numerator_magnitude,
-            denominator_floor,
-            result_magnitude,
-            output_diameter,
-        } => {
-            let valid = valid_nonnegative(numerator_diameter, budget)?
-                && valid_nonnegative(denominator_diameter, budget)?
-                && valid_nonnegative(numerator_magnitude, budget)?
-                && valid_nonnegative(denominator_floor, budget)?
-                && denominator_floor.compare(&zero, budget)? == Ordering::Greater;
-            if !valid {
-                return Err(Fault::invalid(InvalidCode::PhaseTransfer, AT));
-            }
-            let first = numerator_diameter.div(denominator_floor, budget)?;
-            let second = numerator_magnitude
-                .mul(denominator_diameter, budget)?
-                .div(&denominator_floor.mul(denominator_floor, budget)?, budget)?;
-            (
-                *format,
+    budget.with_work_phase("cas.phase", "check_phase_transfer", |budget| {
+        budget.work(1, AT)?;
+        let (PhaseTransferClaim::Division { format, .. }
+        | PhaseTransferClaim::SquareRoot { format, .. }) = &claim;
+        budget.work(
+            match format {
+                PhaseBinaryFormat::Binary32 => 24,
+                PhaseBinaryFormat::Binary64 => 53,
+            },
+            AT,
+        )?;
+        let zero = Rational::zero();
+        let (format, magnitude, output, required) = match &claim {
+            PhaseTransferClaim::Division {
+                format,
+                numerator_diameter,
+                denominator_diameter,
+                numerator_magnitude,
+                denominator_floor,
                 result_magnitude,
                 output_diameter,
-                first.add(&second, budget)?,
-            )
-        }
-        PhaseTransferClaim::SquareRoot {
-            format,
-            input_diameter,
-            input_floor,
-            factor,
-            result_magnitude,
-            output_diameter,
-        } => {
-            let valid = valid_nonnegative(input_diameter, budget)?
-                && valid_nonnegative(input_floor, budget)?
-                && valid_nonnegative(factor, budget)?
-                && input_floor.compare(&zero, budget)? == Ordering::Greater;
-            if !valid {
-                return Err(Fault::invalid(InvalidCode::PhaseTransfer, AT));
+            } => {
+                let valid = valid_nonnegative(numerator_diameter, budget)?
+                    && valid_nonnegative(denominator_diameter, budget)?
+                    && valid_nonnegative(numerator_magnitude, budget)?
+                    && valid_nonnegative(denominator_floor, budget)?
+                    && denominator_floor.compare(&zero, budget)? == Ordering::Greater;
+                if !valid {
+                    return Err(Fault::invalid(InvalidCode::PhaseTransfer, AT));
+                }
+                let first = numerator_diameter.div(denominator_floor, budget)?;
+                let second = numerator_magnitude
+                    .mul(denominator_diameter, budget)?
+                    .div(&denominator_floor.mul(denominator_floor, budget)?, budget)?;
+                (
+                    *format,
+                    result_magnitude,
+                    output_diameter,
+                    first.add(&second, budget)?,
+                )
             }
-            let four = Rational::from_ratio(4, 1, budget)?;
-            let factor_test = four
-                .mul(factor, budget)?
-                .mul(factor, budget)?
-                .mul(input_floor, budget)?;
-            if factor_test.compare(&Rational::one(), budget)? == Ordering::Less {
-                return Err(Fault::invalid(InvalidCode::PhaseTransfer, AT));
-            }
-            (
-                *format,
+            PhaseTransferClaim::SquareRoot {
+                format,
+                input_diameter,
+                input_floor,
+                factor,
                 result_magnitude,
                 output_diameter,
-                input_diameter.mul(factor, budget)?,
-            )
+            } => {
+                let valid = valid_nonnegative(input_diameter, budget)?
+                    && valid_nonnegative(input_floor, budget)?
+                    && valid_nonnegative(factor, budget)?
+                    && input_floor.compare(&zero, budget)? == Ordering::Greater;
+                if !valid {
+                    return Err(Fault::invalid(InvalidCode::PhaseTransfer, AT));
+                }
+                let four = Rational::from_ratio(4, 1, budget)?;
+                let factor_test = four
+                    .mul(factor, budget)?
+                    .mul(factor, budget)?
+                    .mul(input_floor, budget)?;
+                if factor_test.compare(&Rational::one(), budget)? == Ordering::Less {
+                    return Err(Fault::invalid(InvalidCode::PhaseTransfer, AT));
+                }
+                (
+                    *format,
+                    result_magnitude,
+                    output_diameter,
+                    input_diameter.mul(factor, budget)?,
+                )
+            }
+        };
+        if !valid_nonnegative(magnitude, budget)? || !valid_nonnegative(output, budget)? {
+            return Err(Fault::invalid(InvalidCode::PhaseTransfer, AT));
         }
-    };
-    if !valid_nonnegative(magnitude, budget)? || !valid_nonnegative(output, budget)? {
-        return Err(Fault::invalid(InvalidCode::PhaseTransfer, AT));
-    }
-    let two = Rational::from_ratio(2, 1, budget)?;
-    let required = required.add(&two.mul(&eta(format, magnitude, budget)?, budget)?, budget)?;
-    if output.compare(&required, budget)? == Ordering::Less {
-        return Err(Fault::invalid(InvalidCode::PhaseTransfer, AT));
-    }
-    Ok(CheckedPhaseTransfer { claim })
+        let two = Rational::from_ratio(2, 1, budget)?;
+        let required = required.add(&two.mul(&eta(format, magnitude, budget)?, budget)?, budget)?;
+        if output.compare(&required, budget)? == Ordering::Less {
+            return Err(Fault::invalid(InvalidCode::PhaseTransfer, AT));
+        }
+        Ok(CheckedPhaseTransfer { claim })
+    })
 }
 
 #[cfg(test)]
@@ -211,6 +222,30 @@ mod tests {
         let mut budget = Budget::new(Limits::default())?;
         check_phase_transfer(division.clone(), &mut budget)?;
         let measured = budget.usage().work;
+        let bits = match format {
+            PhaseBinaryFormat::Binary32 => 24,
+            PhaseBinaryFormat::Binary64 => 53,
+        };
+        assert_eq!(
+            measured,
+            match format {
+                PhaseBinaryFormat::Binary32 => 14_929,
+                PhaseBinaryFormat::Binary64 => 180_134,
+            }
+        );
+        let mut prefix = Budget::new(Limits {
+            work: 7 + bits,
+            ..Limits::default()
+        })?;
+        prefix.work(7, AT)?;
+        assert!(check_phase_transfer(division.clone(), &mut prefix).is_err());
+        assert_eq!(prefix.usage().work, 8);
+        let mut exact = Budget::new(Limits {
+            work: measured,
+            ..Limits::default()
+        })?;
+        check_phase_transfer(division.clone(), &mut exact)?;
+        assert_eq!(exact.usage().work, measured);
         let mut one_below = Budget::new(Limits {
             work: measured - 1,
             ..Limits::default()

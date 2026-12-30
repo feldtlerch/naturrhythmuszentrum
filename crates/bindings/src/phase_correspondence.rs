@@ -126,26 +126,29 @@ impl CheckedPhaseMeaning {
         token: &LcWaveformDeclarationToken,
         budget: &mut Budget,
     ) -> Result<Self, PhaseCorrespondenceError> {
-        if self.consumer != PhaseConsumer::OscillationCandidate {
-            return Err(PhaseCorrespondenceError::Consumer);
-        }
-        let PhaseCorrespondenceInner::RealPair { owner, a, .. } = &self.correspondence.0 else {
-            return Err(PhaseCorrespondenceError::Consumer);
-        };
-        let scale = self
-            .scale
-            .as_ref()
-            .ok_or(PhaseCorrespondenceError::Consumer)?;
-        let current = self
-            .current
-            .as_ref()
-            .ok_or(PhaseCorrespondenceError::Consumer)?;
-        owner.validate_checked(a)?;
-        owner.validate_checked(scale)?;
-        owner.validate_checked(current)?;
-        token.check_phase_pair(declaration, cas, a, scale, current, budget)?;
-        self.consumer = PhaseConsumer::Oscillation;
-        Ok(self)
+        budget.with_work_phase("bindings.phase", "join_waveform", |budget| {
+            admit_phase(budget, 2)?;
+            if self.consumer != PhaseConsumer::OscillationCandidate {
+                return Err(PhaseCorrespondenceError::Consumer);
+            }
+            let PhaseCorrespondenceInner::RealPair { owner, a, .. } = &self.correspondence.0 else {
+                return Err(PhaseCorrespondenceError::Consumer);
+            };
+            let scale = self
+                .scale
+                .as_ref()
+                .ok_or(PhaseCorrespondenceError::Consumer)?;
+            let current = self
+                .current
+                .as_ref()
+                .ok_or(PhaseCorrespondenceError::Consumer)?;
+            owner.validate_checked(a)?;
+            owner.validate_checked(scale)?;
+            owner.validate_checked(current)?;
+            token.check_phase_pair(declaration, cas, a, scale, current, budget)?;
+            self.consumer = PhaseConsumer::Oscillation;
+            Ok(self)
+        })
     }
 
     /// Bind the principal theorem to an original voltage and negated product candidate.
@@ -166,52 +169,55 @@ impl CheckedPhaseMeaning {
         angle: Descriptor,
         budget: &mut Budget,
     ) -> Result<Self, PhaseCorrespondenceError> {
-        let PhaseCorrespondenceInner::RealPair { owner, a, b, .. } = &correspondence.0 else {
-            return Err(PhaseCorrespondenceError::Consumer);
-        };
-        owner.validate_checked(a)?;
-        owner.validate_checked(b)?;
-        owner.validate_checked(scale)?;
-        owner.validate_checked(current)?;
-        let PhaseSource::RealPair {
-            a: source_a,
-            b: source_b,
-        } = correspondence.source().source()
-        else {
-            return Err(PhaseCorrespondenceError::Source);
-        };
-        if source_a != &a.coordinates || source_b != &b.coordinates {
-            return Err(PhaseCorrespondenceError::Source);
-        }
-        let voltage = Kind::Named(
-            "voltage".into(),
-            Box::new(Dimension::integers([2, 1, -3, -1, 0, 0, 0])?),
-        );
-        let impedance = Kind::Named(
-            "impedance".into(),
-            Box::new(Dimension::integers([2, 1, -3, -2, 0, 0, 0])?),
-        );
-        let amperage = Kind::Named(
-            "current".into(),
-            Box::new(Dimension::integers([0, 0, 0, 1, 0, 0, 0])?),
-        );
-        if a.descriptor().kind() != &voltage
-            || b.descriptor().kind() != &voltage
-            || scale.descriptor().kind() != &impedance
-            || current.descriptor().kind() != &amperage
-            || !negated_product(cas, b, scale, current, budget)?
-        {
-            return Err(PhaseCorrespondenceError::Consumer);
-        }
-        check_argument(cas, &correspondence, &argument, &angle, budget)?;
-        reserve_meaning(budget, 3)?;
-        Ok(Self {
-            correspondence,
-            scale: Some(Rc::clone(scale)),
-            current: Some(Rc::clone(current)),
-            argument,
-            angle,
-            consumer: PhaseConsumer::OscillationCandidate,
+        budget.with_work_phase("bindings.phase", "oscillation", |budget| {
+            admit_phase(budget, 2)?;
+            let PhaseCorrespondenceInner::RealPair { owner, a, b, .. } = &correspondence.0 else {
+                return Err(PhaseCorrespondenceError::Consumer);
+            };
+            owner.validate_checked(a)?;
+            owner.validate_checked(b)?;
+            owner.validate_checked(scale)?;
+            owner.validate_checked(current)?;
+            let PhaseSource::RealPair {
+                a: source_a,
+                b: source_b,
+            } = correspondence.source().source()
+            else {
+                return Err(PhaseCorrespondenceError::Source);
+            };
+            if source_a != &a.coordinates || source_b != &b.coordinates {
+                return Err(PhaseCorrespondenceError::Source);
+            }
+            let voltage = Kind::Named(
+                "voltage".into(),
+                Box::new(Dimension::integers([2, 1, -3, -1, 0, 0, 0])?),
+            );
+            let impedance = Kind::Named(
+                "impedance".into(),
+                Box::new(Dimension::integers([2, 1, -3, -2, 0, 0, 0])?),
+            );
+            let amperage = Kind::Named(
+                "current".into(),
+                Box::new(Dimension::integers([0, 0, 0, 1, 0, 0, 0])?),
+            );
+            if a.descriptor().kind() != &voltage
+                || b.descriptor().kind() != &voltage
+                || scale.descriptor().kind() != &impedance
+                || current.descriptor().kind() != &amperage
+                || !negated_product(cas, b, scale, current, budget)?
+            {
+                return Err(PhaseCorrespondenceError::Consumer);
+            }
+            check_argument(cas, &correspondence, &argument, &angle, budget)?;
+            reserve_meaning(budget)?;
+            Ok(Self {
+                correspondence,
+                scale: Some(Rc::clone(scale)),
+                current: Some(Rc::clone(current)),
+                argument,
+                angle,
+                consumer: PhaseConsumer::OscillationCandidate,
+            })
         })
     }
 
@@ -226,31 +232,34 @@ impl CheckedPhaseMeaning {
         angle: Descriptor,
         budget: &mut Budget,
     ) -> Result<Self, PhaseCorrespondenceError> {
-        let PhaseCorrespondenceInner::ComplexReading { reading, .. } = &correspondence.0 else {
-            return Err(PhaseCorrespondenceError::Consumer);
-        };
-        let PhaseSource::ComplexTarget { target, .. } = correspondence.source().source() else {
-            return Err(PhaseCorrespondenceError::Source);
-        };
-        if target != reading.node() {
-            return Err(PhaseCorrespondenceError::Source);
-        }
-        let impedance = Kind::Named(
-            "impedance".into(),
-            Box::new(Dimension::integers([2, 1, -3, -2, 0, 0, 0])?),
-        );
-        if reading.entries()[0].descriptor().kind() != &impedance {
-            return Err(PhaseCorrespondenceError::Consumer);
-        }
-        check_argument(cas, &correspondence, &argument, &angle, budget)?;
-        reserve_meaning(budget, 1)?;
-        Ok(Self {
-            correspondence,
-            scale: None,
-            current: None,
-            argument,
-            angle,
-            consumer: PhaseConsumer::Impedance,
+        budget.with_work_phase("bindings.phase", "impedance", |budget| {
+            admit_phase(budget, 3)?;
+            let PhaseCorrespondenceInner::ComplexReading { reading, .. } = &correspondence.0 else {
+                return Err(PhaseCorrespondenceError::Consumer);
+            };
+            let PhaseSource::ComplexTarget { target, .. } = correspondence.source().source() else {
+                return Err(PhaseCorrespondenceError::Source);
+            };
+            if target != reading.node() {
+                return Err(PhaseCorrespondenceError::Source);
+            }
+            let impedance = Kind::Named(
+                "impedance".into(),
+                Box::new(Dimension::integers([2, 1, -3, -2, 0, 0, 0])?),
+            );
+            if reading.entries()[0].descriptor().kind() != &impedance {
+                return Err(PhaseCorrespondenceError::Consumer);
+            }
+            check_argument(cas, &correspondence, &argument, &angle, budget)?;
+            reserve_meaning(budget)?;
+            Ok(Self {
+                correspondence,
+                scale: None,
+                current: None,
+                argument,
+                angle,
+                consumer: PhaseConsumer::Impedance,
+            })
         })
     }
 
@@ -320,7 +329,6 @@ fn check_argument(
     angle: &Descriptor,
     budget: &mut Budget,
 ) -> Result<(), PhaseCorrespondenceError> {
-    budget.work(1, AT)?;
     if angle.kind() != &Kind::Angle || angle.role() != Role::Difference {
         return Err(PhaseCorrespondenceError::Angle);
     }
@@ -337,11 +345,26 @@ fn check_argument(
     Ok(())
 }
 
-/// Prepay the fixed new wrapper and retained edges; owned evidence is moved.
-fn reserve_meaning(budget: &mut Budget, edges: u64) -> Result<(), Fault> {
+/// Admit one source attachment before inspecting its components.
+fn admit_phase(budget: &mut Budget, components: u64) -> Result<(), Fault> {
+    budget.work(1, AT)?;
+    budget.work(components, AT)?;
+    tracing::event!(name: "nrz.layout", target: "nrz::work", tracing::Level::TRACE,
+        family = "bindings.phase", operation = "source components", tariff_revision = 1_u64,
+        phase = "admission", action = "inspect", count = components, unit = "records",
+        source = if components == 2 { "real" } else { "complex" },
+        outcome = "completed", complete = true, loss = false);
+    Ok(())
+}
+
+/// Check physical storage for the retained meaning.
+fn reserve_meaning(budget: &Budget) -> Result<(), Fault> {
     let bytes = u64::try_from(size_of::<CheckedPhaseMeaning>()).unwrap_or(u64::MAX);
-    budget.work(bytes.saturating_add(2 * edges), AT)?;
     budget.check(BudgetKind::OutputBytes, bytes, AT)?;
+    tracing::event!(name: "nrz.layout", target: "nrz::work", tracing::Level::TRACE,
+        family = "bindings.phase", operation = "phase wrapper", tariff_revision = 1_u64,
+        phase = "retention", action = "reserve", count = bytes, unit = "bytes",
+        outcome = "completed", complete = true, loss = false);
     Ok(())
 }
 
@@ -392,31 +415,33 @@ impl CheckedPhaseCorrespondence {
         b: &Rc<CheckedExpression>,
         budget: &mut Budget,
     ) -> Result<Self, PhaseCorrespondenceError> {
-        budget.work(1, AT)?;
-        owner.validate_checked(a)?;
-        owner.validate_checked(b)?;
-        if a.descriptor().role() != Role::Difference
-            || b.descriptor().role() != Role::Difference
-            || a.descriptor().kind() != b.descriptor().kind()
-        {
-            return Err(PhaseCorrespondenceError::Components);
-        }
-        let cas = owner.cas()?;
-        let source = check_phase_source(
-            &cas,
-            PhaseSource::RealPair {
-                a: a.coordinates.clone(),
-                b: b.coordinates.clone(),
-            },
-            budget,
-        )?;
-        reserve_attachment(budget, 3)?;
-        Ok(Self(PhaseCorrespondenceInner::RealPair {
-            owner: Rc::clone(owner),
-            a: Rc::clone(a),
-            b: Rc::clone(b),
-            source,
-        }))
+        budget.with_work_phase("bindings.phase", "real_pair", |budget| {
+            admit_phase(budget, 2)?;
+            owner.validate_checked(a)?;
+            owner.validate_checked(b)?;
+            if a.descriptor().role() != Role::Difference
+                || b.descriptor().role() != Role::Difference
+                || a.descriptor().kind() != b.descriptor().kind()
+            {
+                return Err(PhaseCorrespondenceError::Components);
+            }
+            let cas = owner.cas()?;
+            let source = check_phase_source(
+                &cas,
+                PhaseSource::RealPair {
+                    a: a.coordinates.clone(),
+                    b: b.coordinates.clone(),
+                },
+                budget,
+            )?;
+            reserve_attachment(budget)?;
+            Ok(Self(PhaseCorrespondenceInner::RealPair {
+                owner: Rc::clone(owner),
+                a: Rc::clone(a),
+                b: Rc::clone(b),
+                source,
+            }))
+        })
     }
 
     /// Attach the exact projections of one defined physical Complex reading.
@@ -432,28 +457,30 @@ impl CheckedPhaseCorrespondence {
         source: &CheckedPhaseSource,
         budget: &mut Budget,
     ) -> Result<Self, PhaseCorrespondenceError> {
-        budget.work(1, AT)?;
-        if reading.sort() != &Sort::Value(AtomicSort::Scalar(Field::Complex))
-            || reading.entries().len() != 2
-        {
-            return Err(PhaseCorrespondenceError::Components);
-        }
-        reading.entries()[0].check(&reading.entries()[1])?;
-        if reading.entries()[0].descriptor().role() != Role::Difference {
-            return Err(PhaseCorrespondenceError::Components);
-        }
-        let PhaseSource::ComplexTarget { target, .. } = source.source() else {
-            return Err(PhaseCorrespondenceError::Source);
-        };
-        if target != reading.node() {
-            return Err(PhaseCorrespondenceError::Source);
-        }
-        let checked = check_phase_source(cas, source.source().clone(), budget)?;
-        reserve_attachment(budget, 1)?;
-        Ok(Self(PhaseCorrespondenceInner::ComplexReading {
-            reading: Rc::clone(reading),
-            source: checked,
-        }))
+        budget.with_work_phase("bindings.phase", "complex_reading", |budget| {
+            admit_phase(budget, 3)?;
+            if reading.sort() != &Sort::Value(AtomicSort::Scalar(Field::Complex))
+                || reading.entries().len() != 2
+            {
+                return Err(PhaseCorrespondenceError::Components);
+            }
+            reading.entries()[0].check(&reading.entries()[1])?;
+            if reading.entries()[0].descriptor().role() != Role::Difference {
+                return Err(PhaseCorrespondenceError::Components);
+            }
+            let PhaseSource::ComplexTarget { target, .. } = source.source() else {
+                return Err(PhaseCorrespondenceError::Source);
+            };
+            if target != reading.node() {
+                return Err(PhaseCorrespondenceError::Source);
+            }
+            let checked = check_phase_source(cas, source.source().clone(), budget)?;
+            reserve_attachment(budget)?;
+            Ok(Self(PhaseCorrespondenceInner::ComplexReading {
+                reading: Rc::clone(reading),
+                source: checked,
+            }))
+        })
     }
 
     /// The exact mathematical source bound to this physical attachment.
@@ -475,34 +502,37 @@ impl CheckedPhaseCorrespondence {
         b: &CheckedExpression,
         budget: &mut Budget,
     ) -> Result<(), PhaseCorrespondenceError> {
-        let PhaseCorrespondenceInner::RealPair {
-            owner: retained,
-            a: retained_a,
-            b: retained_b,
-            source,
-        } = &self.0
-        else {
-            return Err(PhaseCorrespondenceError::Source);
-        };
-        owner.validate_checked(a)?;
-        owner.validate_checked(b)?;
-        if owner.id() != retained.id()
-            || a.snapshot_id() != retained_a.snapshot_id()
-            || b.snapshot_id() != retained_b.snapshot_id()
-            || a.original().root != retained_a.original().root
-            || b.original().root != retained_b.original().root
-            || a.original().syntax != retained_a.original().syntax
-            || b.original().syntax != retained_b.original().syntax
-            || a.descriptor() != retained_a.descriptor()
-            || b.descriptor() != retained_b.descriptor()
-            || a.coordinates != retained_a.coordinates
-            || b.coordinates != retained_b.coordinates
-        {
-            return Err(PhaseCorrespondenceError::Source);
-        }
-        let cas = owner.cas()?;
-        source.check_expected(&cas, source.source(), budget)?;
-        Ok(())
+        budget.with_work_phase("bindings.phase", "check_expected_real", |budget| {
+            admit_phase(budget, 2)?;
+            let PhaseCorrespondenceInner::RealPair {
+                owner: retained,
+                a: retained_a,
+                b: retained_b,
+                source,
+            } = &self.0
+            else {
+                return Err(PhaseCorrespondenceError::Source);
+            };
+            owner.validate_checked(a)?;
+            owner.validate_checked(b)?;
+            if owner.id() != retained.id()
+                || a.snapshot_id() != retained_a.snapshot_id()
+                || b.snapshot_id() != retained_b.snapshot_id()
+                || a.original().root != retained_a.original().root
+                || b.original().root != retained_b.original().root
+                || a.original().syntax != retained_a.original().syntax
+                || b.original().syntax != retained_b.original().syntax
+                || a.descriptor() != retained_a.descriptor()
+                || b.descriptor() != retained_b.descriptor()
+                || a.coordinates != retained_a.coordinates
+                || b.coordinates != retained_b.coordinates
+            {
+                return Err(PhaseCorrespondenceError::Source);
+            }
+            let cas = owner.cas()?;
+            source.check_expected(&cas, source.source(), budget)?;
+            Ok(())
+        })
     }
 
     /// Recheck one original Complex definition and its exact projection source.
@@ -514,22 +544,28 @@ impl CheckedPhaseCorrespondence {
         expected: &PhysicalReading,
         budget: &mut Budget,
     ) -> Result<(), PhaseCorrespondenceError> {
-        let PhaseCorrespondenceInner::ComplexReading { reading, source } = &self.0 else {
-            return Err(PhaseCorrespondenceError::Source);
-        };
-        if reading.as_ref() != expected {
-            return Err(PhaseCorrespondenceError::Source);
-        }
-        source.check_expected(cas, source.source(), budget)?;
-        Ok(())
+        budget.with_work_phase("bindings.phase", "check_expected_complex", |budget| {
+            admit_phase(budget, 3)?;
+            let PhaseCorrespondenceInner::ComplexReading { reading, source } = &self.0 else {
+                return Err(PhaseCorrespondenceError::Source);
+            };
+            if reading.as_ref() != expected {
+                return Err(PhaseCorrespondenceError::Source);
+            }
+            source.check_expected(cas, source.source(), budget)?;
+            Ok(())
+        })
     }
 }
 
-/// Prepay fixed payload copying and all retained owner edges.
-fn reserve_attachment(budget: &mut Budget, edges: u64) -> Result<(), Fault> {
+/// Check physical storage for the retained correspondence.
+fn reserve_attachment(budget: &Budget) -> Result<(), Fault> {
     let bytes = u64::try_from(size_of::<CheckedPhaseCorrespondence>()).unwrap_or(u64::MAX);
-    budget.work(bytes.saturating_add(2 * edges), AT)?;
     budget.check(BudgetKind::OutputBytes, bytes, AT)?;
+    tracing::event!(name: "nrz.layout", target: "nrz::work", tracing::Level::TRACE,
+        family = "bindings.phase", operation = "phase wrapper", tariff_revision = 1_u64,
+        phase = "retention", action = "reserve", count = bytes, unit = "bytes",
+        outcome = "completed", complete = true, loss = false);
     Ok(())
 }
 
@@ -578,6 +614,58 @@ mod tests {
     };
 
     type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+    /// Operation, independently derived total and fresh invocation.
+    type BoundaryCase<'a> = (
+        &'static str,
+        u64,
+        u64,
+        &'a dyn Fn(&mut Budget) -> Result<(), PhaseCorrespondenceError>,
+    );
+
+    /// Compare a wrapper against its independently executed children on fresh ledgers.
+    fn admission_cases<const N: usize>(cases: [BoundaryCase<'_>; N]) -> TestResult {
+        for (name, local, children, run) in cases {
+            let expected = local + children;
+            for (allowance, success) in
+                [(local - 1, false), (expected, true), (expected - 1, false)]
+            {
+                let mut limits = native_budget()?.limits().clone();
+                limits.work = allowance;
+                let mut ledger = Budget::new(limits)?;
+                let result = run(&mut ledger);
+                if success {
+                    result?;
+                } else {
+                    let failure = result.expect_err("underfunded request");
+                    let (PhaseCorrespondenceError::Algebra(fault)
+                    | PhaseCorrespondenceError::Waveform(crate::AdmissionError::Algebra(fault))) =
+                        failure
+                    else {
+                        return Err(format!("{name}: {failure:?}").into());
+                    };
+                    assert!(
+                        matches!(
+                            fault.kind,
+                            FaultKind::Exhausted {
+                                budget: BudgetKind::Work,
+                                ..
+                            }
+                        ),
+                        "{name}"
+                    );
+                }
+                if allowance == local - 1 {
+                    assert_eq!(ledger.usage().work, 1, "{name}");
+                } else if success {
+                    assert_eq!(ledger.usage().work, expected, "{name}");
+                } else {
+                    assert!(ledger.usage().work < expected, "{name}");
+                }
+            }
+        }
+        Ok(())
+    }
 
     /// A composite phase coordinate joins a distinct source only by proof.
     /// ´test:unit:varying-phase-coordinate-identity´
@@ -1020,6 +1108,67 @@ mod tests {
         let unjoined = meaning.clone();
         let waveform_checked = [Rc::clone(&a), Rc::clone(&r), Rc::clone(&i)];
         let (declaration, token) = waveform_pair(&waveform_checked, "R")?;
+        let checked = meaning.correspondence();
+        let mut comparison = native_budget()?;
+        checked
+            .source()
+            .check_expected(&cas, checked.source().source(), &mut comparison)?;
+        let mut theorem = native_budget()?;
+        super::check_argument(
+            &cas,
+            checked,
+            meaning.argument(),
+            meaning.angle(),
+            &mut theorem,
+        )?;
+        let mut product = native_budget()?;
+        assert!(super::negated_product(&cas, &b, &r, &i, &mut product)?);
+        let mut pair = native_budget()?;
+        token.check_phase_pair(&declaration, &cas, &a, &r, &i, &mut pair)?;
+        let expected = 3 + comparison.usage().work;
+        admission_cases([
+            (
+                "check_expected_real",
+                3,
+                comparison.usage().work,
+                &|ledger| {
+                    checked.check_expected_real(&owner, &a, &b, ledger)?;
+                    Ok(())
+                },
+            ),
+            (
+                "oscillation",
+                3,
+                product.usage().work + theorem.usage().work,
+                &|ledger| {
+                    CheckedPhaseMeaning::oscillation(
+                        &cas,
+                        checked.clone(),
+                        &r,
+                        &i,
+                        meaning.argument().clone(),
+                        meaning.angle().clone(),
+                        ledger,
+                    )?;
+                    Ok(())
+                },
+            ),
+            ("join_waveform", 3, pair.usage().work, &|ledger| {
+                meaning
+                    .clone()
+                    .join_waveform(&cas, &declaration, &token, ledger)?;
+                Ok(())
+            }),
+            (
+                "Real input",
+                3,
+                expected + comparison.usage().work + theorem.usage().work,
+                &|ledger| {
+                    CheckedPhaseInputCorrespondence::new(&cas, &meaning, ledger)?;
+                    Ok(())
+                },
+            ),
+        ])?;
         let meaning = meaning.join_waveform(&cas, &declaration, &token, &mut budget()?)?;
         let authority = Rc::new(CheckedPhasePreparationAuthority::new(
             PhaseAuthorityStore::RealPair(Rc::clone(&owner)),
@@ -2514,6 +2663,43 @@ mod tests {
             &mut budget()?,
         )?;
         assert_eq!(meaning.consumer(), PhaseConsumer::Impedance);
+        let checked = meaning.correspondence();
+        let mut comparison = native_budget()?;
+        checked
+            .source()
+            .check_expected(&cas, checked.source().source(), &mut comparison)?;
+        let mut theorem = native_budget()?;
+        super::check_argument(&cas, checked, &witness, &angle, &mut theorem)?;
+        admission_cases([
+            (
+                "check_expected_complex",
+                4,
+                comparison.usage().work,
+                &|ledger| {
+                    checked.check_expected_complex(&cas, &reading, ledger)?;
+                    Ok(())
+                },
+            ),
+            ("impedance", 4, theorem.usage().work, &|ledger| {
+                CheckedPhaseMeaning::impedance(
+                    &cas,
+                    checked.clone(),
+                    witness.clone(),
+                    angle.clone(),
+                    ledger,
+                )?;
+                Ok(())
+            }),
+            (
+                "Complex input",
+                4,
+                4 + comparison.usage().work + theorem.usage().work,
+                &|ledger| {
+                    CheckedPhaseInputCorrespondence::new(&cas, &meaning, ledger)?;
+                    Ok(())
+                },
+            ),
+        ])?;
         let equal_reading = Rc::new(reading.as_ref().clone());
         let equal_attachment = CheckedPhaseCorrespondence::complex_reading(
             &cas,
@@ -3515,15 +3701,26 @@ mod tests {
     struct ClosureSpan {
         /// The span names this module's family.
         family: bool,
+        /// Incarnation recorded at this interval's admission.
+        ledger: Option<u64>,
         /// The span names the closure join.
         operation: bool,
+        /// The ledger marked the interval as refused.
+        refusal: bool,
     }
 
     impl tracing::field::Visit for ClosureSpan {
+        fn record_u64(&mut self, field: &tracing::field::Field, value: u64) {
+            if field.name() == "ledger" {
+                self.ledger = Some(value);
+            }
+        }
+
         fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
             match field.name() {
                 "family" => self.family = value == "phase-correspondence",
                 "operation" => self.operation = value == "closure corner authentication",
+                "outcome" => self.refusal = value == "refused",
                 _ => {}
             }
         }
@@ -3531,28 +3728,102 @@ mod tests {
         fn record_debug(&mut self, _field: &tracing::field::Field, _value: &dyn std::fmt::Debug) {}
     }
 
-    /// Count closure-corner spans without affecting checked preparation.
-    struct RectangleObserver(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+    /// Associate nested replay with its caller by interval and ledger identity.
+    #[derive(Default)]
+    struct ObservedCorners {
+        /// Interval names are unique within this dispatch.
+        next: u64,
+        /// Span identity and the ledger it owns.
+        spans: std::collections::BTreeMap<u64, ClosureSpan>,
+        /// Currently entered synchronous calls.
+        active: Vec<u64>,
+        /// A refused invocation recorded its outcome.
+        refused: bool,
+        /// A joined child was observed.
+        joined: bool,
+        /// Lost or unmatched evidence prevents a complete join.
+        lost: bool,
+    }
+
+    /// Scoped subscriber shared with the preparation control.
+    struct RectangleObserver(std::sync::Arc<std::sync::Mutex<ObservedCorners>>);
 
     impl tracing::Subscriber for RectangleObserver {
         fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
-            metadata.name() == "nrz.work.phase"
+            matches!(metadata.name(), "nrz.work.phase" | "nrz.observer.loss")
         }
 
         fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
             let mut span = ClosureSpan::default();
             attributes.record(&mut span);
-            if span.family && span.operation {
-                self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let mut rows = self
+                .0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            rows.next += 1;
+            let id = rows.next;
+            if let Some(parent) = rows.active.last().and_then(|id| rows.spans.get(id))
+                && parent.family
+                && parent.operation
+            {
+                if parent.ledger.is_some() && parent.ledger == span.ledger {
+                    rows.joined = true;
+                } else {
+                    rows.lost = true;
+                }
             }
-            tracing::span::Id::from_u64(1)
+            rows.spans.insert(id, span);
+            drop(rows);
+            tracing::span::Id::from_u64(id)
         }
 
-        fn record(&self, _span: &tracing::span::Id, _values: &tracing::span::Record<'_>) {}
+        fn record(&self, span: &tracing::span::Id, values: &tracing::span::Record<'_>) {
+            let mut rows = self
+                .0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(fields) = rows.spans.get_mut(&span.into_u64()) {
+                values.record(fields);
+                let refused = fields.refusal;
+                rows.refused |= refused;
+            } else {
+                rows.lost = true;
+            }
+        }
         fn record_follows_from(&self, _span: &tracing::span::Id, _follows: &tracing::span::Id) {}
-        fn event(&self, _event: &tracing::Event<'_>) {}
-        fn enter(&self, _span: &tracing::span::Id) {}
-        fn exit(&self, _span: &tracing::span::Id) {}
+        fn event(&self, _event: &tracing::Event<'_>) {
+            self.0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .lost = true;
+        }
+
+        fn enter(&self, span: &tracing::span::Id) {
+            self.0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .active
+                .push(span.into_u64());
+        }
+
+        fn exit(&self, span: &tracing::span::Id) {
+            let mut rows = self
+                .0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if rows.active.pop() != Some(span.into_u64()) {
+                rows.lost = true;
+            }
+        }
+
+        fn try_close(&self, id: tracing::span::Id) -> bool {
+            self.0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .spans
+                .remove(&id.into_u64());
+            true
+        }
     }
 
     /// Four corners retain row identity in both binary formats.
@@ -3678,9 +3949,9 @@ mod tests {
         )?;
         assert_eq!(prepared.checked()[0].len(), 4);
         let (expected_work, expected_bytes) = if std::mem::size_of::<P>() == 4 {
-            (149_833_113, 16_368)
+            (149_805_559, 16_368)
         } else {
-            (25_574_337_800, 16_728)
+            (25_574_310_507, 16_728)
         };
         assert_eq!(measured.usage().work, expected_work);
         assert_eq!(prepared.direct_bytes(), expected_bytes);
@@ -3759,14 +4030,100 @@ mod tests {
             tracing::subscriber::NoSubscriber::default(),
             run,
         )?;
-        let observed = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let observed = std::sync::Arc::new(std::sync::Mutex::new(ObservedCorners::default()));
         let enabled = crate::observer_dispatch::with_observer(
             RectangleObserver(std::sync::Arc::clone(&observed)),
             run,
         )?;
         assert_eq!(enabled, disabled);
-        assert!(observed.load(std::sync::atomic::Ordering::Relaxed) > 0);
+        let observation = observed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert!(observation.joined && !observation.lost && observation.active.is_empty());
+        drop(observation);
+        let refused = || -> TestResult<(BudgetKind, u64)> {
+            let mut limits = native_budget()?.limits().clone();
+            limits.work = expected_work - 1;
+            let mut ledger = Budget::new(limits)?;
+            let Err(PhaseCorrespondenceError::Algebra(fault)) = CheckedPhasePreparation::new(
+                Rc::clone(authority),
+                request()?,
+                &arithmetic,
+                &mut ledger,
+            ) else {
+                return Err("missing phase Work refusal".into());
+            };
+            let FaultKind::Exhausted { budget: kind, .. } = fault.kind else {
+                return Err("wrong phase refusal".into());
+            };
+            Ok((kind, ledger.usage().work))
+        };
+        let plain = crate::observer_dispatch::with_observer(
+            tracing::subscriber::NoSubscriber::default(),
+            refused,
+        )?;
+        let traced = crate::observer_dispatch::with_observer(
+            RectangleObserver(std::sync::Arc::clone(&observed)),
+            refused,
+        )?;
+        assert_eq!(plain, traced);
+        assert_eq!(plain.0, BudgetKind::Work);
+        let receipt = observed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert!(receipt.refused && !receipt.lost && receipt.active.is_empty());
+        drop(receipt);
         Ok(())
+    }
+
+    /// Check native admission independently of exact children and Pi import.
+    fn admit_native_control<P: Scalar>(
+        cas: &Cas,
+        bound: &CheckedPhaseMeaning,
+        request: PhaseNativeRequest<'_, P>,
+        pi_budget: &mut PiBudget,
+    ) -> TestResult<super::CheckedPhaseNativeRow> {
+        let bits = match P::PRECISION {
+            nrz_scalar::Precision::F32 => 24,
+            nrz_scalar::Precision::F64 => 53,
+        };
+        let Statement::PhaseArgument(evidence) = &bound.argument().judgment().statement else {
+            return Err("missing checked phase argument".into());
+        };
+        let expected = 1 + bits + 2 + 3 + u64::try_from(evidence.charts.len())?;
+        let mut limits = native_budget()?.limits().clone();
+        limits.work = expected - 1;
+        let mut short = Budget::new(limits)?;
+        let prior = pi_budget.usage().work;
+
+        assert!(
+            bound
+                .authenticate_native(cas, request, pi_budget, &mut short)
+                .is_err()
+        );
+        assert_eq!(short.usage().work, 1);
+        assert_eq!(pi_budget.usage().work, prior);
+        let mut measured = native_budget()?;
+        let native = bound.authenticate_native(cas, request, pi_budget, &mut measured)?;
+        assert!(measured.usage().work >= expected);
+        let half_import = pi_budget.usage().work - prior;
+        assert!(half_import > 0);
+        let mut exact_limits = native_budget()?.limits().clone();
+        exact_limits.work = measured.usage().work;
+        let mut exact = Budget::new(exact_limits.clone())?;
+        bound.authenticate_native(cas, request, pi_budget, &mut exact)?;
+        assert_eq!(exact.usage().work, measured.usage().work);
+        assert_eq!(pi_budget.usage().work - prior, 2 * half_import);
+        exact_limits.work -= 1;
+        let mut adjacent = Budget::new(exact_limits)?;
+        assert!(
+            bound
+                .authenticate_native(cas, request, pi_budget, &mut adjacent)
+                .is_err()
+        );
+        assert!(adjacent.usage().work >= expected);
+        assert_eq!(pi_budget.usage().work - prior, 3 * half_import);
+        Ok(native)
     }
 
     /// Both sealed binary formats bind one actual row and refuse an absent sign.
@@ -3800,20 +4157,16 @@ mod tests {
         let program = PhaseChartProgram::new(&row, &coefficients, pi, &arithmetic, &mut pi_budget)?;
         let a = Enclosure::singleton(Finite::new(P::from_u8(3))?);
         let b = Enclosure::singleton(Finite::new(P::from_u8(4))?);
-        let native = bound.authenticate_native(
-            cas,
-            PhaseNativeRequest {
-                chart,
-                program: &program,
-                pi,
-                a,
-                b,
-                row_sign: None,
-                arithmetic: &arithmetic,
-            },
-            &mut pi_budget,
-            &mut native_budget()?,
-        )?;
+        let request = PhaseNativeRequest {
+            chart,
+            program: &program,
+            pi,
+            a,
+            b,
+            row_sign: None,
+            arithmetic: &arithmetic,
+        };
+        let native = admit_native_control(cas, bound, request, &mut pi_budget)?;
         assert_eq!(native.chart(), PhaseChart::PositiveReal);
         assert_eq!(native.meaning().consumer(), PhaseConsumer::Oscillation);
         assert!(
@@ -3915,7 +4268,13 @@ mod tests {
             &mut measured,
         )?;
         let exact_work = measured.usage().work;
-        assert!(exact_work > 1);
+        assert_eq!(
+            exact_work,
+            match P::PRECISION {
+                nrz_scalar::Precision::F32 => 38_255_971,
+                nrz_scalar::Precision::F64 => 6_333_868_794,
+            }
+        );
         assert_eq!(prepared.direct_bytes(), expected_bytes);
         assert!(!prepared.is_conditional());
         let mut limits = native_budget()?.limits().clone();
@@ -3945,6 +4304,7 @@ mod tests {
         let mut measured_check = native_budget()?;
         prepared.check_expected(authority, meaning, &arithmetic, &mut measured_check)?;
         let mut check_limits = native_budget()?.limits().clone();
+        assert_eq!(measured_check.usage().work, 1_908);
         check_limits.work = measured_check.usage().work - 1;
         assert!(
             prepared
@@ -4401,6 +4761,7 @@ mod tests {
         );
         assert_eq!(authority.cover().charts().len(), 1);
         let exact_work = measured_authority.usage().work;
+        assert_eq!(exact_work, 1_927);
         let mut one_below_limits = native_budget()?.limits().clone();
         one_below_limits.work = exact_work;
         let mut exact = Budget::new(one_below_limits.clone())?;

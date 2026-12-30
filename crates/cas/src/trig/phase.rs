@@ -119,6 +119,15 @@ impl PhaseCoveredChart {
     }
 }
 
+/// Mirror the admitted chart and proof inventories before reading members.
+fn observe_cover(charts: usize, arity: u64, proofs: usize) {
+    tracing::event!(name: "nrz.layout", target: "nrz::work", tracing::Level::TRACE,
+        family = "cas.phase", operation = "chart cover", tariff_revision = 1_u64,
+        phase = "intake", action = "admit", count = charts, unit = "records",
+        source = arity, proofs,
+        outcome = "completed", complete = true, loss = false);
+}
+
 /// Move only the already checked chart identities and proof roots into a cover.
 fn covered_chart_root(chart: &CheckedPhaseChart) -> PhaseCoveredChart {
     PhaseCoveredChart {
@@ -228,14 +237,16 @@ impl CheckedPhaseCover {
         nonzero: &CheckedPhaseNonzero,
         budget: &mut Budget,
     ) -> Result<(), Fault> {
-        budget.work(1, COVER_AT)?;
-        if self.source != nonzero.domain.source
-            || self.context != nonzero.domain.context
-            || self.domain != nonzero.domain.domain
-        {
-            return Err(Fault::invalid(InvalidCode::PhaseChartMismatch, COVER_AT));
-        }
-        Ok(())
+        budget.with_work_phase("cas.phase", "check_nonzero", |budget| {
+            budget.work(1, COVER_AT)?;
+            if self.source != nonzero.domain.source
+                || self.context != nonzero.domain.context
+                || self.domain != nonzero.domain.domain
+            {
+                return Err(Fault::invalid(InvalidCode::PhaseChartMismatch, COVER_AT));
+            }
+            Ok(())
+        })
     }
 }
 
@@ -247,6 +258,10 @@ impl CheckedPhaseCover {
 /// Each supplied theorem is checked in the same store and original context.
 /// # Errors
 /// Refuses missing, repeated, unordered, foreign or mismatched chart evidence.
+#[expect(
+    clippy::too_many_lines,
+    reason = "the chart, cover, subset and disjoint checks share a single ordered admission"
+)]
 pub fn check_phase_chart_cover(
     cas: &Cas,
     source: &CheckedPhaseSource,
@@ -255,104 +270,109 @@ pub fn check_phase_chart_cover(
     evidence: PhaseCoverEvidence<'_>,
     budget: &mut Budget,
 ) -> Result<CheckedPhaseCover, Fault> {
-    let PhaseCoverEvidence {
-        charts,
-        cover,
-        subsets,
-        disjoint,
-    } = evidence;
-    budget.work(1, COVER_AT)?;
-    let pairs = charts.len().saturating_mul(charts.len().saturating_sub(1)) / 2;
-    if charts.is_empty()
-        || charts.len() > 6
-        || subsets.len() != charts.len()
-        || disjoint.len() != pairs
-    {
-        return Err(Fault::invalid(InvalidCode::PhaseChartMismatch, COVER_AT));
-    }
-    let header = cas.context_header(context, budget)?;
-    if cas.admissible_region(context, budget)? != *domain {
-        return Err(Fault::invalid(InvalidCode::PhaseChartMismatch, COVER_AT));
-    }
-    let mut regions = Vec::new();
-    regions
-        .try_reserve_exact(charts.len())
-        .map_err(|_| Fault::allocation(COVER_AT))?;
-    let mut chart_roots = Vec::new();
-    chart_roots
-        .try_reserve_exact(charts.len())
-        .map_err(|_| Fault::allocation(COVER_AT))?;
-    let mut previous = None;
-    for chart in charts {
-        if previous.is_some_and(|last| chart.chart <= last)
-            || chart.source != *source.source()
-            || cas.context_header(&chart.context, budget)? != header
+    budget.with_work_phase("cas.phase", "check_phase_chart_cover", |budget| {
+        let PhaseCoverEvidence {
+            charts,
+            cover,
+            subsets,
+            disjoint,
+        } = evidence;
+        budget.work(1, COVER_AT)?;
+        if !(1..=6).contains(&charts.len()) {
+            return Err(Fault::invalid(InvalidCode::PhaseChartMismatch, COVER_AT));
+        }
+        let pairs = charts.len() * (charts.len() - 1) / 2;
+        if subsets.len() != charts.len() || disjoint.len() != pairs {
+            return Err(Fault::invalid(InvalidCode::PhaseChartMismatch, COVER_AT));
+        }
+        let records = u64::try_from(charts.len() + subsets.len() + disjoint.len())
+            .map_err(|_| Fault::capacity(BudgetKind::Work, COVER_AT))?;
+        budget.work(source.source().arity() + records, COVER_AT)?;
+        observe_cover(
+            charts.len(),
+            source.source().arity(),
+            subsets.len() + disjoint.len(),
+        );
+        let header = cas.context_header(context, budget)?;
+        if cas.admissible_region(context, budget)? != *domain {
+            return Err(Fault::invalid(InvalidCode::PhaseChartMismatch, COVER_AT));
+        }
+        let mut regions = Vec::new();
+        regions
+            .try_reserve_exact(charts.len())
+            .map_err(|_| Fault::allocation(COVER_AT))?;
+        let mut chart_roots = Vec::new();
+        chart_roots
+            .try_reserve_exact(charts.len())
+            .map_err(|_| Fault::allocation(COVER_AT))?;
+        let mut previous = None;
+        for chart in charts {
+            if previous.is_some_and(|last| chart.chart <= last)
+                || chart.source != *source.source()
+                || cas.context_header(&chart.context, budget)? != header
+            {
+                return Err(Fault::invalid(InvalidCode::PhaseChartMismatch, COVER_AT));
+            }
+            chart.check_expected(cas, source, &chart.context, chart.chart, budget)?;
+            chart_hypotheses_in_cover(cas, chart, context, budget)?;
+            regions.push(cas.admissible_region(&chart.context, budget)?);
+            chart_roots.push(covered_chart_root(chart));
+            previous = Some(chart.chart);
+        }
+        cas.checked(cover.proof(), budget)?;
+        let Statement::Cover {
+            domain: proved,
+            members,
+        } = &cover.judgment().statement
+        else {
+            return Err(Fault::invalid(InvalidCode::PhaseChartMismatch, COVER_AT));
+        };
+        if cover.judgment().context != *context
+            || proved != domain
+            || members.len() != regions.len()
+            || !members.iter().all(|member| regions.contains(member))
+            || !regions.iter().all(|region| members.contains(region))
         {
             return Err(Fault::invalid(InvalidCode::PhaseChartMismatch, COVER_AT));
         }
-        chart.check_expected(cas, source, &chart.context, chart.chart, budget)?;
-        chart_hypotheses_in_cover(cas, chart, context, budget)?;
-        regions.push(cas.admissible_region(&chart.context, budget)?);
-        chart_roots.push(covered_chart_root(chart));
-        previous = Some(chart.chart);
-    }
-    cas.checked(cover.proof(), budget)?;
-    let Statement::Cover {
-        domain: proved,
-        members,
-    } = &cover.judgment().statement
-    else {
-        return Err(Fault::invalid(InvalidCode::PhaseChartMismatch, COVER_AT));
-    };
-    if cover.judgment().context != *context
-        || proved != domain
-        || members.len() != regions.len()
-        || !members.iter().all(|member| regions.contains(member))
-        || !regions.iter().all(|region| members.contains(region))
-    {
-        return Err(Fault::invalid(InvalidCode::PhaseChartMismatch, COVER_AT));
-    }
-    let subset_proofs = checked_phase_subsets(cas, context, domain, &regions, subsets, budget)?;
-    let mut proofs = Vec::new();
-    proofs
-        .try_reserve_exact(pairs)
-        .map_err(|_| Fault::allocation(COVER_AT))?;
-    let mut witnesses = disjoint.iter();
-    for (index, left) in regions.iter().enumerate() {
-        for right in regions.iter().skip(index + 1) {
-            let witness = witnesses
-                .next()
-                .ok_or_else(|| Fault::invalid(InvalidCode::PhaseChartMismatch, COVER_AT))?;
-            cas.checked(witness.proof(), budget)?;
-            let expected = matches!(&witness.judgment().statement,
-                Statement::Disjoint { left: proved_left, right: proved_right }
-                if proved_left == left && proved_right == right);
-            if witness.judgment().context != *context || !expected {
-                return Err(Fault::invalid(InvalidCode::PhaseChartMismatch, COVER_AT));
+        let subset_proofs = checked_phase_subsets(cas, context, domain, &regions, subsets, budget)?;
+        let mut proofs = Vec::new();
+        proofs
+            .try_reserve_exact(pairs)
+            .map_err(|_| Fault::allocation(COVER_AT))?;
+        let mut witnesses = disjoint.iter();
+        for (index, left) in regions.iter().enumerate() {
+            for right in regions.iter().skip(index + 1) {
+                let witness = witnesses
+                    .next()
+                    .ok_or_else(|| Fault::invalid(InvalidCode::PhaseChartMismatch, COVER_AT))?;
+                cas.checked(witness.proof(), budget)?;
+                let expected = matches!(&witness.judgment().statement,
+                    Statement::Disjoint { left: proved_left, right: proved_right }
+                    if proved_left == left && proved_right == right);
+                if witness.judgment().context != *context || !expected {
+                    return Err(Fault::invalid(InvalidCode::PhaseChartMismatch, COVER_AT));
+                }
+                proofs.push(witness.proof().clone());
             }
-            proofs.push(witness.proof().clone());
         }
-    }
-    let bytes = phase_cover_bytes(
-        chart_roots.len(),
-        regions.len(),
-        subset_proofs.len(),
-        proofs.len(),
-    );
-    budget.work(
-        bytes.saturating_add(2 * (2 * charts.len() + pairs + 3) as u64),
-        COVER_AT,
-    )?;
-    budget.check(BudgetKind::OutputBytes, bytes, COVER_AT)?;
-    Ok(CheckedPhaseCover {
-        source: source.source().clone(),
-        context: context.clone(),
-        domain: domain.clone(),
-        charts: chart_roots,
-        regions,
-        cover_proof: cover.proof().clone(),
-        subset_proofs,
-        disjoint_proofs: proofs,
+        let bytes = phase_cover_bytes(
+            chart_roots.len(),
+            regions.len(),
+            subset_proofs.len(),
+            proofs.len(),
+        );
+        budget.check(BudgetKind::OutputBytes, bytes, COVER_AT)?;
+        Ok(CheckedPhaseCover {
+            source: source.source().clone(),
+            context: context.clone(),
+            domain: domain.clone(),
+            charts: chart_roots,
+            regions,
+            cover_proof: cover.proof().clone(),
+            subset_proofs,
+            disjoint_proofs: proofs,
+        })
     })
 }
 
@@ -463,23 +483,25 @@ impl CheckedPhaseChart {
         b_sign: &VerifiedWitness,
         budget: &mut Budget,
     ) -> Result<(), Fault> {
-        budget.work(1, CHART_AT)?;
-        if self.source != *source.source()
-            || self.context != *context
-            || self.chart != PhaseChart::PositiveReal
-        {
-            return Err(Fault::invalid(InvalidCode::PhaseChartMismatch, CHART_AT));
-        }
-        let b = match source.source() {
-            PhaseSource::RealPair { b, .. } | PhaseSource::ComplexTarget { b, .. } => b,
-        };
-        let expected = match premise {
-            PhaseRowPremise::PositiveRealAxis => RealSignConclusion::Zero,
-            PhaseRowPremise::PositiveBDenominator => RealSignConclusion::Positive,
-            PhaseRowPremise::NegativeBDenominator => RealSignConclusion::Negative,
-        };
-        let region = cas.admissible_region(context, budget)?;
-        chart_sign(cas, b_sign, context, &region, b, expected, budget)
+        budget.with_work_phase("cas.phase", "check_row_premise", |budget| {
+            budget.work(1, CHART_AT)?;
+            if self.source != *source.source()
+                || self.context != *context
+                || self.chart != PhaseChart::PositiveReal
+            {
+                return Err(Fault::invalid(InvalidCode::PhaseChartMismatch, CHART_AT));
+            }
+            let b = match source.source() {
+                PhaseSource::RealPair { b, .. } | PhaseSource::ComplexTarget { b, .. } => b,
+            };
+            let expected = match premise {
+                PhaseRowPremise::PositiveRealAxis => RealSignConclusion::Zero,
+                PhaseRowPremise::PositiveBDenominator => RealSignConclusion::Positive,
+                PhaseRowPremise::NegativeBDenominator => RealSignConclusion::Negative,
+            };
+            let region = cas.admissible_region(context, budget)?;
+            chart_sign(cas, b_sign, context, &region, b, expected, budget)
+        })
     }
 
     /// Check a row sign transported from a pure Real expression to Complex b.
@@ -500,26 +522,28 @@ impl CheckedPhaseChart {
         equality: &VerifiedWitness,
         budget: &mut Budget,
     ) -> Result<(), Fault> {
-        budget.work(5, CHART_AT)?;
-        if self.source != *source.source()
-            || self.context != *context
-            || self.chart != PhaseChart::PositiveReal
-        {
-            return Err(Fault::invalid(InvalidCode::PhaseChartMismatch, CHART_AT));
-        }
-        let PhaseSource::ComplexTarget { b, .. } = source.source() else {
-            return Err(Fault::invalid(InvalidCode::PhaseChartMismatch, CHART_AT));
-        };
-        let expected = match premise {
-            PhaseRowPremise::PositiveRealAxis => RealSignConclusion::Zero,
-            PhaseRowPremise::PositiveBDenominator => RealSignConclusion::Positive,
-            PhaseRowPremise::NegativeBDenominator => RealSignConclusion::Negative,
-        };
-        let region = cas
-            .admissible_region(context, budget)
-            .map_err(chart_fault)?;
-        transported_chart_sign(cas, b_sign, equality, context, &region, b, expected, budget)
-            .map_err(chart_fault)
+        budget.with_work_phase("cas.phase", "check_row_premise_with_equality", |budget| {
+            budget.work(1, CHART_AT)?;
+            if self.source != *source.source()
+                || self.context != *context
+                || self.chart != PhaseChart::PositiveReal
+            {
+                return Err(Fault::invalid(InvalidCode::PhaseChartMismatch, CHART_AT));
+            }
+            let PhaseSource::ComplexTarget { b, .. } = source.source() else {
+                return Err(Fault::invalid(InvalidCode::PhaseChartMismatch, CHART_AT));
+            };
+            let expected = match premise {
+                PhaseRowPremise::PositiveRealAxis => RealSignConclusion::Zero,
+                PhaseRowPremise::PositiveBDenominator => RealSignConclusion::Positive,
+                PhaseRowPremise::NegativeBDenominator => RealSignConclusion::Negative,
+            };
+            let region = cas
+                .admissible_region(context, budget)
+                .map_err(chart_fault)?;
+            transported_chart_sign(cas, b_sign, equality, context, &region, b, expected, budget)
+                .map_err(chart_fault)
+        })
     }
 
     /// Recheck the retained proofs against one expected original chart.
@@ -533,22 +557,32 @@ impl CheckedPhaseChart {
         chart: PhaseChart,
         budget: &mut Budget,
     ) -> Result<(), Fault> {
-        budget.work(1, CHART_AT)?;
-        if self.source != *expected.source() || self.context != *context || self.chart != chart {
-            return Err(Fault::invalid(InvalidCode::PhaseChartMismatch, CHART_AT));
-        }
-        check_phase_chart_signs_inner(
-            cas,
-            expected,
-            context,
-            chart,
-            self.a_sign.as_ref(),
-            self.a_equality.as_ref(),
-            self.b_sign.as_ref(),
-            self.b_equality.as_ref(),
-            budget,
-        )?;
-        Ok(())
+        budget.with_work_phase("cas.phase", "check_expected_chart", |budget| {
+            budget.work(1, CHART_AT)?;
+            let retained = u64::from(self.a_sign.is_some())
+                + u64::from(self.b_sign.is_some())
+                + u64::from(self.a_equality.is_some())
+                + u64::from(self.b_equality.is_some());
+            budget.work(retained, CHART_AT)?;
+            if self.source != *expected.source() || self.context != *context || self.chart != chart
+            {
+                return Err(Fault::invalid(InvalidCode::PhaseChartMismatch, CHART_AT));
+            }
+            budget.work(1, CHART_AT)?;
+            budget.work(expected.source().arity() + retained, CHART_AT)?;
+            check_phase_chart_signs_inner(
+                cas,
+                expected,
+                context,
+                chart,
+                self.a_sign.as_ref(),
+                self.a_equality.as_ref(),
+                self.b_sign.as_ref(),
+                self.b_equality.as_ref(),
+                budget,
+            )?;
+            Ok(())
+        })
     }
 }
 
@@ -623,21 +657,19 @@ impl CheckedPhaseDomain {
         guards: PhaseSourceGuards<'_>,
         budget: &mut Budget,
     ) -> Result<(), Fault> {
-        let copied_proofs = match &guards {
-            PhaseSourceGuards::RealPair { .. } => 2,
-            PhaseSourceGuards::ComplexTarget { .. } => 3,
-        };
-        budget.work(1 + 2 * copied_proofs, DOMAIN_AT)?;
-        let expected = domain_proofs(&guards);
-        if self.source != *source.source()
-            || self.context != *context
-            || self.domain != *domain
-            || self.proofs != expected
-        {
-            return Err(Fault::invalid(InvalidCode::PhaseDomainMismatch, DOMAIN_AT));
-        }
-        check_phase_source_domain(cas, source, context, domain, guards, budget)?;
-        Ok(())
+        budget.with_work_phase("cas.phase", "check_expected_domain", |budget| {
+            budget.work(1, DOMAIN_AT)?;
+            let expected = domain_proofs(&guards);
+            if self.source != *source.source()
+                || self.context != *context
+                || self.domain != *domain
+                || self.proofs != expected
+            {
+                return Err(Fault::invalid(InvalidCode::PhaseDomainMismatch, DOMAIN_AT));
+            }
+            check_phase_source_domain(cas, source, context, domain, guards, budget)?;
+            Ok(())
+        })
     }
 }
 
@@ -676,6 +708,16 @@ pub enum PhaseSource {
     },
 }
 
+impl PhaseSource {
+    /// Number of original expressions named by this source.
+    const fn arity(&self) -> u64 {
+        match self {
+            Self::RealPair { .. } => 2,
+            Self::ComplexTarget { .. } => 3,
+        }
+    }
+}
+
 /// Checked source shape, before nonzero, chart and inverse premises are checked.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CheckedPhaseSource {
@@ -702,12 +744,14 @@ impl CheckedPhaseSource {
         expected: &PhaseSource,
         budget: &mut Budget,
     ) -> Result<(), Fault> {
-        budget.work(1, SOURCE_AT)?;
-        if expected != &self.source {
-            return Err(Fault::invalid(InvalidCode::PhaseSourceMismatch, SOURCE_AT));
-        }
-        check_phase_source(cas, expected.clone(), budget)?;
-        Ok(())
+        budget.with_work_phase("cas.phase", "check_expected_source", |budget| {
+            budget.work(1, SOURCE_AT)?;
+            if expected != &self.source {
+                return Err(Fault::invalid(InvalidCode::PhaseSourceMismatch, SOURCE_AT));
+            }
+            check_phase_source(cas, expected.clone(), budget)?;
+            Ok(())
+        })
     }
 }
 
@@ -723,44 +767,47 @@ pub fn check_phase_source(
     source: PhaseSource,
     budget: &mut Budget,
 ) -> Result<CheckedPhaseSource, Fault> {
-    budget.work(1, SOURCE_AT)?;
-    let (a, b, target) = match &source {
-        PhaseSource::RealPair { a, b } => (a, b, None),
-        PhaseSource::ComplexTarget { target, a, b } => (a, b, Some(target)),
-    };
-    let a_id = cas.checked(a, budget)?;
-    let b_id = cas.checked(b, budget)?;
-    let a_value = cas.state.expression(a_id, budget)?;
-    let b_value = cas.state.expression(b_id, budget)?;
-    let real = Sort::Value(AtomicSort::Scalar(Field::Real));
-    let same_coordinate = a_value.sort == real
-        && b_value.sort == real
-        && a_value.header == b_value.header
-        && a_value.scope == b_value.scope
-        && a_value.ambient == b_value.ambient
-        && a_value.layer == b_value.layer
-        && a_value.space.is_none()
-        && b_value.space.is_none();
-    if !same_coordinate {
-        return Err(Fault::invalid(InvalidCode::PhaseSourceMismatch, SOURCE_AT));
-    }
-    if let Some(target) = target {
-        let target_id = cas.checked(target, budget)?;
-        let value = cas.state.expression(target_id, budget)?;
-        let correct_target = value.sort == Sort::Value(AtomicSort::Scalar(Field::Complex))
-            && value.header == a_value.header
-            && value.scope == a_value.scope
-            && value.layer == a_value.layer
-            && value.space.is_none();
-        let exact_projections = a_value.operator == Operator::RealPart
-            && b_value.operator == Operator::ImagPart
-            && a_value.operands.as_slice() == [target_id]
-            && b_value.operands.as_slice() == [target_id];
-        if !correct_target || !exact_projections {
+    budget.with_work_phase("cas.phase", "check_phase_source", |budget| {
+        budget.work(1, SOURCE_AT)?;
+        budget.work(source.arity(), SOURCE_AT)?;
+        let (a, b, target) = match &source {
+            PhaseSource::RealPair { a, b } => (a, b, None),
+            PhaseSource::ComplexTarget { target, a, b } => (a, b, Some(target)),
+        };
+        let a_id = cas.checked(a, budget)?;
+        let b_id = cas.checked(b, budget)?;
+        let a_value = cas.state.expression(a_id, budget)?;
+        let b_value = cas.state.expression(b_id, budget)?;
+        let real = Sort::Value(AtomicSort::Scalar(Field::Real));
+        let same_coordinate = a_value.sort == real
+            && b_value.sort == real
+            && a_value.header == b_value.header
+            && a_value.scope == b_value.scope
+            && a_value.ambient == b_value.ambient
+            && a_value.layer == b_value.layer
+            && a_value.space.is_none()
+            && b_value.space.is_none();
+        if !same_coordinate {
             return Err(Fault::invalid(InvalidCode::PhaseSourceMismatch, SOURCE_AT));
         }
-    }
-    Ok(CheckedPhaseSource { source })
+        if let Some(target) = target {
+            let target_id = cas.checked(target, budget)?;
+            let value = cas.state.expression(target_id, budget)?;
+            let correct_target = value.sort == Sort::Value(AtomicSort::Scalar(Field::Complex))
+                && value.header == a_value.header
+                && value.scope == a_value.scope
+                && value.layer == a_value.layer
+                && value.space.is_none();
+            let exact_projections = a_value.operator == Operator::RealPart
+                && b_value.operator == Operator::ImagPart
+                && a_value.operands.as_slice() == [target_id]
+                && b_value.operands.as_slice() == [target_id];
+            if !correct_target || !exact_projections {
+                return Err(Fault::invalid(InvalidCode::PhaseSourceMismatch, SOURCE_AT));
+            }
+        }
+        Ok(CheckedPhaseSource { source })
+    })
 }
 
 /// Match one sealed Defined theorem to its exact original expression and domain.
@@ -772,7 +819,6 @@ fn source_defined(
     witness: &VerifiedWitness,
     budget: &mut Budget,
 ) -> Result<(), Fault> {
-    budget.work(1, DOMAIN_AT)?;
     cas.checked(witness.proof(), budget)?;
     if witness.judgment().context != *context {
         return Err(Fault::invalid(InvalidCode::PhaseDomainMismatch, DOMAIN_AT));
@@ -798,55 +844,50 @@ pub fn check_phase_source_domain(
     guards: PhaseSourceGuards<'_>,
     budget: &mut Budget,
 ) -> Result<CheckedPhaseDomain, Fault> {
-    budget.work(1, DOMAIN_AT)?;
-    check_phase_source(cas, source.source().clone(), budget)?;
-    let (a, b) = match source.source() {
-        PhaseSource::RealPair { a, b } | PhaseSource::ComplexTarget { a, b, .. } => (a, b),
-    };
-    if cas.context_header(context, budget)? != cas.expression_header(a, budget)? {
-        return Err(Fault::invalid(InvalidCode::PhaseDomainMismatch, DOMAIN_AT));
-    }
-    if *domain != cas.admissible_region(context, budget)? {
-        return Err(Fault::invalid(InvalidCode::PhaseDomainMismatch, DOMAIN_AT));
-    }
-    match (source.source(), &guards) {
-        (PhaseSource::RealPair { .. }, PhaseSourceGuards::RealPair { a: ga, b: gb }) => {
-            source_defined(cas, a, context, domain, ga, budget)?;
-            source_defined(cas, b, context, domain, gb, budget)?;
+    budget.with_work_phase("cas.phase", "check_phase_source_domain", |budget| {
+        budget.work(1, DOMAIN_AT)?;
+        budget.work(source.source().arity(), DOMAIN_AT)?;
+        check_phase_source(cas, source.source().clone(), budget)?;
+        let (a, b) = match source.source() {
+            PhaseSource::RealPair { a, b } | PhaseSource::ComplexTarget { a, b, .. } => (a, b),
+        };
+        if cas.context_header(context, budget)? != cas.expression_header(a, budget)? {
+            return Err(Fault::invalid(InvalidCode::PhaseDomainMismatch, DOMAIN_AT));
         }
-        (
-            PhaseSource::ComplexTarget { target, .. },
-            PhaseSourceGuards::ComplexTarget {
-                target: gt,
-                a: ga,
-                b: gb,
-            },
-        ) => {
-            source_defined(cas, target, context, domain, gt, budget)?;
-            source_defined(cas, a, context, domain, ga, budget)?;
-            source_defined(cas, b, context, domain, gb, budget)?;
+        if *domain != cas.admissible_region(context, budget)? {
+            return Err(Fault::invalid(InvalidCode::PhaseDomainMismatch, DOMAIN_AT));
         }
-        _ => return Err(Fault::invalid(InvalidCode::PhaseDomainMismatch, DOMAIN_AT)),
-    }
-    let edges = match source.source() {
-        PhaseSource::RealPair { .. } => 6,
-        PhaseSource::ComplexTarget { .. } => 8,
-    };
-    budget.work(
-        size_of::<CheckedPhaseDomain>() as u64 + 2 * edges,
-        DOMAIN_AT,
-    )?;
-    budget.check(
-        BudgetKind::OutputBytes,
-        size_of::<CheckedPhaseDomain>() as u64,
-        DOMAIN_AT,
-    )?;
-    let proofs = domain_proofs(&guards);
-    Ok(CheckedPhaseDomain {
-        source: source.source().clone(),
-        context: context.clone(),
-        domain: domain.clone(),
-        proofs,
+        match (source.source(), &guards) {
+            (PhaseSource::RealPair { .. }, PhaseSourceGuards::RealPair { a: ga, b: gb }) => {
+                source_defined(cas, a, context, domain, ga, budget)?;
+                source_defined(cas, b, context, domain, gb, budget)?;
+            }
+            (
+                PhaseSource::ComplexTarget { target, .. },
+                PhaseSourceGuards::ComplexTarget {
+                    target: gt,
+                    a: ga,
+                    b: gb,
+                },
+            ) => {
+                source_defined(cas, target, context, domain, gt, budget)?;
+                source_defined(cas, a, context, domain, ga, budget)?;
+                source_defined(cas, b, context, domain, gb, budget)?;
+            }
+            _ => return Err(Fault::invalid(InvalidCode::PhaseDomainMismatch, DOMAIN_AT)),
+        }
+        budget.check(
+            BudgetKind::OutputBytes,
+            size_of::<CheckedPhaseDomain>() as u64,
+            DOMAIN_AT,
+        )?;
+        let proofs = domain_proofs(&guards);
+        Ok(CheckedPhaseDomain {
+            source: source.source().clone(),
+            context: context.clone(),
+            domain: domain.clone(),
+            proofs,
+        })
     })
 }
 
@@ -907,26 +948,24 @@ pub fn check_phase_nonzero(
     normalization: &CheckedPhaseNormalization,
     budget: &mut Budget,
 ) -> Result<CheckedPhaseNonzero, Fault> {
-    budget.work(1, NORMAL_AT)?;
-    if domain.source != normalization.source
-        || domain.context != normalization.context
-        || domain.domain != normalization.domain
-    {
-        return Err(Fault::invalid(
-            InvalidCode::PhaseNormalizationMismatch,
-            NORMAL_AT,
-        ));
-    }
-    let bytes = u64::try_from(size_of::<CheckedPhaseNonzero>()).unwrap_or(u64::MAX);
-    let edges = match &domain.source {
-        PhaseSource::RealPair { .. } => 13,
-        PhaseSource::ComplexTarget { .. } => 16,
-    };
-    budget.work(bytes.saturating_add(2 * edges), NORMAL_AT)?;
-    budget.check(BudgetKind::OutputBytes, bytes, NORMAL_AT)?;
-    Ok(CheckedPhaseNonzero {
-        domain: domain.clone(),
-        normalization: normalization.clone(),
+    budget.with_work_phase("cas.phase", "check_phase_nonzero", |budget| {
+        budget.work(1, NORMAL_AT)?;
+        budget.work(domain.source.arity(), NORMAL_AT)?;
+        if domain.source != normalization.source
+            || domain.context != normalization.context
+            || domain.domain != normalization.domain
+        {
+            return Err(Fault::invalid(
+                InvalidCode::PhaseNormalizationMismatch,
+                NORMAL_AT,
+            ));
+        }
+        let bytes = u64::try_from(size_of::<CheckedPhaseNonzero>()).unwrap_or(u64::MAX);
+        budget.check(BudgetKind::OutputBytes, bytes, NORMAL_AT)?;
+        Ok(CheckedPhaseNonzero {
+            domain: domain.clone(),
+            normalization: normalization.clone(),
+        })
     })
 }
 
@@ -990,7 +1029,6 @@ fn phase_square(
     operand: LogicalId,
     budget: &mut Budget,
 ) -> Result<bool, Fault> {
-    budget.work(1, NORMAL_AT)?;
     let value = cas.state.expression(candidate, budget)?;
     Ok(value.operator == Operator::IntegerPower(2) && value.operands.as_slice() == [operand])
 }
@@ -1005,7 +1043,6 @@ fn phase_normalizes(
     b_id: LogicalId,
     budget: &mut Budget,
 ) -> Result<bool, Fault> {
-    budget.work(1, NORMAL_AT)?;
     if !phase_square(cas, square_id, rho_id, budget)? {
         return Ok(false);
     }
@@ -1034,93 +1071,96 @@ pub fn check_phase_normalization(
     evidence: PhaseNormalizationEvidence<'_>,
     budget: &mut Budget,
 ) -> Result<CheckedPhaseNormalization, Fault> {
-    let PhaseNormalizationEvidence {
-        context,
-        domain,
-        rho,
-        positive,
-        equality,
-    } = evidence;
-    budget.work(1, NORMAL_AT)?;
-    check_phase_source(cas, source.source().clone(), budget)?;
-    let (a, b) = match source.source() {
-        PhaseSource::RealPair { a, b } | PhaseSource::ComplexTarget { a, b, .. } => (a, b),
-    };
-    let rho_id = cas.checked(rho, budget)?;
-    let a_id = cas.checked(a, budget)?;
-    let b_id = cas.checked(b, budget)?;
-    let rho_value = cas.state.expression(rho_id, budget)?;
-    let a_value = cas.state.expression(a_id, budget)?;
-    let coherent_root = rho_value.sort == Sort::Value(AtomicSort::Scalar(Field::Real))
-        && rho_value.header == a_value.header
-        && rho_value.scope == a_value.scope
-        && rho_value.ambient == a_value.ambient
-        && rho_value.layer == a_value.layer
-        && rho_value.space.is_none()
-        && cas.context_header(context, budget)? == cas.expression_header(a, budget)?;
-    if !coherent_root {
-        return Err(Fault::invalid(
-            InvalidCode::PhaseNormalizationMismatch,
-            NORMAL_AT,
-        ));
-    }
-    if *domain != cas.admissible_region(context, budget)? {
-        return Err(Fault::invalid(
-            InvalidCode::PhaseNormalizationMismatch,
-            NORMAL_AT,
-        ));
-    }
-    chart_sign(
-        cas,
-        positive,
-        context,
-        domain,
-        rho,
-        RealSignConclusion::Positive,
-        budget,
-    )?;
-    cas.checked(equality.proof(), budget)?;
-    if equality.judgment().context != *context {
-        return Err(Fault::invalid(
-            InvalidCode::PhaseNormalizationMismatch,
-            NORMAL_AT,
-        ));
-    }
-    let Statement::Equality {
-        left,
-        right,
-        domain: proved_domain,
-        domain_contract,
-    } = &equality.judgment().statement
-    else {
-        return Err(Fault::invalid(
-            InvalidCode::PhaseNormalizationMismatch,
-            NORMAL_AT,
-        ));
-    };
-    if proved_domain != domain || *domain_contract != DomainContract::DefinedAndEqual {
-        return Err(Fault::invalid(
-            InvalidCode::PhaseNormalizationMismatch,
-            NORMAL_AT,
-        ));
-    }
-    let left_id = cas.checked(left, budget)?;
-    let right_id = cas.checked(right, budget)?;
-    let direct = phase_normalizes(cas, left_id, right_id, rho_id, a_id, b_id, budget)?;
-    let reverse = phase_normalizes(cas, right_id, left_id, rho_id, a_id, b_id, budget)?;
-    if !direct && !reverse {
-        return Err(Fault::invalid(
-            InvalidCode::PhaseNormalizationMismatch,
-            NORMAL_AT,
-        ));
-    }
-    Ok(CheckedPhaseNormalization {
-        source: source.source().clone(),
-        rho: rho.clone(),
-        domain: domain.clone(),
-        context: context.clone(),
-        positive_proof: positive.proof().clone(),
-        equality_proof: equality.proof().clone(),
+    budget.with_work_phase("cas.phase", "check_phase_normalization", |budget| {
+        let PhaseNormalizationEvidence {
+            context,
+            domain,
+            rho,
+            positive,
+            equality,
+        } = evidence;
+        budget.work(1, NORMAL_AT)?;
+        budget.work(source.source().arity(), NORMAL_AT)?;
+        check_phase_source(cas, source.source().clone(), budget)?;
+        let (a, b) = match source.source() {
+            PhaseSource::RealPair { a, b } | PhaseSource::ComplexTarget { a, b, .. } => (a, b),
+        };
+        let rho_id = cas.checked(rho, budget)?;
+        let a_id = cas.checked(a, budget)?;
+        let b_id = cas.checked(b, budget)?;
+        let rho_value = cas.state.expression(rho_id, budget)?;
+        let a_value = cas.state.expression(a_id, budget)?;
+        let coherent_root = rho_value.sort == Sort::Value(AtomicSort::Scalar(Field::Real))
+            && rho_value.header == a_value.header
+            && rho_value.scope == a_value.scope
+            && rho_value.ambient == a_value.ambient
+            && rho_value.layer == a_value.layer
+            && rho_value.space.is_none()
+            && cas.context_header(context, budget)? == cas.expression_header(a, budget)?;
+        if !coherent_root {
+            return Err(Fault::invalid(
+                InvalidCode::PhaseNormalizationMismatch,
+                NORMAL_AT,
+            ));
+        }
+        if *domain != cas.admissible_region(context, budget)? {
+            return Err(Fault::invalid(
+                InvalidCode::PhaseNormalizationMismatch,
+                NORMAL_AT,
+            ));
+        }
+        chart_sign(
+            cas,
+            positive,
+            context,
+            domain,
+            rho,
+            RealSignConclusion::Positive,
+            budget,
+        )?;
+        cas.checked(equality.proof(), budget)?;
+        if equality.judgment().context != *context {
+            return Err(Fault::invalid(
+                InvalidCode::PhaseNormalizationMismatch,
+                NORMAL_AT,
+            ));
+        }
+        let Statement::Equality {
+            left,
+            right,
+            domain: proved_domain,
+            domain_contract,
+        } = &equality.judgment().statement
+        else {
+            return Err(Fault::invalid(
+                InvalidCode::PhaseNormalizationMismatch,
+                NORMAL_AT,
+            ));
+        };
+        if proved_domain != domain || *domain_contract != DomainContract::DefinedAndEqual {
+            return Err(Fault::invalid(
+                InvalidCode::PhaseNormalizationMismatch,
+                NORMAL_AT,
+            ));
+        }
+        let left_id = cas.checked(left, budget)?;
+        let right_id = cas.checked(right, budget)?;
+        let direct = phase_normalizes(cas, left_id, right_id, rho_id, a_id, b_id, budget)?;
+        let reverse = phase_normalizes(cas, right_id, left_id, rho_id, a_id, b_id, budget)?;
+        if !direct && !reverse {
+            return Err(Fault::invalid(
+                InvalidCode::PhaseNormalizationMismatch,
+                NORMAL_AT,
+            ));
+        }
+        Ok(CheckedPhaseNormalization {
+            source: source.source().clone(),
+            rho: rho.clone(),
+            domain: domain.clone(),
+            context: context.clone(),
+            positive_proof: positive.proof().clone(),
+            equality_proof: equality.proof().clone(),
+        })
     })
 }
 
@@ -1134,7 +1174,6 @@ fn chart_sign(
     expected: RealSignConclusion,
     budget: &mut Budget,
 ) -> Result<(), Fault> {
-    budget.work(1, CHART_AT)?;
     cas.checked(witness.proof(), budget)?;
     let Statement::Solve(value) = &witness.judgment().statement else {
         return Err(Fault::invalid(InvalidCode::PhaseChartMismatch, CHART_AT));
@@ -1225,9 +1264,16 @@ pub fn check_phase_chart_signs(
     b_sign: Option<&VerifiedWitness>,
     budget: &mut Budget,
 ) -> Result<CheckedPhaseChart, Fault> {
-    check_phase_chart_signs_inner(
-        cas, source, context, chart, a_sign, None, b_sign, None, budget,
-    )
+    budget.with_work_phase("cas.phase", "check_phase_chart_signs", |budget| {
+        budget.work(1, CHART_AT)?;
+        budget.work(
+            source.source().arity() + u64::from(a_sign.is_some()) + u64::from(b_sign.is_some()),
+            CHART_AT,
+        )?;
+        check_phase_chart_signs_inner(
+            cas, source, context, chart, a_sign, None, b_sign, None, budget,
+        )
+    })
 }
 
 /// Bind Complex projections to checked pure Real signs through exact equality.
@@ -1253,15 +1299,24 @@ pub fn check_phase_chart_signs_with_equalities(
     b_equality: Option<&VerifiedWitness>,
     budget: &mut Budget,
 ) -> Result<CheckedPhaseChart, Fault> {
-    let supplied = u64::from(a_equality.is_some()) + u64::from(b_equality.is_some());
-    budget.work(1 + 2 * supplied, CHART_AT)?;
-    if !matches!(source.source(), PhaseSource::ComplexTarget { .. }) {
-        return Err(Fault::invalid(InvalidCode::PhaseChartMismatch, CHART_AT));
-    }
-    check_phase_chart_signs_inner(
-        cas, source, context, chart, a_sign, a_equality, b_sign, b_equality, budget,
-    )
-    .map_err(chart_fault)
+    budget.with_work_phase("cas.phase", "transported chart signs", |budget| {
+        budget.work(1, CHART_AT)?;
+        if !matches!(source.source(), PhaseSource::ComplexTarget { .. }) {
+            return Err(Fault::invalid(InvalidCode::PhaseChartMismatch, CHART_AT));
+        }
+        budget.work(
+            source.source().arity()
+                + u64::from(a_sign.is_some())
+                + u64::from(b_sign.is_some())
+                + u64::from(a_equality.is_some())
+                + u64::from(b_equality.is_some()),
+            CHART_AT,
+        )?;
+        check_phase_chart_signs_inner(
+            cas, source, context, chart, a_sign, a_equality, b_sign, b_equality, budget,
+        )
+        .map_err(chart_fault)
+    })
 }
 
 /// Share exact chart checks between direct and transported sign routes.
@@ -1280,7 +1335,15 @@ fn check_phase_chart_signs_inner(
     b_equality: Option<&VerifiedWitness>,
     budget: &mut Budget,
 ) -> Result<CheckedPhaseChart, Fault> {
-    budget.work(1, CHART_AT)?;
+    let proofs = u64::from(a_sign.is_some())
+        + u64::from(b_sign.is_some())
+        + u64::from(a_equality.is_some())
+        + u64::from(b_equality.is_some());
+    tracing::event!(name: "nrz.layout", target: "nrz::work", tracing::Level::TRACE,
+        family = "cas.phase", operation = "chart signs", tariff_revision = 1_u64,
+        phase = "intake", action = "inspect", count = proofs, unit = "proof occurrences",
+        chart = ?chart, source = source.source().arity(),
+        outcome = "completed", complete = true, loss = false);
     check_phase_source(cas, source.source().clone(), budget)?;
     let (a, b) = match source.source() {
         PhaseSource::RealPair { a, b } | PhaseSource::ComplexTarget { a, b, .. } => (a, b),
@@ -1338,17 +1401,16 @@ fn check_phase_chart_signs_inner(
                 .ok()
                 .and_then(|length| length.checked_add(size_of::<VerifiedWitness>() as u64))
                 .and_then(|length| length.checked_add(2))
-                .ok_or_else(|| Fault::capacity(BudgetKind::Work, CHART_AT))?;
+                .ok_or_else(|| Fault::capacity(BudgetKind::OutputBytes, CHART_AT))?;
             total
                 .checked_add(bytes)
-                .ok_or_else(|| Fault::capacity(BudgetKind::Work, CHART_AT))
+                .ok_or_else(|| Fault::capacity(BudgetKind::OutputBytes, CHART_AT))
         })?;
-    let source_edges = match source.source() {
-        PhaseSource::RealPair { .. } => 3,
-        PhaseSource::ComplexTarget { .. } => 4,
-    };
-    budget.work(copied.saturating_add(2 * source_edges), CHART_AT)?;
     budget.check(BudgetKind::OutputBytes, copied, CHART_AT)?;
+    tracing::event!(name: "nrz.layout", target: "nrz::work", tracing::Level::TRACE,
+        family = "cas.phase", operation = "chart signs", tariff_revision = 1_u64,
+        phase = "retention", action = "reserve", count = copied, unit = "bytes",
+        chart = ?chart, outcome = "completed", complete = true, loss = false);
     Ok(CheckedPhaseChart {
         source: source.source().clone(),
         context: context.clone(),
@@ -1418,15 +1480,19 @@ impl CheckedPhaseAtan {
         degree: u32,
         budget: &mut Budget,
     ) -> Result<(), Fault> {
-        budget.work(1, AT)?;
-        if denominator == 0 || degree != self.claim.degree {
-            return Err(Fault::invalid(InvalidCode::PhaseAtanDomain, AT));
-        }
-        let radius = Rational::from_ratio(i64::from(numerator), u64::from(denominator), budget)?;
-        if radius.compare(&self.claim.radius, budget)? != Ordering::Equal {
-            return Err(Fault::invalid(InvalidCode::PhaseAtanDomain, AT));
-        }
-        Ok(())
+        budget.with_work_phase("cas.phase", "check_native_row", |budget| {
+            budget.work(1, AT)?;
+            if denominator == 0 || degree != self.claim.degree {
+                return Err(Fault::invalid(InvalidCode::PhaseAtanDomain, AT));
+            }
+            budget.work(u64::from(degree), AT)?;
+            let radius =
+                Rational::from_ratio(i64::from(numerator), u64::from(denominator), budget)?;
+            if radius.compare(&self.claim.radius, budget)? != Ordering::Equal {
+                return Err(Fault::invalid(InvalidCode::PhaseAtanDomain, AT));
+            }
+            Ok(())
+        })
     }
 }
 
@@ -1443,43 +1509,46 @@ pub fn check_phase_atan(
     claim: PhaseAtanClaim,
     budget: &mut Budget,
 ) -> Result<CheckedPhaseAtan, Fault> {
-    budget.work(1, AT)?;
-    budget.check(BudgetKind::PolynomialDegree, u64::from(claim.degree), AT)?;
-    for value in [&claim.ratio_bound, &claim.radius, &claim.tail] {
-        value.check(budget, AT)?;
-    }
-    let zero = Rational::zero();
-    let one = Rational::one();
-    let two = Rational::from_ratio(2, 1, budget)?;
-    let valid_ratio = claim.ratio_bound.compare(&zero, budget)? != Ordering::Less
-        && claim.ratio_bound.compare(&two, budget)? != Ordering::Greater;
-    let valid_radius = claim.radius.compare(&zero, budget)? != Ordering::Less
-        && claim.radius.compare(&one, budget)? == Ordering::Less;
-    if !valid_ratio || !valid_radius {
-        return Err(Fault::invalid(InvalidCode::PhaseAtanDomain, AT));
-    }
-    let reduced_bound = claim.ratio_bound.div(
-        &two.mul(&one.add(&claim.ratio_bound, budget)?, budget)?,
-        budget,
-    )?;
-    if claim.radius.compare(&reduced_bound, budget)? == Ordering::Less {
-        return Err(Fault::invalid(InvalidCode::PhaseAtanDomain, AT));
-    }
-    let power = u64::from(claim.degree)
-        .checked_mul(2)
-        .and_then(|value| value.checked_add(3))
-        .ok_or_else(|| Fault::capacity(BudgetKind::PolynomialDegree, AT))?;
-    let exponent =
-        i64::try_from(power).map_err(|_| Fault::capacity(BudgetKind::PolynomialDegree, AT))?;
-    let denominator = Rational::from_ratio(exponent, 1, budget)?;
-    let required = claim
-        .radius
-        .pow(exponent, budget)?
-        .div(&denominator, budget)?;
-    if claim.tail.compare(&required, budget)? == Ordering::Less {
-        return Err(Fault::invalid(InvalidCode::PhaseAtanTail, AT));
-    }
-    Ok(CheckedPhaseAtan { claim })
+    budget.with_work_phase("cas.phase", "check_phase_atan", |budget| {
+        budget.work(1, AT)?;
+        budget.check(BudgetKind::PolynomialDegree, u64::from(claim.degree), AT)?;
+        budget.work(u64::from(claim.degree), AT)?;
+        for value in [&claim.ratio_bound, &claim.radius, &claim.tail] {
+            value.check(budget, AT)?;
+        }
+        let zero = Rational::zero();
+        let one = Rational::one();
+        let two = Rational::from_ratio(2, 1, budget)?;
+        let valid_ratio = claim.ratio_bound.compare(&zero, budget)? != Ordering::Less
+            && claim.ratio_bound.compare(&two, budget)? != Ordering::Greater;
+        let valid_radius = claim.radius.compare(&zero, budget)? != Ordering::Less
+            && claim.radius.compare(&one, budget)? == Ordering::Less;
+        if !valid_ratio || !valid_radius {
+            return Err(Fault::invalid(InvalidCode::PhaseAtanDomain, AT));
+        }
+        let reduced_bound = claim.ratio_bound.div(
+            &two.mul(&one.add(&claim.ratio_bound, budget)?, budget)?,
+            budget,
+        )?;
+        if claim.radius.compare(&reduced_bound, budget)? == Ordering::Less {
+            return Err(Fault::invalid(InvalidCode::PhaseAtanDomain, AT));
+        }
+        let power = u64::from(claim.degree)
+            .checked_mul(2)
+            .and_then(|value| value.checked_add(3))
+            .ok_or_else(|| Fault::capacity(BudgetKind::PolynomialDegree, AT))?;
+        let exponent =
+            i64::try_from(power).map_err(|_| Fault::capacity(BudgetKind::PolynomialDegree, AT))?;
+        let denominator = Rational::from_ratio(exponent, 1, budget)?;
+        let required = claim
+            .radius
+            .pow(exponent, budget)?
+            .div(&denominator, budget)?;
+        if claim.tail.compare(&required, budget)? == Ordering::Less {
+            return Err(Fault::invalid(InvalidCode::PhaseAtanTail, AT));
+        }
+        Ok(CheckedPhaseAtan { claim })
+    })
 }
 
 #[cfg(test)]
@@ -1502,6 +1571,7 @@ mod tests {
             b: other_real.clone(),
         };
         let mut budget = Budget::new(Limits::default())?;
+        argument::check_argument_intake(&pair, &fixture.x)?;
         let checked_pair = check_phase_source(&fixture.cas, pair.clone(), &mut budget)
             .expect("original Real pair accepted");
         checked_pair
@@ -1510,6 +1580,20 @@ mod tests {
         let mut measured = Budget::new(Limits::default())?;
         check_phase_source(&fixture.cas, pair.clone(), &mut measured)?;
         let work = measured.usage().work;
+        assert_eq!(work, 3);
+        let mut prefix = Budget::new(Limits {
+            work: 9,
+            ..Limits::default()
+        })?;
+        prefix.work(7, SOURCE_AT)?;
+        assert!(check_phase_source(&fixture.cas, pair.clone(), &mut prefix).is_err());
+        assert_eq!(prefix.usage().work, 8);
+        let mut exact = Budget::new(Limits {
+            work,
+            ..Limits::default()
+        })?;
+        check_phase_source(&fixture.cas, pair.clone(), &mut exact)?;
+        assert_eq!(exact.usage().work, work);
         let mut one_below = Budget::new(Limits {
             work: work - 1,
             ..Limits::default()
@@ -1531,6 +1615,7 @@ mod tests {
             a: real_projection.clone(),
             b: imag_projection,
         };
+        argument::check_argument_intake(&complex, &fixture.x)?;
         let checked_complex = check_phase_source(&fixture.cas, complex.clone(), &mut budget)
             .expect("original Complex projections accepted");
         checked_complex
@@ -1586,6 +1671,13 @@ mod tests {
         assert_eq!(checked.claim(), &claim);
         assert_eq!(checked.formal_schema().version, 1);
         let work = budget.usage().work;
+        assert_eq!(work, 5_922);
+        let mut exact = Budget::new(Limits {
+            work,
+            ..Limits::default()
+        })?;
+        check_phase_atan(claim.clone(), &mut exact)?;
+        assert_eq!(exact.usage().work, work);
         let mut short = Budget::new(Limits {
             work: work - 1,
             ..Limits::default()
@@ -1598,6 +1690,18 @@ mod tests {
                 ..
             }
         ));
+        for (denominator, degree, available) in [(0, 1, 2), (3, 2, 3), (3, 1, 1)] {
+            let mut intake = Budget::new(Limits {
+                work: available,
+                ..Limits::default()
+            })?;
+            assert!(
+                checked
+                    .check_native_row(1, denominator, degree, &mut intake)
+                    .is_err()
+            );
+            assert_eq!(intake.usage().work, 1);
+        }
         checked.check_native_row(1, 3, 1, &mut budget)?;
         assert!(checked.check_native_row(2, 3, 1, &mut budget).is_err());
         assert!(checked.check_native_row(1, 3, 2, &mut budget).is_err());
@@ -1611,6 +1715,80 @@ mod tests {
         let fault = check_phase_atan(wrong_tail, &mut Budget::new(Limits::default())?)
             .expect_err("short Taylor tail");
         assert_eq!(fault.kind, FaultKind::Invalid(InvalidCode::PhaseAtanTail));
+        Ok(())
+    }
+
+    /// Distinguish invalid headers, unpaid inventories and admitted false evidence.
+    fn evidence_boundaries(
+        cas: &Cas,
+        source: &CheckedPhaseSource,
+        context: &Handle,
+        chart: &CheckedPhaseChart,
+        sign: &VerifiedWitness,
+        equality: &VerifiedWitness,
+    ) -> Result<(), Fault> {
+        let domain = source.source();
+        let PhaseSource::ComplexTarget { a, .. } = domain else {
+            return Err(Fault::invalid(InvalidCode::PhaseChartMismatch, CHART_AT));
+        };
+        let records = vec![chart.clone(); 7];
+        let proofs = vec![sign.clone(); 16];
+        for (k, u, j, expected) in [
+            (0, 0, 0, 1),
+            (7, 7, 0, 1),
+            (1, 0, 0, 1),
+            (1, 2, 0, 1),
+            (6, 6, 14, 1),
+            (6, 6, 16, 1),
+            (1, 1, 0, 6),
+            (6, 6, 15, 31),
+        ] {
+            let evidence = PhaseCoverEvidence {
+                charts: &records[..k],
+                cover: equality,
+                subsets: &proofs[..u],
+                disjoint: &proofs[..j],
+            };
+            for available in [expected - 1, expected] {
+                let mut budget = Budget::new(Limits {
+                    work: available + 7,
+                    ..Limits::default()
+                })?;
+                budget.work(7, COVER_AT)?;
+                assert!(
+                    check_phase_chart_cover(cas, source, context, a, evidence, &mut budget)
+                        .is_err()
+                );
+                let paid = if available == expected {
+                    expected
+                } else {
+                    available.min(1)
+                };
+                assert_eq!(budget.usage().work, 7 + paid);
+            }
+        }
+        for slots in 0..=4 {
+            let mut short = Budget::new(Limits {
+                work: 3 + slots,
+                ..Limits::default()
+            })?;
+            let proof = |slot| (slot < slots).then_some(sign);
+            assert!(
+                check_phase_chart_signs_with_equalities(
+                    cas,
+                    source,
+                    context,
+                    PhaseChart::PositiveReal,
+                    proof(0),
+                    proof(1),
+                    proof(2),
+                    proof(3),
+                    &mut short
+                )
+                .is_err()
+            );
+            assert_eq!(short.usage().work, 1);
+        }
         Ok(())
     }
 
@@ -1860,6 +2038,7 @@ mod tests {
             fault.kind,
             FaultKind::Invalid(InvalidCode::PhaseChartMismatch)
         );
+        evidence_boundaries(&fixture.cas, &source, &context, &chart, &sign, &equality)?;
         let mut measured = Budget::new(Limits::default())?;
         measured.work(7, CHART_AT)?;
         check_phase_chart_signs_with_equalities(
@@ -1874,6 +2053,7 @@ mod tests {
             &mut measured,
         )?;
         let exact_work = measured.usage().work;
+        assert_eq!(exact_work, 17);
         let mut exact = Budget::new(Limits {
             work: exact_work,
             ..Limits::default()

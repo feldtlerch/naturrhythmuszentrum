@@ -113,12 +113,34 @@ const fn invalid() -> Fault {
     Fault::invalid(InvalidCode::EndpointMismatch, AT)
 }
 
-/// Validate the finite exact inputs before allocating a trace.
-fn validate(claim: &PhaseWidthClaim, budget: &mut Budget) -> Result<(), Fault> {
+/// Check the fixed request header before borrowing rational endpoints.
+fn admit_width(claim: &PhaseWidthClaim, budget: &mut Budget) -> Result<(), Fault> {
     budget.work(1, AT)?;
     if claim.degree > 31 {
         return Err(invalid());
     }
+    let coefficient_count = usize::try_from(claim.degree).map_err(|_| invalid())? + 1;
+    if claim.coefficient_imports.len() != coefficient_count {
+        return Err(invalid());
+    }
+    let precision = match claim.format {
+        PhaseBinaryFormat::Binary32 => 24,
+        PhaseBinaryFormat::Binary64 => 53,
+    };
+    let degree = u64::from(claim.degree);
+    budget.work(precision + degree + (degree + 1), AT)?;
+    tracing::event!(name: "nrz.layout", target: "nrz::work", tracing::Level::TRACE,
+        family = "cas.phase", operation = "width replay", tariff_revision = 1_u64,
+        phase = "intake", action = "admit", count = coefficient_count, unit = "coefficient pairs",
+        format = ?claim.format, degree, outcome = "completed", complete = true, loss = false);
+    Ok(())
+}
+
+/// Validate every endpoint on an admitted row.
+fn validate(claim: &PhaseWidthClaim, budget: &mut Budget) -> Result<(), Fault> {
+    budget.with_work_phase("cas.phase", "width admission", |budget| {
+        admit_width(claim, budget)
+    })?;
     let zero = Rational::zero();
     let one = Rational::one();
     let fields = claim
@@ -150,13 +172,11 @@ fn validate(claim: &PhaseWidthClaim, budget: &mut Budget) -> Result<(), Fault> {
         && claim.pi[1].compare(&claim.pi[0], budget)? != Ordering::Less
         && claim.half_pi[0].compare(&zero, budget)? == Ordering::Greater
         && claim.half_pi[1].compare(&claim.half_pi[0], budget)? != Ordering::Less;
-    let coefficient_count = usize::try_from(claim.degree).map_err(|_| invalid())? + 1;
     let row_valid = claim.radius.compare(&zero, budget)? == Ordering::Greater
         && claim.radius.compare(&one, budget)? == Ordering::Less
         && claim.tail.compare(&zero, budget)? != Ordering::Less
         && claim.proposed_width.compare(&zero, budget)? == Ordering::Greater
-        && claim.target.compare(&claim.proposed_width, budget)? != Ordering::Less
-        && claim.coefficient_imports.len() == coefficient_count;
+        && claim.target.compare(&claim.proposed_width, budget)? != Ordering::Less;
     if !pi_valid || !row_valid {
         return Err(invalid());
     }
@@ -269,6 +289,13 @@ pub fn check_phase_native_width(
     claim: PhaseWidthClaim,
     budget: &mut Budget,
 ) -> Result<CheckedPhaseWidth, Fault> {
+    budget.with_work_phase("cas.phase", "native width replay", |budget| {
+        replay_width(claim, budget)
+    })
+}
+
+/// Replay the admitted graph and retain each checked checkpoint.
+fn replay_width(claim: PhaseWidthClaim, budget: &mut Budget) -> Result<CheckedPhaseWidth, Fault> {
     validate(&claim, budget)?;
     let format = match claim.format {
         PhaseBinaryFormat::Binary32 => SincosBinaryFormat::Binary32,
@@ -359,12 +386,16 @@ pub fn check_phase_native_width(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::budget::Limits;
+    use crate::budget::{BudgetKind, Limits};
     use crate::error::FaultKind;
 
     /// Both formats replay every reduction and refuse an inward target or root.
     /// ´test:unit:phase-native-width-replay´
     #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "both formats share the independent replay fixture"
+    )]
     fn phase_native_width_replay() -> Result<(), Box<dyn std::error::Error>> {
         fn rational(n: i64, d: u64) -> Result<Rational, Fault> {
             Rational::from_ratio(n, d, &mut Budget::new(Limits::default())?)
@@ -403,6 +434,69 @@ mod tests {
         for format in [PhaseBinaryFormat::Binary32, PhaseBinaryFormat::Binary64] {
             let mut selected = claim.clone();
             selected.format = format;
+            let precision = match format {
+                PhaseBinaryFormat::Binary32 => 24,
+                PhaseBinaryFormat::Binary64 => 53,
+            };
+            for degree in [0, 1, 31] {
+                let mut probe = selected.clone();
+                probe.degree = degree;
+                let pairs = usize::try_from(degree)? + 1;
+                probe
+                    .coefficient_imports
+                    .resize(pairs, [Rational::zero(), Rational::one()]);
+                let local = 1 + precision + u64::from(degree) + u64::try_from(pairs)?;
+                for allowance in [0, 1, local - 1, local] {
+                    let mut prefix = Budget::new(Limits {
+                        work: 7 + allowance,
+                        ..limits.clone()
+                    })?;
+                    prefix.work(7, AT)?;
+                    assert!(validate(&probe, &mut prefix).is_err());
+                    let paid = if allowance == local {
+                        local
+                    } else {
+                        allowance.min(1)
+                    };
+                    assert_eq!(prefix.usage().work, 7 + paid);
+                }
+                probe.pi[0] = rational(257, 1)?;
+                for length in [0, pairs + 1] {
+                    probe
+                        .coefficient_imports
+                        .resize(length, [Rational::zero(), Rational::one()]);
+                    let mut intake = Budget::new(Limits {
+                        component_bits: 4,
+                        ..limits.clone()
+                    })?;
+                    assert_eq!(
+                        validate(&probe, &mut intake)
+                            .expect_err("wrong length")
+                            .kind,
+                        FaultKind::Invalid(InvalidCode::EndpointMismatch)
+                    );
+                    assert_eq!(intake.usage().work, 1);
+                }
+            }
+            for index in 0..selected.coefficient_imports.len() {
+                for endpoint in 0..2 {
+                    let mut excessive = selected.clone();
+                    excessive.coefficient_imports[index][endpoint] = rational(257, 1)?;
+                    let mut narrow = Budget::new(Limits {
+                        component_bits: 8,
+                        ..limits.clone()
+                    })?;
+                    assert!(matches!(
+                        validate(&excessive, &mut narrow)
+                            .expect_err("component ceiling")
+                            .kind,
+                        FaultKind::Exhausted {
+                            budget: BudgetKind::ComponentBits,
+                            ..
+                        }
+                    ));
+                }
+            }
             let checked =
                 check_phase_native_width(selected.clone(), &mut Budget::new(limits.clone())?)?;
             let mut exact = selected.clone();

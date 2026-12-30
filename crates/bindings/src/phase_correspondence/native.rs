@@ -7,6 +7,7 @@
 
 use std::cmp::Ordering;
 
+use nrz_cas::PhaseSource;
 use nrz_cas::limits::{Budget, BudgetKind};
 use nrz_cas::proof::{Statement, VerifiedWitness};
 use nrz_cas::{
@@ -111,6 +112,40 @@ impl CheckedPhaseNativeRow {
     pub const fn output(&self) -> &[Rational; 2] {
         &self.output
     }
+}
+
+/// Mirror the frozen program header in the active authentication span.
+fn observe_admission<P: Scalar>(
+    request: &PhaseNativeRequest<'_, P>,
+    role: &NativeRole<'_, P>,
+    source: &PhaseSource,
+    pairs: u64,
+    degree: u64,
+    charts: u64,
+) {
+    let row = match role {
+        NativeRole::ActualPoint => 0,
+        NativeRole::ClosureCorner { corner_ordinal, .. } => *corner_ordinal,
+    };
+    let original = match source {
+        PhaseSource::RealPair { .. } => "real",
+        PhaseSource::ComplexTarget { .. } => "complex",
+    };
+    tracing::event!(name: "nrz.layout", target: "nrz::work", tracing::Level::TRACE,
+        family = "bindings.phase", operation = "native authentication", tariff_revision = 1_u64,
+        phase = "admission", action = "admit", count = pairs, unit = "coefficient pairs",
+        format = ?P::PRECISION, chart = ?request.chart.chart(), degree, charts,
+        row, source = original,
+        outcome = "completed", complete = true, loss = false);
+}
+
+/// Report the physical allocation after the endpoint copies succeed.
+fn observe_import<P: Scalar>(request: &PhaseNativeRequest<'_, P>, copied: u64) {
+    tracing::event!(name: "nrz.layout", target: "nrz::work", tracing::Level::TRACE,
+        family = "bindings.phase", operation = "native authentication", tariff_revision = 1_u64,
+        phase = "import", action = "copy", count = copied, unit = "bytes",
+        format = ?P::PRECISION, chart = ?request.chart.chart(),
+        outcome = "completed", complete = true, loss = false);
 }
 
 /// Independently decode one finite scalar endpoint through the existing owner.
@@ -302,201 +337,223 @@ impl CheckedPhaseMeaning {
         pi_budget: &mut PiBudget,
         budget: &mut Budget,
     ) -> Result<CheckedPhaseNativeRow, PhaseCorrespondenceError> {
-        budget.work(1, AT)?;
-        if let NativeRole::ClosureCorner {
-            cover,
-            corner_ordinal,
-        } = &role
-        {
-            let corner = cover.corner(*corner_ordinal)?;
-            let sealed = cover
-                .support()
-                .authority()
-                .cover()
-                .charts()
-                .get(cover.row_ordinal())
-                .ok_or(PhaseCorrespondenceError::Source)?;
-            if sealed.chart() != request.chart.chart() || corner.native() != &[request.a, request.b]
-            {
-                return Err(PhaseCorrespondenceError::Source);
-            }
-            corner.check_expected(
-                cover.support().authority(),
-                cover.support(),
-                *corner_ordinal,
-                budget,
-            )?;
-        }
-        let Statement::PhaseArgument(argument) = &self.argument.judgment().statement else {
-            return Err(PhaseCorrespondenceError::Source);
-        };
-        let chart = request.chart.chart();
-        let member = argument
-            .charts
-            .iter()
-            .find(|member| member.chart == chart)
-            .ok_or(PhaseCorrespondenceError::Source)?;
-        request.chart.check_expected(
-            cas,
-            self.correspondence.source(),
-            &member.context,
-            chart,
-            budget,
-        )?;
-        let _authenticated = cas.export_witness(&self.argument, budget)?;
-        let selected = request.program.row().recipe;
-        let width_recipe = recipe(chart, selected)?;
-        let additional = match selected {
-            PhaseRecipe::PositiveRealAxis => Some(PhaseRowPremise::PositiveRealAxis),
-            PhaseRecipe::BDenominator { positive_b: true } if chart == PhaseChart::PositiveReal => {
-                Some(PhaseRowPremise::PositiveBDenominator)
-            }
-            PhaseRecipe::BDenominator { positive_b: false }
-                if chart == PhaseChart::PositiveReal =>
-            {
-                Some(PhaseRowPremise::NegativeBDenominator)
-            }
-            _ => None,
-        };
-        if let Some(additional) = additional {
-            request.chart.check_row_premise(
-                cas,
-                self.correspondence.source(),
-                &member.context,
-                additional,
-                request.row_sign.ok_or(PhaseCorrespondenceError::Source)?,
-                budget,
-            )?;
-        } else if request.row_sign.is_some() {
-            return Err(PhaseCorrespondenceError::Source);
-        }
-        if request.program.pi_import() != request.pi.enclosure()
-            || request.program.half_pi_import() != request.pi.half_enclosure(pi_budget)?
-        {
-            return Err(PhaseCorrespondenceError::Consumer);
-        }
-        let evaluated = match role {
-            NativeRole::ActualPoint => {
-                request
-                    .program
-                    .evaluate_traced(request.a, request.b, request.arithmetic)?
-            }
-            NativeRole::ClosureCorner { .. } => {
-                request
-                    .program
-                    .evaluate_closure_traced(request.a, request.b, request.arithmetic)?
-            }
-        };
-        let trace = evaluated.trace();
-        let inputs = [endpoints(request.a, budget)?, endpoints(request.b, budget)?];
-        let native_scaled = trace.scaled();
-        let scaled = [
-            endpoints(native_scaled[0], budget)?,
-            endpoints(native_scaled[1], budget)?,
-        ];
-        let row = request.program.row();
-        let ratio = trace.ratio_stages();
-        if ratio.is_some()
-            != matches!(
-                width_recipe,
-                PhaseWidthRecipe::ADenominator
-                    | PhaseWidthRecipe::ADenominatorPi
-                    | PhaseWidthRecipe::BDenominatorHalfPi
-            )
-        {
-            return Err(PhaseCorrespondenceError::Consumer);
-        }
-        let mut denominator_floors = [Rational::one(), Rational::one(), Rational::one()];
-        let mut root_floors = [Rational::one(), Rational::one()];
-        let mut root_factors = [Rational::one(), Rational::one()];
-        let mut root_magnitudes = [Rational::one(), Rational::one()];
-        if let Some(ratio) = ratio {
-            for (index, value) in ratio.denominators().into_iter().enumerate() {
-                denominator_floors[index] = floor(&endpoints(value, budget)?, budget)?;
-            }
-            for (index, value) in ratio.radicands().into_iter().enumerate() {
-                root_floors[index] = endpoints(value, budget)?[0].clone();
-                root_factors[index] = root_factor(&root_floors[index], budget)?;
-            }
-            let sixteen = Rational::from_ratio(16, 1, budget)?;
-            for (index, value) in ratio.roots().into_iter().enumerate() {
-                if magnitude(&endpoints(value, budget)?, budget)?.compare(&sixteen, budget)?
-                    == Ordering::Greater
+        budget.with_work_phase(
+            "bindings.phase",
+            "authenticate_native_with_role",
+            |budget| {
+                budget.work(1, AT)?;
+                let Statement::PhaseArgument(argument) = &self.argument.judgment().statement else {
+                    return Err(PhaseCorrespondenceError::Source);
+                };
+                let active = request.program.coefficients().as_slice();
+                if !(1..=6).contains(&argument.charts.len()) || !(1..=32).contains(&active.len()) {
+                    return Err(PhaseCorrespondenceError::Source);
+                }
+                let precision = match P::PRECISION {
+                    Precision::F32 => 24_u64,
+                    Precision::F64 => 53,
+                };
+                let pairs =
+                    u64::try_from(active.len()).map_err(|_| PhaseCorrespondenceError::Consumer)?;
+                let degree = pairs - 1;
+                let charts = u64::try_from(argument.charts.len())
+                    .map_err(|_| PhaseCorrespondenceError::Source)?;
+                budget.work(
+                    precision + degree + pairs + charts + u64::from(request.row_sign.is_some()),
+                    AT,
+                )?;
+                observe_admission(&request, &role, &argument.source, pairs, degree, charts);
+                if let NativeRole::ClosureCorner {
+                    cover,
+                    corner_ordinal,
+                } = &role
+                {
+                    let corner = cover.corner(*corner_ordinal)?;
+                    let sealed = cover
+                        .support()
+                        .authority()
+                        .cover()
+                        .charts()
+                        .get(cover.row_ordinal())
+                        .ok_or(PhaseCorrespondenceError::Source)?;
+                    if sealed.chart() != request.chart.chart()
+                        || corner.native() != &[request.a, request.b]
+                    {
+                        return Err(PhaseCorrespondenceError::Source);
+                    }
+                    corner.check_expected(
+                        cover.support().authority(),
+                        cover.support(),
+                        *corner_ordinal,
+                        budget,
+                    )?;
+                }
+                let chart = request.chart.chart();
+                let member = argument
+                    .charts
+                    .iter()
+                    .find(|member| member.chart == chart)
+                    .ok_or(PhaseCorrespondenceError::Source)?;
+                request.chart.check_expected(
+                    cas,
+                    self.correspondence.source(),
+                    &member.context,
+                    chart,
+                    budget,
+                )?;
+                let _authenticated = cas.export_witness(&self.argument, budget)?;
+                let selected = request.program.row().recipe;
+                let width_recipe = recipe(chart, selected)?;
+                let additional = match selected {
+                    PhaseRecipe::PositiveRealAxis => Some(PhaseRowPremise::PositiveRealAxis),
+                    PhaseRecipe::BDenominator { positive_b: true }
+                        if chart == PhaseChart::PositiveReal =>
+                    {
+                        Some(PhaseRowPremise::PositiveBDenominator)
+                    }
+                    PhaseRecipe::BDenominator { positive_b: false }
+                        if chart == PhaseChart::PositiveReal =>
+                    {
+                        Some(PhaseRowPremise::NegativeBDenominator)
+                    }
+                    _ => None,
+                };
+                if let Some(additional) = additional {
+                    request.chart.check_row_premise(
+                        cas,
+                        self.correspondence.source(),
+                        &member.context,
+                        additional,
+                        request.row_sign.ok_or(PhaseCorrespondenceError::Source)?,
+                        budget,
+                    )?;
+                } else if request.row_sign.is_some() {
+                    return Err(PhaseCorrespondenceError::Source);
+                }
+                if request.program.pi_import() != request.pi.enclosure()
+                    || request.program.half_pi_import() != request.pi.half_enclosure(pi_budget)?
                 {
                     return Err(PhaseCorrespondenceError::Consumer);
                 }
-                root_magnitudes[index] = sixteen.clone();
-            }
-            let reduced = endpoints(ratio.reduced(), budget)?;
-            if magnitude(&reduced, budget)?.compare(&decode(row.reduced_cap, budget)?, budget)?
-                == Ordering::Greater
-            {
-                return Err(PhaseCorrespondenceError::Consumer);
-            }
-        }
-        let mut coefficient_imports = Vec::new();
-        let active = request.program.coefficients().as_slice();
-        let copied = u64::try_from(active.len().saturating_mul(size_of::<[Rational; 2]>()))
-            .map_err(|_| PhaseCorrespondenceError::Consumer)?;
-        budget.check(BudgetKind::OutputBytes, copied, AT)?;
-        budget.work(copied, AT)?;
-        coefficient_imports
-            .try_reserve_exact(active.len())
-            .map_err(|_| PhaseCorrespondenceError::Consumer)?;
-        for &value in active {
-            coefficient_imports.push(endpoints(value, budget)?);
-        }
-        let output = endpoints(evaluated.value(), budget)?;
-        let claim = PhaseWidthClaim {
-            format: match P::PRECISION {
-                Precision::F32 => PhaseBinaryFormat::Binary32,
-                Precision::F64 => PhaseBinaryFormat::Binary64,
+                let evaluated =
+                    match role {
+                        NativeRole::ActualPoint => request.program.evaluate_traced(
+                            request.a,
+                            request.b,
+                            request.arithmetic,
+                        )?,
+                        NativeRole::ClosureCorner { .. } => request
+                            .program
+                            .evaluate_closure_traced(request.a, request.b, request.arithmetic)?,
+                    };
+                let trace = evaluated.trace();
+                let inputs = [endpoints(request.a, budget)?, endpoints(request.b, budget)?];
+                let native_scaled = trace.scaled();
+                let scaled = [
+                    endpoints(native_scaled[0], budget)?,
+                    endpoints(native_scaled[1], budget)?,
+                ];
+                let row = request.program.row();
+                let ratio = trace.ratio_stages();
+                if ratio.is_some()
+                    != matches!(
+                        width_recipe,
+                        PhaseWidthRecipe::ADenominator
+                            | PhaseWidthRecipe::ADenominatorPi
+                            | PhaseWidthRecipe::BDenominatorHalfPi
+                    )
+                {
+                    return Err(PhaseCorrespondenceError::Consumer);
+                }
+                let mut denominator_floors = [Rational::one(), Rational::one(), Rational::one()];
+                let mut root_floors = [Rational::one(), Rational::one()];
+                let mut root_factors = [Rational::one(), Rational::one()];
+                let mut root_magnitudes = [Rational::one(), Rational::one()];
+                if let Some(ratio) = ratio {
+                    for (index, value) in ratio.denominators().into_iter().enumerate() {
+                        denominator_floors[index] = floor(&endpoints(value, budget)?, budget)?;
+                    }
+                    for (index, value) in ratio.radicands().into_iter().enumerate() {
+                        root_floors[index] = endpoints(value, budget)?[0].clone();
+                        root_factors[index] = root_factor(&root_floors[index], budget)?;
+                    }
+                    let sixteen = Rational::from_ratio(16, 1, budget)?;
+                    for (index, value) in ratio.roots().into_iter().enumerate() {
+                        if magnitude(&endpoints(value, budget)?, budget)?
+                            .compare(&sixteen, budget)?
+                            == Ordering::Greater
+                        {
+                            return Err(PhaseCorrespondenceError::Consumer);
+                        }
+                        root_magnitudes[index] = sixteen.clone();
+                    }
+                    let reduced = endpoints(ratio.reduced(), budget)?;
+                    if magnitude(&reduced, budget)?
+                        .compare(&decode(row.reduced_cap, budget)?, budget)?
+                        == Ordering::Greater
+                    {
+                        return Err(PhaseCorrespondenceError::Consumer);
+                    }
+                }
+                let mut coefficient_imports = Vec::new();
+                let copied = u64::try_from(active.len().saturating_mul(size_of::<[Rational; 2]>()))
+                    .map_err(|_| PhaseCorrespondenceError::Consumer)?;
+                budget.check(BudgetKind::OutputBytes, copied, AT)?;
+                coefficient_imports
+                    .try_reserve_exact(active.len())
+                    .map_err(|_| PhaseCorrespondenceError::Consumer)?;
+                for &value in active {
+                    coefficient_imports.push(endpoints(value, budget)?);
+                }
+                observe_import(&request, copied);
+                let output = endpoints(evaluated.value(), budget)?;
+                let claim = PhaseWidthClaim {
+                    format: match P::PRECISION {
+                        Precision::F32 => PhaseBinaryFormat::Binary32,
+                        Precision::F64 => PhaseBinaryFormat::Binary64,
+                    },
+                    recipe: width_recipe,
+                    degree: u32::try_from(degree)
+                        .map_err(|_| PhaseCorrespondenceError::Consumer)?,
+                    radius: Rational::from_ratio(
+                        i64::from(row.radius_numerator),
+                        u64::from(row.radius_denominator),
+                        budget,
+                    )?,
+                    ratio_bound: decode(row.ratio_cap, budget)?,
+                    pi: endpoints(request.program.pi_import(), budget)?,
+                    half_pi: endpoints(request.program.half_pi_import(), budget)?,
+                    pi_source: pi_source(request.pi, budget)?,
+                    coefficient_imports,
+                    inputs: [
+                        magnitude(&scaled[0], budget)?,
+                        magnitude(&scaled[1], budget)?,
+                    ],
+                    discrepancies: [
+                        scaled[0][1].sub(&scaled[0][0], budget)?,
+                        scaled[1][1].sub(&scaled[1][0], budget)?,
+                    ],
+                    denominator_floors,
+                    root_floors,
+                    root_factors,
+                    root_magnitudes,
+                    tail: decode(request.program.tail_radius(), budget)?,
+                    proposed_width: decode(row.endpoint_error, budget)?,
+                    target: decode(row.target, budget)?,
+                };
+                let width = check_phase_native_width(claim, budget)?;
+                let output_width = output[1].sub(&output[0], budget)?;
+                if output_width.compare(width.checked_width(), budget)? == Ordering::Greater {
+                    return Err(PhaseCorrespondenceError::Consumer);
+                }
+                Ok(CheckedPhaseNativeRow {
+                    meaning: self.clone(),
+                    chart,
+                    width,
+                    inputs,
+                    output,
+                })
             },
-            recipe: width_recipe,
-            degree: u32::try_from(
-                active
-                    .len()
-                    .checked_sub(1)
-                    .ok_or(PhaseCorrespondenceError::Consumer)?,
-            )
-            .map_err(|_| PhaseCorrespondenceError::Consumer)?,
-            radius: Rational::from_ratio(
-                i64::from(row.radius_numerator),
-                u64::from(row.radius_denominator),
-                budget,
-            )?,
-            ratio_bound: decode(row.ratio_cap, budget)?,
-            pi: endpoints(request.program.pi_import(), budget)?,
-            half_pi: endpoints(request.program.half_pi_import(), budget)?,
-            pi_source: pi_source(request.pi, budget)?,
-            coefficient_imports,
-            inputs: [
-                magnitude(&scaled[0], budget)?,
-                magnitude(&scaled[1], budget)?,
-            ],
-            discrepancies: [
-                scaled[0][1].sub(&scaled[0][0], budget)?,
-                scaled[1][1].sub(&scaled[1][0], budget)?,
-            ],
-            denominator_floors,
-            root_floors,
-            root_factors,
-            root_magnitudes,
-            tail: decode(request.program.tail_radius(), budget)?,
-            proposed_width: decode(row.endpoint_error, budget)?,
-            target: decode(row.target, budget)?,
-        };
-        let width = check_phase_native_width(claim, budget)?;
-        let output_width = output[1].sub(&output[0], budget)?;
-        if output_width.compare(width.checked_width(), budget)? == Ordering::Greater {
-            return Err(PhaseCorrespondenceError::Consumer);
-        }
-        Ok(CheckedPhaseNativeRow {
-            meaning: self.clone(),
-            chart,
-            width,
-            inputs,
-            output,
-        })
+        )
     }
 }

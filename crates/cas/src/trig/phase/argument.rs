@@ -95,7 +95,6 @@ fn defined(
     domain: &Handle,
     budget: &mut Budget,
 ) -> Result<(), Fault> {
-    budget.work(1, AT)?;
     if premise.judgment.context != *context {
         return Err(invalid());
     }
@@ -109,9 +108,7 @@ fn sign(
     region: &Handle,
     subject: &Handle,
     conclusion: RealSignConclusion,
-    budget: &mut Budget,
 ) -> Result<(), Fault> {
-    budget.work(1, AT)?;
     let Statement::Solve(value) = &premise.judgment.statement else {
         return Err(invalid());
     };
@@ -129,10 +126,6 @@ fn sign(
 }
 
 /// Accept an exact projection sign or a pure Real sign transported by equality.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the ordered chart premise has exact roles"
-)]
 fn chart_sign_premise(
     premises: &[CheckedApplication],
     index: &mut usize,
@@ -141,10 +134,8 @@ fn chart_sign_premise(
     subject: &Handle,
     conclusion: RealSignConclusion,
     complex_source: bool,
-    budget: &mut Budget,
 ) -> Result<(), Fault> {
     let premise = next(premises, index)?;
-    budget.work(1, AT)?;
     let Statement::Solve(value) = &premise.judgment.statement else {
         return Err(invalid());
     };
@@ -164,7 +155,6 @@ fn chart_sign_premise(
         return Err(invalid());
     }
     let equality = next(premises, index)?;
-    budget.work(1, AT)?;
     let Statement::Equality {
         left,
         right,
@@ -194,7 +184,6 @@ fn normalization(
     b: &Handle,
     budget: &mut Budget,
 ) -> Result<(), Fault> {
-    budget.work(1, AT)?;
     let Statement::Equality {
         left,
         right,
@@ -225,38 +214,40 @@ fn normalization(
 
 /// Validate statement object roles independently of theorem availability.
 pub(crate) fn roles(cas: &Cas, argument: &PhaseArgument, budget: &mut Budget) -> Result<(), Fault> {
-    budget.work(1, AT)?;
-    check_phase_source(cas, argument.source.clone(), budget)?;
-    let a = match &argument.source {
-        PhaseSource::RealPair { a, .. } | PhaseSource::ComplexTarget { a, .. } => a,
-    };
-    let rho = cas
-        .state
-        .expression(cas.checked(&argument.rho, budget)?, budget)?;
-    let source = cas.state.expression(cas.checked(a, budget)?, budget)?;
-    if rho.sort != source.sort
-        || rho.header != source.header
-        || rho.scope != source.scope
-        || rho.ambient != source.ambient
-        || rho.space.is_some()
-        || cas.context_header(&argument.context, budget)? != cas.expression_header(a, budget)?
-        || cas.admissible_region(&argument.context, budget)? != argument.domain
-        || argument.charts.is_empty()
-        || argument.charts.len() > 6
-    {
-        return Err(invalid());
-    }
-    let mut previous = None;
-    for chart in &argument.charts {
-        if previous.is_some_and(|last| chart.chart <= last)
-            || cas.context_header(&chart.context, budget)? != cas.expression_header(a, budget)?
-            || cas.admissible_region(&chart.context, budget)? != chart.region
+    budget.with_work_phase("cas.phase", "roles", |budget| {
+        budget.work(1, AT)?;
+        admit_argument(argument, 0, budget)?;
+        check_phase_source(cas, argument.source.clone(), budget)?;
+        let a = match &argument.source {
+            PhaseSource::RealPair { a, .. } | PhaseSource::ComplexTarget { a, .. } => a,
+        };
+        let rho = cas
+            .state
+            .expression(cas.checked(&argument.rho, budget)?, budget)?;
+        let source = cas.state.expression(cas.checked(a, budget)?, budget)?;
+        if rho.sort != source.sort
+            || rho.header != source.header
+            || rho.scope != source.scope
+            || rho.ambient != source.ambient
+            || rho.space.is_some()
+            || cas.context_header(&argument.context, budget)? != cas.expression_header(a, budget)?
+            || cas.admissible_region(&argument.context, budget)? != argument.domain
         {
             return Err(invalid());
         }
-        previous = Some(chart.chart);
-    }
-    Ok(())
+        let mut previous = None;
+        for chart in &argument.charts {
+            if previous.is_some_and(|last| chart.chart <= last)
+                || cas.context_header(&chart.context, budget)?
+                    != cas.expression_header(a, budget)?
+                || cas.admissible_region(&chart.context, budget)? != chart.region
+            {
+                return Err(invalid());
+            }
+            previous = Some(chart.chart);
+        }
+        Ok(())
+    })
 }
 
 /// Consume the next checked premise without indexing past the ordered graph.
@@ -278,27 +269,104 @@ fn next<'a>(
 /// quarter/half turns. Each chart value lies in (-Pi,Pi], and the checked
 /// disjoint cover makes the value unique on the original domain. A derivative,
 /// finite sample or chosen float sign is not substituted for this inverse law.
-#[expect(
-    clippy::too_many_lines,
-    reason = "the ordered original premise inventory is checked in one visible pass"
-)]
 pub(crate) fn check(
     cas: &Cas,
     draft: &ApplicationDraft,
     premises: &[CheckedApplication],
     budget: &mut Budget,
 ) -> Result<ScopedConditions, Fault> {
-    let Statement::PhaseArgument(argument) = &draft.conclusion else {
+    budget.with_work_phase("cas.phase", "check", |budget| {
+        budget.work(1, AT)?;
+        let Statement::PhaseArgument(argument) = &draft.conclusion else {
+            return Err(invalid());
+        };
+        if draft.certificate != Certificate::None
+            || !draft.substitutions.is_empty()
+            || draft.context != argument.context
+        {
+            return Err(invalid());
+        }
+        admit_argument(argument, premises.len(), budget)?;
+        check_premises(cas, argument, premises, budget)
+    })
+}
+
+/// Pay the checked remainder once per role or rule invocation.
+fn admit_argument(
+    argument: &PhaseArgument,
+    premises: usize,
+    budget: &mut Budget,
+) -> Result<(), Fault> {
+    if !(1..=6).contains(&argument.charts.len()) {
         return Err(invalid());
+    }
+    let remainder = u64::try_from(premises)
+        .ok()
+        .and_then(|count| count.checked_add(argument.source.arity()))
+        .and_then(|count| count.checked_add(argument.charts.len() as u64))
+        .ok_or_else(|| Fault::capacity(BudgetKind::Work, AT))?;
+    budget.work(remainder, AT)?;
+    tracing::event!(name: "nrz.layout", target: "nrz::work", tracing::Level::TRACE,
+        family = "cas.phase", operation = "phase argument", tariff_revision = 1_u64,
+        phase = "intake", action = "admit", count = premises, unit = "proof occurrences",
+        charts = argument.charts.len(), source = argument.source.arity(),
+        outcome = "completed", complete = true, loss = false);
+    Ok(())
+}
+
+/// Exercise the inventory arithmetic separately from graph lookup.
+#[cfg(test)]
+pub(super) fn check_argument_intake(source: &PhaseSource, context: &Handle) -> Result<(), Fault> {
+    use crate::budget::Limits;
+    let chart = PhaseArgumentChart {
+        chart: PhaseChart::PositiveReal,
+        context: context.clone(),
+        region: context.clone(),
     };
-    budget.work(1, AT)?;
-    if draft.certificate != Certificate::None
-        || !draft.substitutions.is_empty()
-        || draft.context != argument.context
-        || cas.admissible_region(&argument.context, budget)? != argument.domain
-        || argument.charts.is_empty()
-        || argument.charts.len() > 6
-    {
+    let mut argument = PhaseArgument {
+        source: source.clone(),
+        context: context.clone(),
+        domain: context.clone(),
+        rho: context.clone(),
+        charts: Vec::new(),
+    };
+    for count in [0, 1, 6, 7] {
+        argument.charts.resize(count, chart.clone());
+        for premises in [0, 1, 13, usize::MAX] {
+            let mut ledger = Budget::new(Limits::default())?;
+            ledger.work(1, AT)?;
+            let admitted = admit_argument(&argument, premises, &mut ledger);
+            if count == 0 || count > 6 || (premises == usize::MAX && usize::BITS == 64) {
+                assert!(admitted.is_err());
+                assert_eq!(ledger.usage().work, 1);
+            } else {
+                admitted?;
+                let arity = match source {
+                    PhaseSource::RealPair { .. } => 2,
+                    PhaseSource::ComplexTarget { .. } => 3,
+                };
+                assert_eq!(
+                    ledger.usage().work,
+                    1 + arity + count as u64 + premises as u64
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Consume the admitted premise slice in theorem order.
+#[expect(
+    clippy::too_many_lines,
+    reason = "the ordered premise inventory is checked in one pass"
+)]
+fn check_premises(
+    cas: &Cas,
+    argument: &PhaseArgument,
+    premises: &[CheckedApplication],
+    budget: &mut Budget,
+) -> Result<ScopedConditions, Fault> {
+    if cas.admissible_region(&argument.context, budget)? != argument.domain {
         return Err(invalid());
     }
     check_phase_source(cas, argument.source.clone(), budget)?;
@@ -345,12 +413,10 @@ pub(crate) fn check(
         &argument.domain,
         &argument.rho,
         RealSignConclusion::Positive,
-        budget,
     )?;
     normalization(cas, next(premises, &mut index)?, argument, a, b, budget)?;
     let mut previous = None;
     for member in &argument.charts {
-        budget.work(1, AT)?;
         if previous.is_some_and(|last| member.chart <= last)
             || cas.context_header(&member.context, budget)?
                 != cas.context_header(&argument.context, budget)?
@@ -369,7 +435,6 @@ pub(crate) fn check(
                     subject,
                     required,
                     target.is_some(),
-                    budget,
                 )?;
             }
         }

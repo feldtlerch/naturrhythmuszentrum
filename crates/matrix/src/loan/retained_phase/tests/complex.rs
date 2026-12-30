@@ -1188,6 +1188,7 @@ fn retained_phase_complex_authority() -> TestResult {
         &arithmetic,
         &mut account,
     )?;
+    assert_eq!(account.usage().work, 38_266_901);
     assert_eq!(law.format()?, 32);
     let operation = PreparedPhaseOperation::new(
         &law,

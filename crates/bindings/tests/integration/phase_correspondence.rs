@@ -66,6 +66,22 @@ fn phase_real_pair_correspondence() -> TestResult {
     let mut measured = ledger()?;
     CheckedPhaseCorrespondence::real_pair(&owner, &checked[0], &checked[1], &mut measured)?;
     let work = measured.usage().work;
+    assert_eq!(work, 6);
+    let mut exact = Budget::new(Limits {
+        work,
+        ..Limits::default()
+    })?;
+    CheckedPhaseCorrespondence::real_pair(&owner, &checked[0], &checked[1], &mut exact)?;
+    assert_eq!(exact.usage().work, work);
+    let mut prefix = Budget::new(Limits {
+        work: 2,
+        ..Limits::default()
+    })?;
+    assert!(
+        CheckedPhaseCorrespondence::real_pair(&owner, &checked[0], &checked[1], &mut prefix)
+            .is_err()
+    );
+    assert_eq!(prefix.usage().work, 1);
     let mut one_below = Budget::new(Limits {
         work: work - 1,
         ..Limits::default()
@@ -117,6 +133,15 @@ fn phase_complex_reading_correspondence() -> TestResult {
         &mut ledger()?,
     )?;
     let whole = Rc::new(case.whole.clone());
+    let mut short = Budget::new(Limits {
+        work: 3,
+        ..Limits::default()
+    })?;
+    assert!(
+        CheckedPhaseCorrespondence::complex_reading(&case.fixture.cas, &whole, &source, &mut short)
+            .is_err()
+    );
+    assert_eq!(short.usage().work, 1);
     let attached = CheckedPhaseCorrespondence::complex_reading(
         &case.fixture.cas,
         &whole,

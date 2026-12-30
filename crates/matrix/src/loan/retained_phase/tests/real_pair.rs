@@ -3018,10 +3018,10 @@ fn exercise_real_pair(
     }
     let admission_work = account.usage().work;
     let (expected_work, expected_staged, expected_output) = match (chart_kind, use_b_ratio, axis) {
-        (PhaseChart::LowerLeft, false, false) => (156_345_833, 62_606, 18_452),
-        (PhaseChart::PositiveReal, true, false) => (366_468_491, 51_271, 18_432),
-        (PhaseChart::PositiveReal, false, true) => (30_021_220, 49_119, 18_432),
-        (PhaseChart::PositiveReal, false, false) => (38_267_348, 49_119, 18_432),
+        (PhaseChart::LowerLeft, false, false) => (156_318_250, 62_606, 18_452),
+        (PhaseChart::PositiveReal, true, false) => (366_454_591, 51_271, 18_432),
+        (PhaseChart::PositiveReal, false, true) => (30_013_770, 49_119, 18_432),
+        (PhaseChart::PositiveReal, false, false) => (38_259_898, 49_119, 18_432),
         _ => unreachable!(),
     };
     assert_eq!(admission_work, expected_work);
