@@ -134,7 +134,22 @@ impl<P: Scalar + 'static> PreparedTrigAllocation<P> {
         budget: &mut Budget,
     ) -> Result<Self, PreparedTrigFailure> {
         Self::new_inner(
-            sine, cosine, owner, original, program, domains, None, None, budget,
+            sine, cosine, owner, original, program, domains, None, None, false, budget,
+        )
+    }
+
+    /// Admit a direct program whose search just ran under this account's ceiling.
+    pub(crate) fn new_retained(
+        sine: Rc<CheckedTrigLowering>,
+        cosine: Rc<CheckedTrigLowering>,
+        owner: &Rc<CheckedDeclarations>,
+        original: &Rc<CheckedExpression>,
+        program: SincosProgram<P>,
+        domains: &[TrigSourceRow<P>],
+        budget: &mut Budget,
+    ) -> Result<Self, PreparedTrigFailure> {
+        Self::new_inner(
+            sine, cosine, owner, original, program, domains, None, None, true, budget,
         )
     }
 
@@ -164,6 +179,7 @@ impl<P: Scalar + 'static> PreparedTrigAllocation<P> {
             &domains,
             Some(map),
             None,
+            true,
             budget,
         )
     }
@@ -194,6 +210,7 @@ impl<P: Scalar + 'static> PreparedTrigAllocation<P> {
             &domains,
             None,
             Some(map),
+            true,
             budget,
         )
     }
@@ -213,8 +230,18 @@ impl<P: Scalar + 'static> PreparedTrigAllocation<P> {
         domains: &[TrigSourceRow<P>],
         input_map: Option<crate::PreparedNumericalInput<P>>,
         published_map: Option<crate::PreparedPublishedNumericalInput<P>>,
+        retained_search: bool,
         budget: &mut Budget,
     ) -> Result<Self, PreparedTrigFailure> {
+        // A retained search has already spent its account allowance. Standalone
+        // callers supply a program independently and keep wrapper-first precedence.
+        let receipt = program.search_usage();
+        if retained_search {
+            budget.work(
+                receipt.ok_or(PreparedTrigFailure::ScheduleMismatch)?.work,
+                AT,
+            )?;
+        }
         budget.work(1, AT)?;
         if domains.is_empty() || domains.len() > 16 {
             return Err(PreparedTrigFailure::InputMapMismatch);
@@ -245,10 +272,10 @@ impl<P: Scalar + 'static> PreparedTrigAllocation<P> {
         {
             return Err(PreparedTrigFailure::ScheduleMismatch);
         }
-        let search_usage = program
-            .search_usage()
-            .ok_or(PreparedTrigFailure::ScheduleMismatch)?;
-        budget.work(search_usage.work, AT)?;
+        let search_usage = receipt.ok_or(PreparedTrigFailure::ScheduleMismatch)?;
+        if !retained_search {
+            budget.work(search_usage.work, AT)?;
+        }
         let output = u64::try_from(size_of::<Self>()).unwrap_or(u64::MAX);
         budget.check(BudgetKind::OutputBytes, output, AT)?;
         if !Rc::ptr_eq(sine.owner(), owner) || !Rc::ptr_eq(cosine.owner(), owner) {

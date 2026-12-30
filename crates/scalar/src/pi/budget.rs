@@ -69,6 +69,19 @@ impl PiBudget {
         self.usage
     }
 
+    /// Run one child against the remaining caller resources and an additional Work ceiling.
+    /// Keep its cumulative usage on either outcome without changing the caller policy.
+    pub fn with_work_cap<T>(&mut self, remaining: u64, child: impl FnOnce(&mut Self) -> T) -> T {
+        let mut bounded = *self;
+        bounded.limits.work = self
+            .limits
+            .work
+            .min(self.usage.work.saturating_add(remaining));
+        let result = child(&mut bounded);
+        self.usage = bounded.usage;
+        result
+    }
+
     /// Prepay a fixed bounded arithmetic schedule without refund on later refusal.
     pub(crate) fn work(&mut self, amount: u64) -> Result<(), PiError> {
         let total = self

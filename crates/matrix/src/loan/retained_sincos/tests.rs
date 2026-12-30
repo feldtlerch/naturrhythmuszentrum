@@ -37,7 +37,9 @@ use nrz_bindings::{
     Descriptor, Evidence, ExponentPolicy, Kind, Limits, ManagedChannel, ManagedInventory,
     ManagedRole, ManagedSymbol, Measure, Rational, Registry, Role,
 };
-use nrz_scalar::{ArithmeticContext, Enclosure, PiBudget, PiLimits, SincosCriticalStatus};
+use nrz_scalar::{
+    ArithmeticContext, Enclosure, Finite, PiBudget, PiEnclosure, PiLimits, SincosCriticalStatus,
+};
 use std::{mem::size_of, rc::Rc};
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
@@ -164,6 +166,88 @@ fn retained_sincos_general_payload() -> TestResult {
                 staged_bytes: 4096,
                 output_bytes: 8192,
             });
+            let mut prefix = 0;
+            let mut selected = 0;
+            for (child_cap, account_cap) in [
+                (0, None),
+                (1, None),
+                (2_000_000, Some(1)),
+                (2_000_000, None),
+                (2_000_000, Some(0)),
+            ] {
+                let (fresh_owner, fresh_root, fresh_support) = self::original()?;
+                let mut caller_limits = limits();
+                if let Some(extra) = account_cap {
+                    caller_limits.work = prefix + selected + extra;
+                }
+                let mut caller = ExecutionAccount::new(Budget::new(caller_limits)?)?;
+                let mut short = PiBudget::new(PiLimits {
+                    work: child_cap,
+                    ..pi_budget.limits()
+                });
+                let refused = heap.prepare_retained_sincos(
+                    &fresh_owner,
+                    &fresh_root,
+                    fresh_support,
+                    SincosPreparationSpec::$variant {
+                        pi_goals: &[$goal],
+                        domains: &domains,
+                        max_degree: 12,
+                        sine_target: Some(1.0 as $float),
+                        cosine_target: None,
+                    },
+                    &mut short,
+                    &arithmetic,
+                    &mut caller,
+                );
+                if child_cap == 2_000_000 && account_cap.is_none() {
+                    let admitted = refused?;
+                    selected = short.usage().work;
+                    assert!(selected > 1);
+                    heap.release_retained_sincos(admitted, &mut caller)
+                        .map_err(|(error, _)| error)?;
+                    continue;
+                }
+                assert!(refused.is_err());
+                if child_cap == 0 {
+                    assert_eq!(short.usage().work, 0);
+                    prefix = caller.usage().work;
+                } else {
+                    let expected = selected.max(1);
+                    assert_eq!(short.usage().work, expected);
+                    assert_eq!(caller.usage().work, prefix + expected);
+                }
+            }
+            for allowance in [1, selected] {
+                let (fresh_owner, fresh_root, fresh_support) = self::original()?;
+                let mut caller = ExecutionAccount::new(Budget::new(Limits {
+                    work: prefix + allowance,
+                    ..limits()
+                })?)?;
+                let pi = pi_budget.limits();
+                let mut ledger = PiBudget::new(pi);
+                PiEnclosure::new(Finite::new(1.0_f32)?, &arithmetic, &mut ledger)?;
+                let prior = ledger.usage().work;
+                let refused = heap.prepare_retained_sincos(
+                    &fresh_owner,
+                    &fresh_root,
+                    fresh_support,
+                    SincosPreparationSpec::$variant {
+                        pi_goals: &[$goal],
+                        domains: &domains,
+                        max_degree: 12,
+                        sine_target: Some(1.0 as $float),
+                        cosine_target: None,
+                    },
+                    &mut ledger,
+                    &arithmetic,
+                    &mut caller,
+                );
+                assert!(refused.is_err());
+                assert_eq!(ledger.usage().work - prior, allowance);
+                assert_eq!(caller.usage().work, prefix + allowance);
+                assert_eq!(ledger.limits(), pi);
+            }
             let law = heap.prepare_retained_sincos(
                 &owner,
                 &original,

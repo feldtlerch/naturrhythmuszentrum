@@ -218,7 +218,7 @@ impl<P: Scalar> SincosProgram<P> {
     ///
     /// The caller still owes CAS tail replay and original/input-map authentication;
     /// this scalar result alone is not a prepared original-function authority.
-    /// All pi attempts and wrapper transfer stages use the same cumulative ledger.
+    /// All pi attempts and symbolic search phases use the same cumulative ledger.
     ///
     /// # Errors
     /// Refuses malformed goals, unsupported finite range, unavailable pi resolution,
@@ -270,6 +270,10 @@ impl<P: Scalar> SincosProgram<P> {
         budget: &mut PiBudget,
         context: &ArithmeticContext,
     ) -> Result<Self, SincosFailure> {
+        let components = u64::from(sine_target.is_some()) + u64::from(cosine_target.is_some());
+        let _search = tracing::trace_span!(target: "nrz::work", "sincos.search",
+            format = ?P::PRECISION, components, tariff_revision = 1_u64)
+        .entered();
         let initial_usage = budget.usage();
         let inputs = Self::check_strata_request(
             pi_goals,
@@ -281,18 +285,34 @@ impl<P: Scalar> SincosProgram<P> {
         )?;
         let mut unresolved = false;
         let mut exceeded_target = false;
-        for &goal in pi_goals {
-            let pi = PiEnclosure::new(Finite::new(goal)?, context, budget)?;
+        for (index, &goal) in pi_goals.iter().enumerate() {
+            let _goal =
+                tracing::trace_span!(target: "nrz::work", "sincos.goal", goal = index as u64)
+                    .entered();
+            crate::observe("sincos", "pi-entry", "goals", 1, true);
+            let child = PiEnclosure::new(Finite::new(goal)?, context, budget);
+            crate::observe("sincos", "pi-exit", "goals", 1, child.is_ok());
+            let pi = child?;
             let mut goal_unresolved = false;
             for degree in 0..=max_degree {
                 budget.work(1)?;
-                let degree_count = u64::try_from(degree).map_err(|_| PiError::WorkLimit)?;
-                let pass_stages = 14_u64
-                    .checked_add(6_u64.checked_mul(degree_count).ok_or(PiError::WorkLimit)?)
+                let _attempt = tracing::trace_span!(target: "nrz::work", "sincos.candidate",
+                    degree = degree as u64, attempt = degree as u64)
+                .entered();
+                // One entitlement covers both passes and freeze, even on early exit.
+                let incidence = components
+                    .checked_mul(u64::try_from(degree + 1).map_err(|_| PiError::WorkLimit)?)
+                    .and_then(|n| n.checked_mul(strata.len() as u64 + 1))
                     .ok_or(PiError::WorkLimit)?;
+                budget.work(
+                    crate::precision_digits::<P>()
+                        .checked_add(incidence)
+                        .ok_or(PiError::WorkLimit)?,
+                )?;
+                crate::observe("sincos", "degree", "degrees", 1, true);
                 let mut rho = 0.0_f64;
-                for input in inputs.iter().take(strata.len()).flatten() {
-                    budget.work(pass_stages)?;
+                for (row, input) in inputs.iter().take(strata.len()).flatten().enumerate() {
+                    let _row = tracing::trace_span!(target: "nrz::work", "sincos.stratum", stratum = row as u64).entered();
                     let provisional = allocation::candidate(
                         pi,
                         degree,
@@ -303,6 +323,7 @@ impl<P: Scalar> SincosProgram<P> {
                         P::ZERO,
                         context,
                     );
+                    crate::observe("sincos", "provisional", "strata", 1, provisional.is_ok());
                     match provisional {
                         Ok(width) => rho = rho.max(width.rho),
                         Err(SincosFailure::UnresolvedReduction) => {
@@ -324,16 +345,14 @@ impl<P: Scalar> SincosProgram<P> {
                     unresolved = true;
                     break;
                 }
-                let freeze_stages = 10_u64
-                    .checked_add(8_u64.checked_mul(degree_count).ok_or(PiError::WorkLimit)?)
-                    .ok_or(PiError::WorkLimit)?;
-                budget.work(freeze_stages)?;
-                let mut program = Self::new(pi, degree, 0, context)?.freeze(native_rho, context)?;
+                let freeze = Self::new(pi, degree, 0, context)?.freeze(native_rho, context);
+                crate::observe("sincos", "freeze", "schedules", 1, freeze.is_ok());
+                let mut program = freeze?;
                 let frozen = program.frozen.ok_or(SincosFailure::ScheduleLimit)?;
                 let mut maximum_width = 0.0_f64;
-                for input in inputs.iter().take(strata.len()).flatten() {
-                    budget.work(pass_stages)?;
-                    let width = allocation::candidate(
+                for (row, input) in inputs.iter().take(strata.len()).flatten().enumerate() {
+                    let _row = tracing::trace_span!(target: "nrz::work", "sincos.stratum", stratum = row as u64).entered();
+                    let candidate = allocation::candidate(
                         pi,
                         degree,
                         input.magnitude.to_f64(),
@@ -342,15 +361,20 @@ impl<P: Scalar> SincosProgram<P> {
                         frozen.sine_tail,
                         frozen.cosine_tail,
                         context,
-                    )?;
+                    );
+                    crate::observe("sincos", "frozen", "strata", 1, candidate.is_ok());
+                    let width = candidate?;
                     maximum_width = maximum_width.max(width.sine.max(width.cosine));
                 }
                 let sine_fits = sine_target.is_none_or(|target| maximum_width <= target.to_f64());
                 let cosine_fits =
                     cosine_target.is_none_or(|target| maximum_width <= target.to_f64());
                 if sine_fits && cosine_fits {
+                    budget.work(1)?;
                     budget.work(
-                        2 + 2 * u64::try_from(strata.len()).map_err(|_| PiError::WorkLimit)?,
+                        components
+                            .checked_mul(strata.len() as u64)
+                            .ok_or(PiError::WorkLimit)?,
                     )?;
                     // Preflight reserved headroom for this result and every possible pi child.
                     let storage = budget.storage(size_of::<Self>(), size_of::<Self>())?;
@@ -360,6 +384,13 @@ impl<P: Scalar> SincosProgram<P> {
                     program.component_targets = Some((sine_target, cosine_target));
                     program.allocation_width = Some(maximum_width);
                     budget.publish(storage);
+                    crate::observe(
+                        "sincos",
+                        "publication",
+                        "bytes",
+                        size_of::<Self>() as u64,
+                        true,
+                    );
                     let final_usage = budget.usage();
                     program.search_usage = Some(PiUsage {
                         work: final_usage.work - initial_usage.work,
@@ -403,32 +434,20 @@ impl<P: Scalar> SincosProgram<P> {
         budget: &mut PiBudget,
     ) -> Result<[Option<NativeInput<P>>; 16], SincosFailure> {
         budget.work(1)?;
-        let stratum_count = u64::try_from(strata.len()).map_err(|_| PiError::WorkLimit)?;
-        budget.work(4_u64.checked_add(stratum_count).ok_or(PiError::WorkLimit)?)?;
-        let goals = u64::try_from(pi_goals.len()).map_err(|_| PiError::WorkLimit)?;
-        let goal_bytes = u64::try_from(size_of::<P>()).map_err(|_| PiError::WorkLimit)?;
-        let stratum_bytes = stratum_count
-            .checked_mul(
-                u64::try_from(size_of::<SincosInputStratum<P>>())
-                    .map_err(|_| PiError::WorkLimit)?,
-            )
-            .ok_or(PiError::WorkLimit)?;
-        let payload = stratum_bytes
-            .checked_add(2_u64.checked_mul(goal_bytes).ok_or(PiError::WorkLimit)?)
-            .and_then(|value| value.checked_add(12))
-            .ok_or(PiError::WorkLimit)?;
-        budget.work(
-            goals
-                .checked_mul(goal_bytes + 1)
-                .and_then(|value| value.checked_add(payload))
-                .ok_or(PiError::WorkLimit)?,
-        )?;
         if pi_goals.is_empty() || max_degree > 12 || strata.is_empty() || strata.len() > 16 {
             return Err(SincosFailure::ScheduleLimit);
         }
         if sine_target.is_none() && cosine_target.is_none() {
             return Err(SincosFailure::ScheduleLimit);
         }
+        let goals = u64::try_from(pi_goals.len()).map_err(|_| PiError::WorkLimit)?;
+        let components = u64::from(sine_target.is_some()) + u64::from(cosine_target.is_some());
+        let inspection = goals
+            .checked_add(crate::precision_digits::<P>())
+            .and_then(|n| n.checked_add(strata.len() as u64))
+            .and_then(|n| n.checked_add(components))
+            .ok_or(PiError::WorkLimit)?;
+        budget.work(inspection)?;
         for target in [sine_target, cosine_target].into_iter().flatten() {
             if !target.is_finite() || target <= P::ZERO {
                 return Err(SincosFailure::ScheduleLimit);
@@ -442,6 +461,13 @@ impl<P: Scalar> SincosProgram<P> {
             let invalid_diameter = !stratum.diameter.is_finite()
                 || stratum.diameter < P::ZERO
                 || stratum.diameter > P::from_u8(32);
+            crate::observe(
+                "sincos",
+                "inspection-row",
+                "strata",
+                1,
+                !(invalid_magnitude || invalid_diameter),
+            );
             if invalid_magnitude || invalid_diameter {
                 return Err(SincosFailure::OutsideReductionRange);
             }
@@ -452,10 +478,10 @@ impl<P: Scalar> SincosProgram<P> {
         }
         let mut previous = None;
         for &goal in pi_goals {
-            if !goal.is_finite()
-                || goal <= P::ZERO
-                || previous.is_some_and(|earlier| goal >= earlier)
-            {
+            let valid =
+                goal.is_finite() && goal > P::ZERO && previous.is_none_or(|earlier| goal < earlier);
+            crate::observe("sincos", "inspection", "goals", 1, valid);
+            if !valid {
                 return Err(SincosFailure::ScheduleLimit);
             }
             previous = Some(goal);
@@ -713,7 +739,12 @@ impl<P: Scalar> SincosProgram<P> {
         let _span =
             tracing::trace_span!("nrz.kernel", family = "prepared-sincos", revision = 1_u64)
                 .entered();
-        self.check_runtime_input(stratum_index, argument, context)?;
+        let _evaluation = tracing::trace_span!(target: "nrz::work", "sincos.native",
+            format = ?P::PRECISION, stratum = stratum_index as u64, degree = self.degree as u64)
+        .entered();
+        let checked = self.check_runtime_input(stratum_index, argument, context);
+        crate::observe("sincos", "evaluation", "inputs", 1, checked.is_ok());
+        checked?;
         if argument.lower().get() == P::ZERO && argument.upper().get() == P::ZERO {
             return Ok(SincosOutput {
                 sine: Self::exact(P::ZERO)?,
@@ -778,6 +809,7 @@ impl<P: Scalar> SincosProgram<P> {
                 cosine,
             });
             count += 1;
+            crate::observe("sincos", "alternative", "alternatives", 1, true);
         }
         let Some(first) = alternatives[0] else {
             return Err(SincosFailure::UnresolvedReduction);
@@ -904,6 +936,7 @@ impl<P: Scalar> SincosProgram<P> {
             term = term.mul(Self::exact(rho)?, context)?;
             term = term.div(Self::exact(divisor)?, context)?;
         }
+        crate::observe("sincos", "tail", "factors", power as u64, true);
         Ok(term.upper().get())
     }
 
@@ -948,6 +981,101 @@ mod tests {
     use super::*;
     use crate::{PiBudget, PiLimits};
 
+    use std::sync::{Arc, Mutex};
+    use tracing::{Event, Metadata, Subscriber, span, subscriber};
+
+    /// Keep only the active nesting and phase presence for one scoped execution.
+    #[derive(Debug, Default)]
+    struct Joined {
+        next: u64,
+        stack: Vec<span::Id>,
+        owners: [Option<span::Id>; 5],
+        seen: u16,
+    }
+
+    #[derive(Debug, Default, Clone)]
+    struct Mirror(Arc<Mutex<Joined>>);
+
+    #[derive(Default)]
+    struct Fields {
+        phase: String,
+        unit: String,
+        scalar: bool,
+    }
+
+    impl tracing::field::Visit for Fields {
+        fn record_debug(&mut self, _: &tracing::field::Field, _: &dyn core::fmt::Debug) {}
+        fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+            assert!(value.len() <= 64);
+            match field.name() {
+                "operation" => self.scalar = value == "sincos",
+                "phase" => value.clone_into(&mut self.phase),
+                "unit" => value.clone_into(&mut self.unit),
+                _ => {}
+            }
+        }
+    }
+
+    impl Subscriber for Mirror {
+        fn enabled(&self, meta: &Metadata<'_>) -> bool {
+            meta.target() == "nrz::work"
+        }
+        fn new_span(&self, attributes: &span::Attributes<'_>) -> span::Id {
+            let mut state = self.0.lock().expect("span state");
+            state.next += 1;
+            let id = span::Id::from_u64(state.next);
+            let owner = match attributes.metadata().name() {
+                "sincos.search" => 0,
+                "sincos.goal" => 1,
+                "sincos.candidate" => 2,
+                "sincos.stratum" => 3,
+                "sincos.native" => 4,
+                _ => return id,
+            };
+            state.owners[owner] = Some(id.clone());
+            id
+        }
+        fn record(&self, _: &span::Id, _: &span::Record<'_>) {}
+        fn record_follows_from(&self, _: &span::Id, _: &span::Id) {}
+        fn enter(&self, id: &span::Id) {
+            let mut state = self.0.lock().expect("entry");
+            assert!(state.stack.len() < 16);
+            state.stack.push(id.clone());
+        }
+        fn exit(&self, id: &span::Id) {
+            assert_eq!(self.0.lock().expect("exit").stack.pop().as_ref(), Some(id));
+        }
+        fn event(&self, event: &Event<'_>) {
+            let mut fields = Fields::default();
+            event.record(&mut fields);
+            if !fields.scalar {
+                return;
+            }
+            let (owner, flag, unit) = match fields.phase.as_str() {
+                "inspection" => (0, 1, "goals"),
+                "pi-entry" => (1, 2, "goals"),
+                "pi-exit" => (1, 4, "goals"),
+                "degree" => (2, 8, "degrees"),
+                "provisional" => (3, 16, "strata"),
+                "freeze" => (2, 32, "schedules"),
+                "frozen" => (3, 64, "strata"),
+                "publication" => (2, 128, "bytes"),
+                "evaluation" => (4, 256, "inputs"),
+                "alternative" => (4, 512, "alternatives"),
+                "tail" => (2, 1024, "factors"),
+                "coefficient" => (3, 2048, "coefficients"),
+                "transfer" => (3, 4096, "stages"),
+                "inspection-row" => (0, 8192, "strata"),
+                phase => panic!("unknown sincos phase {phase}"),
+            };
+            assert_eq!(fields.unit, unit);
+            let mut state = self.0.lock().expect("event");
+            assert!(state.owners[owner].is_some());
+            assert_eq!(state.stack.last(), state.owners[owner].as_ref());
+            state.seen |= flag;
+        }
+    }
+
     fn pi<P: Scalar>(tolerance: P, context: &ArithmeticContext) -> PiEnclosure<P> {
         let mut budget = PiBudget::new(PiLimits {
             work: 100_000,
@@ -974,7 +1102,8 @@ mod tests {
         reason = "both binary formats share the selection, resource and Work controls"
     )]
     fn sincos_conditional_allocation_selection() -> Result<(), Box<dyn std::error::Error>> {
-        fn run<P: Scalar>(goal: P, bits: u32) -> Result<(), Box<dyn std::error::Error>> {
+        type Attempt = (PiUsage, PiUsage, usize, Option<f64>);
+        fn run<P: Scalar>(goal: P, bits: u32) -> Result<Attempt, Box<dyn std::error::Error>> {
             let context = ArithmeticContext::new()?;
             let limits = PiLimits {
                 work: 1_000_000,
@@ -1017,24 +1146,54 @@ mod tests {
                 Ok(program.evaluate(P::ONE, &context)?)
             );
             let total_work = budget.usage().work;
-            let preflight = 1
-                + (4 + 1)
-                + (size_of::<P>() + 1)
-                + size_of::<SincosInputStratum<P>>()
-                + 2 * size_of::<P>()
-                + 12;
+            let precision = match P::PRECISION {
+                Precision::F32 => 24_u64,
+                Precision::F64 => 53,
+            };
+            let preflight = precision + 5;
             let attempted = u64::try_from(program.degree() + 1)?;
-            let expected = u64::try_from(preflight)?
+            let expected = preflight
                 + program.pi_evidence().work_used()
-                + attempted * 39
-                + 10 * (attempted - 1) * attempted
-                + 4;
+                + attempted * (1 + precision)
+                + 2 * attempted * (attempted + 1)
+                + 3;
             assert_eq!(total_work, expected);
             let pinned = match P::PRECISION {
-                Precision::F32 => 366,
-                Precision::F64 => 861,
+                Precision::F32 => 219,
+                Precision::F64 => 656,
             };
             assert_eq!(total_work, pinned);
+            for (goals, retained) in [(&[][..], 1), (&[goal, goal][..], precision + 6)] {
+                let mut invalid = PiBudget::new(limits);
+                assert_eq!(
+                    SincosProgram::prepare_allocated(
+                        goals,
+                        12,
+                        bits,
+                        P::from_u8(16),
+                        P::ZERO,
+                        &context,
+                        &mut invalid,
+                    )
+                    .expect_err("invalid goal schedule"),
+                    SincosFailure::ScheduleLimit
+                );
+                assert_eq!(invalid.usage().work, retained);
+            }
+            let mut exact = PiBudget::new(PiLimits {
+                work: pinned,
+                ..limits
+            });
+            SincosProgram::prepare_allocated(
+                &[goal],
+                12,
+                bits,
+                P::from_u8(16),
+                P::ZERO,
+                &context,
+                &mut exact,
+            )?;
+            assert_eq!(exact.usage(), budget.usage());
             assert_eq!(
                 budget.usage().output_bytes,
                 size_of::<PiEnclosure<P>>() + size_of::<SincosProgram<P>>()
@@ -1062,7 +1221,7 @@ mod tests {
                 .expect_err("one-below preparation output"),
                 SincosFailure::Pi(PiError::OutputBytesLimit)
             );
-            assert_eq!(one_below_output.usage().work, u64::try_from(preflight)?);
+            assert_eq!(one_below_output.usage().work, preflight);
             assert_eq!(one_below_output.usage().steps, 0);
             let mut no_output = PiBudget::new(PiLimits {
                 output_bytes: size_of::<PiEnclosure<P>>(),
@@ -1081,7 +1240,7 @@ mod tests {
                 .expect_err("output reservation precedes pi refinement"),
                 SincosFailure::Pi(PiError::OutputBytesLimit)
             );
-            assert_eq!(no_output.usage().work, u64::try_from(preflight)?);
+            assert_eq!(no_output.usage().work, preflight);
             assert_eq!(no_output.usage().steps, 0);
             let mut no_child_headroom = PiBudget::new(PiLimits {
                 output_bytes: size_of::<SincosProgram<P>>(),
@@ -1100,7 +1259,7 @@ mod tests {
                 .expect_err("pi-child headroom precedes refinement"),
                 SincosFailure::Pi(PiError::OutputBytesLimit)
             );
-            assert_eq!(no_child_headroom.usage().work, u64::try_from(preflight)?);
+            assert_eq!(no_child_headroom.usage().work, preflight);
             assert_eq!(no_child_headroom.usage().steps, 0);
             let mut one_below = PiBudget::new(PiLimits {
                 work: pinned - 1,
@@ -1119,6 +1278,60 @@ mod tests {
                 .expect_err("one-below preparation Work"),
                 SincosFailure::Pi(PiError::WorkLimit)
             );
+            assert_eq!(one_below.usage().work, pinned - 2);
+            let mut overflow = PiBudget::new(PiLimits {
+                work: u64::MAX,
+                ..limits
+            });
+            overflow.work(u64::MAX - 1)?;
+            assert_eq!(
+                SincosProgram::prepare_allocated(
+                    &[goal],
+                    12,
+                    bits,
+                    P::ONE,
+                    P::ZERO,
+                    &context,
+                    &mut overflow
+                )
+                .expect_err("checked ledger total"),
+                SincosFailure::Pi(PiError::WorkLimit)
+            );
+            assert_eq!(overflow.usage().work, u64::MAX);
+            for (limit, prefix) in [
+                (0, 0),
+                (1, 1),
+                (preflight - 1, 1),
+                (preflight, preflight),
+                (
+                    preflight + program.pi_evidence().work_used(),
+                    preflight + program.pi_evidence().work_used(),
+                ),
+                (
+                    preflight + program.pi_evidence().work_used() + precision + 4,
+                    preflight + program.pi_evidence().work_used() + 1,
+                ),
+                (pinned - 3, pinned - 3),
+            ] {
+                let mut short = PiBudget::new(PiLimits {
+                    work: limit,
+                    ..limits
+                });
+                assert_eq!(
+                    SincosProgram::prepare_allocated(
+                        &[goal],
+                        12,
+                        bits,
+                        P::from_u8(16),
+                        P::ZERO,
+                        &context,
+                        &mut short
+                    )
+                    .expect_err("phase ceiling"),
+                    SincosFailure::Pi(PiError::WorkLimit)
+                );
+                assert_eq!(short.usage().work, prefix);
+            }
             let mut low_degree = PiBudget::new(limits);
             assert_eq!(
                 SincosProgram::prepare_allocated(
@@ -1141,10 +1354,34 @@ mod tests {
                     .expect_err("runtime rho"),
                 SincosFailure::UnresolvedReduction
             );
-            Ok(())
+            Ok((
+                budget.usage(),
+                one_below.usage(),
+                program.degree(),
+                program.allocation_width(),
+            ))
         }
-        run(0.000_000_3_f32, 10)?;
-        run(5e-16_f64, 35)?;
+        // Keep a second dispatcher alive so scoped tracing rebuilds callsite interest.
+        let _fallback = tracing::Dispatch::new(subscriber::NoSubscriber::default());
+        let observer = Mirror::default();
+        for wide in [false, true] {
+            let attempt = || {
+                if wide {
+                    run(5e-16_f64, 35)
+                } else {
+                    run(0.000_000_3_f32, 10)
+                }
+            };
+            let disabled = subscriber::with_default(subscriber::NoSubscriber::default(), attempt)?;
+            assert_eq!(
+                subscriber::with_default(observer.clone(), attempt)?,
+                disabled
+            );
+            let mut joined = observer.0.lock().expect("finished");
+            assert_eq!(joined.stack.last(), None);
+            assert_eq!(joined.seen, 16383);
+            joined.seen = 0;
+        }
         let context = ArithmeticContext::new()?;
         let mut budget = PiBudget::new(PiLimits {
             work: 1_000_000,
@@ -1181,7 +1418,7 @@ mod tests {
             .expect_err("failed pi refinement"),
             SincosFailure::Pi(PiError::StepLimit)
         );
-        assert_eq!(failed_pi.usage().work, 59 + provider.usage().work);
+        assert_eq!(failed_pi.usage().work, 58 + provider.usage().work);
         Ok(())
     }
 
@@ -1214,6 +1451,40 @@ mod tests {
                     diameter: P::ZERO,
                 },
             ];
+            let precision = match P::PRECISION {
+                Precision::F32 => 24_u64,
+                Precision::F64 => 53,
+            };
+            let mut cumulative = PiBudget::new(limits);
+            let _prior = PiEnclosure::new(Finite::new(goal)?, &context, &mut cumulative)?;
+            let prior = cumulative.usage();
+            for components in 1..=2_u64 {
+                let before = cumulative.usage();
+                let selected = SincosProgram::prepare_allocated_strata(
+                    &[P::ONE, goal],
+                    0,
+                    &[strata[0]; 16],
+                    Some(P::from_u8(16)),
+                    (components == 2).then_some(P::from_u8(16)),
+                    &mut cumulative,
+                    &context,
+                )?;
+                let receipt = selected.search_usage().expect("delta");
+                let inspection = 1 + precision + 2 + 16 + components;
+                let candidate = 1 + precision + components * 17;
+                let publication = 1 + components * 16;
+                assert_eq!(
+                    receipt.work,
+                    inspection + 1 + precision + candidate + prior.work + candidate + publication
+                );
+                assert_eq!(receipt.work, cumulative.usage().work - before.work);
+                assert_eq!(receipt.steps, cumulative.usage().steps - before.steps);
+                assert_eq!(
+                    receipt.output_bytes,
+                    cumulative.usage().output_bytes - before.output_bytes
+                );
+                assert_eq!(receipt.staged_bytes, cumulative.usage().staged_bytes);
+            }
             let sine_target = P::ONE;
             let cosine_target = P::ONE / P::from_u8(2);
             let program = SincosProgram::prepare_allocated_strata(
@@ -1346,6 +1617,12 @@ mod tests {
                 result.expect_err("complete input width exceeds target"),
                 SincosFailure::TargetNotCertifiable
             );
+            // Thirteen degree entries and all four incidences at each order.
+            let exhausted = match P::PRECISION {
+                Precision::F32 => 29 + 47 + 689,
+                Precision::F64 => 58 + 105 + 1066,
+            };
+            assert_eq!(budget.usage().work, exhausted);
             Ok(())
         }
         run(0.000_000_3_f32, 10)?;

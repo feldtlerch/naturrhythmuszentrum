@@ -491,34 +491,36 @@ fn point<P: TrigFormat>(milliampere: bool, rational: bool, trig_case: TrigCase) 
         .coordinate()
         .clone();
         let mut pi_terms = Budget::new(Limits::default())?;
-        let zero = Rational::zero();
-        let support = WaveformSupport {
-            argument: coordinate.clone(),
-            domain: coordinate,
-            intervals: vec![SupportInterval {
-                lower: zero.clone(),
-                upper: Rational::from_ratio(3, 1, &mut pi_terms)?,
-                lower_closed: true,
-                upper_closed: true,
-            }],
-            sine: vec![CriticalIndexRange {
-                first: zero.clone(),
-                last: zero.clone(),
-            }],
-            cosine: vec![CriticalIndexRange {
-                first: zero,
-                last: Rational::from_ratio(1, 1, &mut pi_terms)?,
-            }],
-            pi: PiBoundCertificate {
-                version: 1,
-                terms: [2, 1],
-                sums: [
-                    Rational::parse("74/375", &mut pi_terms)?,
-                    Rational::parse("1/239", &mut pi_terms)?,
-                ],
-                lower: Rational::parse("640/205", &mut pi_terms)?,
-                upper: Rational::parse("640/203", &mut pi_terms)?,
-            },
+        let mut support = || -> Result<WaveformSupport, Box<dyn std::error::Error>> {
+            let zero = Rational::zero();
+            Ok(WaveformSupport {
+                argument: coordinate.clone(),
+                domain: coordinate.clone(),
+                intervals: vec![SupportInterval {
+                    lower: zero.clone(),
+                    upper: Rational::from_ratio(3, 1, &mut pi_terms)?,
+                    lower_closed: true,
+                    upper_closed: true,
+                }],
+                sine: vec![CriticalIndexRange {
+                    first: zero.clone(),
+                    last: zero.clone(),
+                }],
+                cosine: vec![CriticalIndexRange {
+                    first: zero,
+                    last: Rational::from_ratio(1, 1, &mut pi_terms)?,
+                }],
+                pi: PiBoundCertificate {
+                    version: 1,
+                    terms: [2, 1],
+                    sums: [
+                        Rational::parse("74/375", &mut pi_terms)?,
+                        Rational::parse("1/239", &mut pi_terms)?,
+                    ],
+                    lower: Rational::parse("640/205", &mut pi_terms)?,
+                    upper: Rational::parse("640/203", &mut pi_terms)?,
+                },
+            })
         };
         let wrong_original = Rc::new((*original).clone());
         let wrong = PreparedNumericalInput::new(
@@ -531,7 +533,7 @@ fn point<P: TrigFormat>(milliampere: bool, rational: bool, trig_case: TrigCase) 
             &mut budget,
         );
         assert!(matches!(wrong, Err(NumericalInputFailure::Original)));
-        let mut account = ExecutionAccount::new(Budget::new(Limits {
+        let admission_limits = Limits {
             work: 4_000_000_000,
             arithmetic_steps: 40_000_000,
             component_bits: 32_768,
@@ -539,7 +541,8 @@ fn point<P: TrigFormat>(milliampere: bool, rational: bool, trig_case: TrigCase) 
             output_bytes: 4_194_304,
             staged_payload_bytes: 64_000_000,
             ..Limits::default()
-        })?)?;
+        };
+        let mut account = ExecutionAccount::new(Budget::new(admission_limits.clone())?)?;
         let mut pi_budget = PiBudget::new(PiLimits {
             work: 2_000_000,
             steps: 100,
@@ -547,10 +550,34 @@ fn point<P: TrigFormat>(milliampere: bool, rational: bool, trig_case: TrigCase) 
             output_bytes: 8192,
         });
         let before_residence = heap.residence(&mut account, 1000)?;
+        if !outside {
+            super::sincos_allocation_bridge::forwarding(
+                &admission_limits,
+                pi_budget.limits(),
+                |child, caller| {
+                    let law = heap.prepare_retained_sincos(
+                        &owner,
+                        &original,
+                        support()?,
+                        P::spec(
+                            Rc::clone(&semantic),
+                            std::slice::from_ref(&binding),
+                            &selected,
+                        ),
+                        child,
+                        &arithmetic,
+                        caller,
+                    )?;
+                    heap.release_retained_sincos(law, caller)
+                        .map_err(|(error, _)| error)?;
+                    Ok(())
+                },
+            )?;
+        }
         let attempted = heap.prepare_retained_sincos(
             &owner,
             &original,
-            support,
+            support()?,
             P::spec(
                 Rc::clone(&semantic),
                 std::slice::from_ref(&binding),

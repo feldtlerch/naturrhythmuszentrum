@@ -13,10 +13,73 @@ use nrz_bindings::{
 };
 use nrz_matrix::{PreparedTrigAllocation, PreparedTrigFailure, TrigNativeDomain, TrigSourceRow};
 use nrz_scalar::{
-    ArithmeticContext, PiBudget, PiLimits, Precision, Scalar, SincosInputStratum, SincosProgram,
+    ArithmeticContext, Finite, PiBudget, PiEnclosure, PiLimits, Precision, Scalar,
+    SincosInputStratum, SincosProgram,
 };
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+/// Replay an identical retained request through each ledger ceiling. A zero
+/// scalar allowance isolates lowering and input-map Work on a fresh account.
+pub(super) fn forwarding(
+    limits: &Limits,
+    pi: PiLimits,
+    mut attempt: impl FnMut(&mut PiBudget, &mut nrz_matrix::ExecutionAccount) -> TestResult,
+) -> TestResult {
+    let mut baseline = nrz_matrix::ExecutionAccount::new(Budget::new(limits.clone())?)?;
+    let mut empty = PiBudget::new(PiLimits { work: 0, ..pi });
+    assert!(attempt(&mut empty, &mut baseline).is_err());
+    assert_eq!(empty.usage().work, 0);
+    // The first lowering may retain this request's own closed graph nodes.
+    // Compare repeated requests only after that first admission.
+    let mut repeated = nrz_matrix::ExecutionAccount::new(Budget::new(limits.clone())?)?;
+    assert!(attempt(&mut empty, &mut repeated).is_err());
+    let prefix = repeated.usage().work;
+    let mut full = nrz_matrix::ExecutionAccount::new(Budget::new(limits.clone())?)?;
+    let mut successful = PiBudget::new(pi);
+    attempt(&mut successful, &mut full)?;
+    let spent = successful.usage().work;
+    assert!(spent > 1);
+    assert!(full.usage().work > prefix + spent);
+    for (child, parent, expected) in [
+        (1, limits.work, 1),
+        (pi.work, prefix + 1, 1),
+        (spent - 1, limits.work, spent - 1),
+        (pi.work, prefix + spent - 1, spent - 1),
+        (pi.work, prefix + spent, spent),
+    ] {
+        let mut account = nrz_matrix::ExecutionAccount::new(Budget::new(Limits {
+            work: parent,
+            ..limits.clone()
+        })?)?;
+        let mut ledger = PiBudget::new(PiLimits { work: child, ..pi });
+        assert!(attempt(&mut ledger, &mut account).is_err());
+        let delta = ledger.usage().work;
+        if expected == spent {
+            assert_eq!(ledger.usage(), successful.usage());
+        } else {
+            assert!(delta > 0 && delta <= expected);
+            assert!(ledger.usage().output_bytes < successful.usage().output_bytes);
+        }
+        assert_eq!(account.usage().work, prefix + delta);
+        assert_eq!(ledger.limits().work, child);
+    }
+    let arithmetic = ArithmeticContext::new()?;
+    for allowance in [1, spent] {
+        let mut account = nrz_matrix::ExecutionAccount::new(Budget::new(Limits {
+            work: prefix + allowance,
+            ..limits.clone()
+        })?)?;
+        let mut ledger = PiBudget::new(pi);
+        PiEnclosure::new(Finite::new(1.0_f32)?, &arithmetic, &mut ledger)?;
+        let prior = ledger.usage().work;
+        assert!(attempt(&mut ledger, &mut account).is_err());
+        assert_eq!(ledger.usage().work - prior, allowance);
+        assert_eq!(account.usage().work, prefix + allowance);
+        assert_eq!(ledger.limits(), pi);
+    }
+    Ok(())
+}
 
 fn budget() -> Result<Budget, Box<dyn std::error::Error>> {
     Ok(Budget::new(Limits::default())?)
@@ -264,6 +327,20 @@ fn trig_prepared_allocation_composition() -> TestResult {
                 TrigLoweringError::SourceMismatch
             ))
         ));
+        let mut entry_only = Budget::new(Limits { work: 1, ..limits })?;
+        assert!(
+            PreparedTrigAllocation::new(
+                Rc::clone(&sine),
+                Rc::clone(&cosine),
+                &owner,
+                &original,
+                program,
+                &domains,
+                &mut entry_only,
+            )
+            .is_err()
+        );
+        assert_eq!(entry_only.usage().work, 1);
         let mut proof_budget = Budget::new(limits.clone())?;
         let prepared = PreparedTrigAllocation::new(
             Rc::clone(&sine),
@@ -424,10 +501,17 @@ fn trig_prepared_allocation_composition() -> TestResult {
         }
         let work_used = proof_budget.usage().work;
         let expected_work = match P::PRECISION {
-            Precision::F32 => 13_844_592,
-            Precision::F64 => 1_010_472_314,
+            Precision::F32 => 13_844_405,
+            Precision::F64 => 1_010_472_178,
         };
         assert_eq!(work_used, expected_work);
+        assert_eq!(
+            prepared.search_usage().work,
+            match P::PRECISION {
+                Precision::F32 => 159,
+                Precision::F64 => 304,
+            }
+        );
         assert_eq!(
             prepared.search_usage(),
             program.search_usage().expect("scalar receipt")
@@ -467,8 +551,8 @@ fn trig_prepared_allocation_composition() -> TestResult {
                 })
         ));
         let refused_prefix = match P::PRECISION {
-            Precision::F32 => 13_844_560,
-            Precision::F64 => 1_010_472_282,
+            Precision::F32 => 13_844_373,
+            Precision::F64 => 1_010_472_146,
         };
         assert_eq!(one_below_budget.usage().work, refused_prefix);
         for (row, value) in [(0, P::ONE), (1, P::from_u8(16))] {

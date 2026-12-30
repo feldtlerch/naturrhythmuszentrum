@@ -182,6 +182,22 @@ fn support_heap_bytes(support: &WaveformSupport) -> u64 {
     })
 }
 
+/// Retain failed prefixes here. A successful search transfers through the
+/// allocation constructor before its first wrapper debit.
+fn search<P: Scalar>(
+    pi_budget: &mut PiBudget,
+    budget: &mut Budget,
+    prepare: impl FnOnce(&mut PiBudget) -> Result<SincosProgram<P>, SincosFailure>,
+) -> Result<SincosProgram<P>, RetainedSincosError> {
+    let before = pi_budget.usage().work;
+    let remaining = budget.limits().work - budget.usage().work;
+    let result = pi_budget.with_work_cap(remaining, prepare);
+    if result.is_err() {
+        budget.work(pi_budget.usage().work - before, AT)?;
+    }
+    Ok(result?)
+}
+
 /// Construct the native schedule from checked original input rows in one format.
 #[expect(
     clippy::too_many_arguments,
@@ -202,16 +218,18 @@ fn native<P: Scalar + 'static>(
     budget: &mut Budget,
 ) -> Result<PreparedTrigAllocation<P>, RetainedSincosError> {
     let (input, count) = strata(domains)?;
-    let program = SincosProgram::prepare_allocated_strata(
-        goals,
-        max_degree,
-        &input[..count],
-        sine_target,
-        cosine_target,
-        pi_budget,
-        context,
-    )?;
-    Ok(PreparedTrigAllocation::new(
+    let program = search(pi_budget, budget, |child| {
+        SincosProgram::prepare_allocated_strata(
+            goals,
+            max_degree,
+            &input[..count],
+            sine_target,
+            cosine_target,
+            child,
+            context,
+        )
+    })?;
+    Ok(PreparedTrigAllocation::new_retained(
         Rc::clone(sine),
         Rc::clone(cosine),
         owner,
@@ -253,15 +271,17 @@ fn mapped_native<P: Scalar + 'static>(
         magnitude: root.abs().upper().get(),
         diameter,
     }];
-    let program = SincosProgram::prepare_allocated_strata(
-        goals,
-        max_degree,
-        &input,
-        sine_target,
-        cosine_target,
-        pi_budget,
-        context,
-    )?;
+    let program = search(pi_budget, budget, |child| {
+        SincosProgram::prepare_allocated_strata(
+            goals,
+            max_degree,
+            &input,
+            sine_target,
+            cosine_target,
+            child,
+            context,
+        )
+    })?;
     Ok(PreparedTrigAllocation::new_mapped(
         Rc::clone(sine),
         Rc::clone(cosine),
@@ -297,15 +317,17 @@ fn published_native<P: Scalar + 'static>(
         magnitude: root.domain.abs().upper().get(),
         diameter: root.diameter,
     }];
-    let program = SincosProgram::prepare_allocated_strata(
-        goals,
-        max_degree,
-        &input,
-        sine_target,
-        cosine_target,
-        pi_budget,
-        context,
-    )?;
+    let program = search(pi_budget, budget, |child| {
+        SincosProgram::prepare_allocated_strata(
+            goals,
+            max_degree,
+            &input,
+            sine_target,
+            cosine_target,
+            child,
+            context,
+        )
+    })?;
     Ok(PreparedTrigAllocation::new_published(
         Rc::clone(sine),
         Rc::clone(cosine),

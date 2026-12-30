@@ -240,6 +240,13 @@ pub(super) fn candidate<P: Scalar>(
             .and_then(|bound| bound.div(twice_j, format))
             .ok_or(SincosFailure::TargetNotCertifiable)?;
     }
+    crate::observe(
+        "sincos",
+        "coefficient",
+        "coefficients",
+        2 * (degree as u64 + 1),
+        true,
+    );
     let mut sine = sine_coefficients[degree];
     let mut cosine = cosine_coefficients[degree];
     for j in (0..degree).rev() {
@@ -250,6 +257,7 @@ pub(super) fn candidate<P: Scalar>(
             .fma(squared, cosine_coefficients[j], format)
             .ok_or(SincosFailure::TargetNotCertifiable)?;
     }
+    crate::observe("sincos", "transfer", "stages", 2 * degree as u64, true);
     sine = sine
         .mul(reduced, format)
         .ok_or(SincosFailure::TargetNotCertifiable)?;
