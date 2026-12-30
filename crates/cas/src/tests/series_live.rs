@@ -75,7 +75,7 @@ fn compose_multiple_slot_reservation() -> TestResult {
             needed,
             b.usage().work
         ),
-        (640, 2144, 30_612, 64_007, 63_368, 179_407)
+        (640, 2144, 30_612, 64_007, 63_368, 179_210)
     );
     assert_eq!(
         fault,
@@ -102,13 +102,13 @@ fn series_source_seed_publication_reservation() -> TestResult {
     // The released-certificate base 28,256 and 4,012 held evidence give 32,268.
     // The newly registered 1,294-byte source judgment and 128-byte slot make
     // the complete sealing peak 33,690; one below cannot discard the evidence.
-    assert_eq!(seed_publication_attempt(33_690)?, (true, 366_230, None));
-    assert_eq!(seed_publication_attempt(33_754)?, (true, 366_230, None));
+    assert_eq!(seed_publication_attempt(33_690)?, (true, 318_683, None));
+    assert_eq!(seed_publication_attempt(33_754)?, (true, 318_683, None));
     assert_eq!(
         seed_publication_attempt(33_689)?,
         (
             false,
-            362_439,
+            314_892,
             Some(crate::Fault::exhausted(
                 BudgetKind::StagedPayloadBytes,
                 26_077,
@@ -530,28 +530,28 @@ fn source_judgment_reservation(registered: bool, fresh_production: bool) -> Test
                     2_121_189,
                     crate::Location::new("vertex admission"),
                 )),
-                14_959,
+                7_825,
                 0,
                 0,
             ),
-            (None, 112_182, 1_102_425, 0),
+            (None, 77_784, 1_102_425, 0),
         ]
     } else if registered {
         assert_eq!(observations[0].3 * (4096 / 4 + 128), 107_136);
         vec![
             (
                 Some(crate::Fault::invalid(InvalidCode::Rule, at)),
-                240_730,
+                132_930,
                 1_099_544,
                 93,
             ),
-            (exhausted(1_105_444, 1_114_520), 220_762, 1_099_544, 93),
-            (None, 559_271, 1_100_838, 188),
+            (exhausted(1_105_444, 1_114_520), 112_962, 1_099_544, 93),
+            (None, 318_684, 1_100_838, 188),
         ]
     } else {
         vec![
-            (exhausted(198_060, 1_099_544), 3_287, 0, 0),
-            (exhausted(192_272, 1_099_544), 7_357, 0, 0),
+            (exhausted(198_060, 1_099_544), 2_964, 0, 0),
+            (exhausted(192_272, 1_099_544), 1_224, 0, 0),
         ]
     };
     assert_eq!(observations, expected);
@@ -693,7 +693,7 @@ fn series_live_premise_payload() -> TestResult {
         assert_eq!(payload, 30_612);
         let before = f.base.cas.canonical_snapshot(&mut default_budget()?)?;
         let mut budget = Budget::new(Limits {
-            work: 257,
+            work: 268,
             ..Limits::default()
         })?;
         assert_eq!(
@@ -711,7 +711,7 @@ fn series_live_premise_payload() -> TestResult {
                 .kind,
             FaultKind::Invalid(InvalidCode::Rule)
         );
-        assert_eq!(budget.usage().work, 257);
+        assert_eq!(budget.usage().work, 268);
         assert_eq!(
             f.base.cas.canonical_snapshot(&mut default_budget()?)?,
             before
@@ -757,7 +757,7 @@ fn series_live_premise_payload() -> TestResult {
                 crate::error::Location::new("formal series arithmetic"),
             )
         );
-        assert_eq!(budget.usage().work, 179_311);
+        assert_eq!(budget.usage().work, 179_212);
         assert_eq!(budget.limits().staged_payload_bytes, allowance);
         assert_eq!(
             f.base.cas.canonical_snapshot(&mut default_budget()?)?,
@@ -1547,14 +1547,14 @@ fn series_integral_ordinary_premise_payload() -> TestResult {
     );
     assert_eq!((payload, checkpoint, workspace), (4408, 704, 3600));
     assert_eq!((allowance, effective, needed), (8711, 8007, 8008));
-    assert_eq!(budget.usage().work, 18_465);
+    assert_eq!(budget.usage().work, 18_261);
     assert_eq!(budget.limits().staged_payload_bytes, allowance);
     assert_eq!(
         f.base.cas.canonical_snapshot(&mut default_budget()?)?,
         before
     );
     let mut early = Budget::new(Limits {
-        work: 257,
+        work: 268,
         ..default_budget()?.limits().clone()
     })?;
     assert_eq!(
@@ -1565,7 +1565,7 @@ fn series_integral_ordinary_premise_payload() -> TestResult {
             .kind,
         FaultKind::Invalid(InvalidCode::Rule)
     );
-    assert_eq!(early.usage().work, 257);
+    assert_eq!(early.usage().work, 268);
     assert_eq!(
         f.base.cas.canonical_snapshot(&mut default_budget()?)?,
         before
@@ -1921,8 +1921,8 @@ fn series_source_aggregate_premise_payload() -> TestResult {
             )
         );
         let expected = [
-            (640, 12_288, vec![4408], 17_335, 16_695, 16_696, 30_534),
-            (640, 12_288, vec![592], 13_519, 12_879, 12_880, 13_220),
+            (640, 12_288, vec![4408], 17_335, 16_695, 16_696, 18_257),
+            (640, 12_288, vec![592], 13_519, 12_879, 12_880, 943),
             (
                 768,
                 12_288,
@@ -1930,7 +1930,7 @@ fn series_source_aggregate_premise_payload() -> TestResult {
                 17_007,
                 16_239,
                 16_240,
-                17_996,
+                5722,
             ),
         ];
         assert_eq!(
@@ -1954,7 +1954,7 @@ fn series_source_aggregate_premise_payload() -> TestResult {
             vec![proofs[0].clone(); request.clause.arity() + 1],
         ] {
             let mut early = Budget::new(Limits {
-                work: 256,
+                work: 300,
                 ..default_budget()?.limits().clone()
             })?;
             assert_eq!(
@@ -1965,7 +1965,12 @@ fn series_source_aggregate_premise_payload() -> TestResult {
                     .kind,
                 FaultKind::Invalid(InvalidCode::Rule)
             );
-            assert_eq!(early.usage().work, 256);
+            let expected = if slots.is_empty() {
+                266
+            } else {
+                [268, 268, 271][kind]
+            };
+            assert_eq!(early.usage().work, expected);
         }
         let positive =
             f.base
@@ -2392,7 +2397,7 @@ fn series_source_supplied_premise_payload() -> TestResult {
             vec![proofs[0].clone(); request.clause.arity() + 1],
         ] {
             let mut early = Budget::new(Limits {
-                work: 256,
+                work: 300,
                 ..default_budget()?.limits().clone()
             })?;
             assert_eq!(
@@ -2434,10 +2439,10 @@ fn series_source_supplied_premise_payload() -> TestResult {
                 5527,
                 4759,
                 4760,
-                18_302,
-                vec![256, 256]
+                18_317,
+                vec![270, 272]
             ),
-            (768, 1604, vec![592], 2963, 2195, 2196, 1205, vec![256, 256]),
+            (768, 1604, vec![592], 2963, 2195, 2196, 1232, vec![282, 284]),
             (
                 768,
                 52,
@@ -2445,8 +2450,8 @@ fn series_source_supplied_premise_payload() -> TestResult {
                 4771,
                 4003,
                 4004,
-                5721,
-                vec![256, 256]
+                5735,
+                vec![266, 271]
             ),
         ]
     );
@@ -2722,5 +2727,101 @@ fn logical_identity_series_publication() -> TestResult {
         fresh.export_witness(&imported, &mut default_budget()?)?,
         kept.bytes
     );
+    Ok(())
+}
+
+/// Check the exact complete ceiling and its immediate Work refusal while isolating
+/// the local charge from separately metered graph, encoding and arithmetic services.
+fn neighbors(
+    local: u64,
+    children: u64,
+    call: impl Fn(&mut Budget) -> Result<(), crate::Fault>,
+) -> TestResult {
+    let mut child = default_budget()?;
+    child.with_series_owner(|b| call(b))?;
+    assert_eq!(child.usage().work, children);
+    let total = local + children;
+    for limit in [total, total - 1] {
+        let mut b = Budget::new(Limits {
+            work: limit,
+            ..default_budget()?.limits().clone()
+        })?;
+        let result = call(&mut b);
+        if limit == total {
+            result?;
+            assert_eq!(b.usage().work, total);
+        } else {
+            let error = result.expect_err("adjacent refusal");
+            assert!(
+                matches!(error.kind,FaultKind::Exhausted{budget:BudgetKind::Work,needed,..} if needed==total)
+            );
+        }
+    }
+    Ok(())
+}
+
+/// A one-term sum consumes both authenticated occurrences and every component of its sole row.
+#[test]
+fn series_independent_entries() -> TestResult {
+    use crate::series::{check, codec, portable};
+    use crate::wire_build::Entity;
+    let mut f = fixture(false)?;
+    let input = object(&mut f.base, &f.field, &["1"])?;
+    let witness = f.base.cas.compute_series(
+        &O::Add {
+            left: input.clone(),
+            right: input,
+            order: Some(1),
+        },
+        &[],
+        &mut default_budget()?,
+    )?;
+    let proof = witness.proof().logical_id();
+    let mut steps = proof_steps(&f.base.cas, witness.proof())?;
+    let draft = steps.pop().ok_or("sum")?;
+    let crate::proof_model::Certificate::Series(c) = &draft.certificate else {
+        return Err("certificate".into());
+    };
+    // One entry, one row and three unit-width rational pairs (1, 1, 2).
+    neighbors(8, 144, |b| codec::measure(c, b))?;
+    // Three object roles, order one, two coefficient slots and two rational pairs.
+    neighbors(8 + 3 + 1 + 2 + 4, 1428, |b| {
+        check::check(&f.base.cas, &draft, &[], b).map(drop)
+    })?;
+    // Context, two inputs and output, one used rule, no hypotheses or residuals.
+    neighbors(1 + 1 + 3, 2162, |b| {
+        portable::describe(&f.base.cas, &Entity::SeriesStatement(proof), b).map(drop)
+    })?;
+    let entity = Entity::Statement(Box::new(witness.judgment().clone()));
+    neighbors(1 + 3, 109, |b| {
+        portable::describe(&f.base.cas, &entity, b).map(drop)
+    })?;
+    Ok(())
+}
+
+/// The active store policy limits intake even when the caller can cover the entire result.
+#[test]
+fn series_store_before_intake() -> TestResult {
+    let mut f = fixture(false)?;
+    let input = object(&mut f.base, &f.field, &["1", "1"])?;
+    let mut budget = default_budget()?;
+    f.base.cas.limits.jet_order = 1;
+    let operation = O::Truncate { input, order: 3 };
+    let fault = f
+        .base
+        .cas
+        .compute_series(&operation, &[], &mut budget)
+        .expect_err("store precision");
+    assert!(matches!(
+        fault.kind,
+        FaultKind::Exhausted {
+            budget: BudgetKind::JetOrder,
+            limit: 1,
+            needed: 2,
+            ..
+        }
+    ));
+    assert_eq!(budget.usage().work, 1);
+    assert!(budget.limits().jet_order > 1);
     Ok(())
 }

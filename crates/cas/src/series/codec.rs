@@ -640,10 +640,15 @@ fn read_binary(reader: &mut Reader<'_, '_>) -> Result<Vec<SeriesBinaryRow>, Faul
 
 /// Meter the full owned row copy before generic proof admission clones it.
 pub(crate) fn measure(value: &SeriesCertificate, budget: &mut Budget) -> Result<(), Fault> {
+    if !budget.series_owned() {
+        budget.work(1, AT)?;
+        let mut measure = super::Measure::new(0)?;
+        measure.certificate(value, budget)?;
+        measure.pay(budget)?;
+    }
     let count = match value {
         SeriesCertificate::EvaluatedResidual { rows, .. } => {
             // Empty coefficient vectors still require one visit per supplied row.
-            budget.work(size(rows.len(), AT)?, AT)?;
             rows.iter().try_fold(0_usize, |total, row| {
                 total
                     .checked_add(row.coefficients.len())
@@ -681,7 +686,7 @@ pub(crate) fn measure(value: &SeriesCertificate, budget: &mut Budget) -> Result<
         .and_then(|n| n.checked_add(size(count, AT).ok()?.checked_mul(256)?))
         .ok_or_else(invalid)?;
     budget.check(BudgetKind::StagedPayloadBytes, bytes, AT)?;
-    budget.work(bytes, AT)
+    Ok(())
 }
 
 /// Prepay the finite coefficient vector with the series entry dimension.

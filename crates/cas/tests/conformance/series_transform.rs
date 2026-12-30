@@ -612,12 +612,12 @@ const DIMENSIONS: [BudgetKind; 8] = [
 fn series_substitution_resource_boundaries() -> TestResult {
     for ((kind, ceiling), prefix) in DIMENSIONS
         .into_iter()
-        .zip([27_332, 24_001, 5544, 12, 27, 1, 2, 3])
+        .zip([27_335, 24_001, 5544, 12, 27, 1, 2, 3])
         .zip([
-            27_330, 24_351, 27_326, 27_326, 27_326, 26_810, 24_607, 24_607,
+            27_333, 24_351, 27_329, 27_329, 27_329, 26_810, 24_607, 24_607,
         ])
     {
-        assert_eq!(attempt(kind, ceiling)?, (true, 27_332));
+        assert_eq!(attempt(kind, ceiling)?, (true, 27_335));
         assert_eq!(attempt(kind, ceiling - 1)?, (false, prefix));
     }
     Ok(())

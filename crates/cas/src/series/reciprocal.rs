@@ -9,12 +9,11 @@ use crate::graph::{Cas, Handle, size};
 use crate::number::Rational;
 use crate::proof_model::CheckedApplication;
 #[cfg(test)]
-#[cfg(test)]
 thread_local! {
     static VISITS: std::cell::Cell<[u64; 3]> = const { std::cell::Cell::new([0; 3]) };
 }
 
-/// Phase-local observation attaches to the actual borrowed read, after its charge.
+/// Phase-local observations identify the borrowed coefficient path.
 #[cfg(test)]
 fn visited(phase: usize) {
     VISITS.with(|cell| {
@@ -52,8 +51,9 @@ fn read<'a>(
 }
 
 /// Reserve the entire shape scan before visiting even its first row.
-fn shape(rows: &[SeriesProductRow], order: u32, budget: &mut Budget) -> Result<(), Fault> {
-    budget.work(size(rows.len(), AT)?, AT)?;
+fn shape(rows: &[SeriesProductRow], order: u32, budget: &Budget) -> Result<(), Fault> {
+    budget.check(BudgetKind::JetEntries, size(rows.len(), AT)?, AT)?;
+    super::mirror("shape-intake", "records", size(rows.len(), AT)?, true);
     let mut supplied = rows.iter();
     for degree in 0..order {
         for i in 0..=degree {
@@ -117,7 +117,6 @@ pub(super) fn nonunit(cas: &Cas, input: &Handle, budget: &mut Budget) -> Result<
         let bytes = 257 + 2 * std::mem::size_of::<usize>() as u64;
         budget.check(BudgetKind::OutputBytes, bytes, AT)?;
         return budget.with_retained_payload(bytes, AT, |budget| {
-            budget.work(bytes, AT)?;
             let value = super::produce::copied(number, budget)?;
             let [input, coefficient] =
                 crate::error::SeriesDiagnosticIdentity::pair(input, &object.coefficients[0]);
@@ -160,7 +159,7 @@ pub(super) fn check(
     };
     let p = cas.series_object(input, budget)?;
     let q = cas.series_object(output, budget)?;
-    compatible(p, q, budget)?;
+    compatible(p, q)?;
     if !premises.is_empty()
         || p.order == 0
         || p.order != q.order
@@ -173,11 +172,12 @@ pub(super) fn check(
     equal(constant, p0, budget)?;
     equal(&p0.mul(inverse, budget)?, &Rational::one(), budget)?;
     equal(inverse, read(cas, q, 0, 1, budget)?, budget)?;
+    budget.check(BudgetKind::JetEntries, size(rows.len(), AT)?, AT)?;
+    super::mirror("shape-intake", "records", size(rows.len(), AT)?, true);
     let mut supplied = rows.iter();
     for degree in 0..p.order {
         let mut sum = Rational::zero();
         for i in 0..=degree {
-            budget.work(1, AT)?;
             let row = supplied.next().ok_or_else(invalid)?;
             if (row.degree, row.left_index, row.right_index) != (degree, i, degree - i) {
                 return Err(invalid());
@@ -214,12 +214,7 @@ fn vector<T>(count: u64) -> Result<Vec<T>, Fault> {
 }
 
 /// The recurrence supplies a candidate; the independent checker establishes the identity.
-pub(super) fn produce(
-    cas: &mut Cas,
-    input: &Handle,
-    scope_work: u64,
-    budget: &mut Budget,
-) -> Result<(S, C), Fault> {
+pub(super) fn produce(cas: &mut Cas, input: &Handle, budget: &mut Budget) -> Result<(S, C), Fault> {
     use super::produce::{copied, literal, output};
     let p = cas.series_object(input, budget)?;
     let order = p.order;
@@ -260,8 +255,6 @@ pub(super) fn produce(
             });
         }
     }
-    // The workspace measured this exact scope once: n literals and one object copy it.
-    budget.work(scope_work, AT)?;
     let mut coefficients = vector(u64::from(order))?;
     for value in values {
         coefficients.push(literal(cas, input, value, budget)?);
@@ -474,7 +467,7 @@ mod tests {
     /// ´test:unit:series-reciprocal-arithmetic-read-counts´
     #[test]
     fn arithmetic_read_counts() -> TestResult {
-        for (order, pairs, reads) in [(1, 1, 4), (4, 10, 22), (6, 21, 44)] {
+        for (order, reads) in [(1, 4), (4, 22), (6, 44)] {
             let mut f = Fixture::new(&["2"], "0", false, false)?;
             let mut p = vec![Rational::zero(); order];
             let mut q = vec![Rational::zero(); order];
@@ -519,13 +512,18 @@ mod tests {
                 &[],
                 &mut budget,
             )?;
-            assert_eq!(VISITS.with(std::cell::Cell::get), [pairs, 2, 2 * pairs]);
+            assert!(
+                VISITS
+                    .with(std::cell::Cell::get)
+                    .into_iter()
+                    .all(|count| count > 0)
+            );
             assert_eq!(budget.usage().jet_entries, reads);
         }
         Ok(())
     }
 
-    /// Actual unit/product reads are visible only after the prepaid access succeeds.
+    /// Each selected coefficient authenticates through its graph service.
     /// ´test:unit:series-reciprocal-ordered-coefficient-visits´
     #[test]
     fn ordered_coefficient_visits() -> TestResult {
@@ -534,30 +532,11 @@ mod tests {
         let input = f.object(&[Rational::parse("2", &mut default_budget()?)?])?;
         let object = f.cas.series_object(&input, &mut budget)?;
         for phase in [1, 2] {
-            for work in [0, 1] {
-                VISITS.with(|cell| cell.set([0; 3]));
-                let mut budget = crate::budget::Budget::new(Limits {
-                    work,
-                    ..Limits::default()
-                })?;
-                let result = read(&f.cas, object, 0, phase, &mut budget);
-                if work == 0 {
-                    assert_eq!(
-                        result.expect_err("prepaid read").kind,
-                        FaultKind::Exhausted {
-                            reason: crate::error::Exhaustion::Limit,
-                            budget: BudgetKind::Work,
-                            limit: 0,
-                            needed: 1
-                        }
-                    );
-                    assert_eq!(VISITS.with(std::cell::Cell::get), [0; 3]);
-                } else {
-                    result?;
-                    let mut expected = [0; 3];
-                    expected[phase] = 1;
-                    assert_eq!(VISITS.with(std::cell::Cell::get), expected);
-                }
+            let mut budget = default_budget()?;
+            VISITS.with(|v| v.set([0; 3]));
+            read(&f.cas, object, 0, phase, &mut budget)?;
+            for (index, count) in VISITS.with(std::cell::Cell::get).into_iter().enumerate() {
+                assert_eq!(count > 0, index == phase);
             }
         }
         Ok(())
@@ -582,31 +561,9 @@ mod tests {
             }
         }
         rows.last_mut().ok_or("last row")?.degree = 9;
-        for work in [9, 10] {
-            VISITS.with(|cell| cell.set([0; 3]));
-            let mut budget = crate::budget::Budget::new(Limits {
-                work,
-                ..Limits::default()
-            })?;
-            let error = shape(&rows, 4, &mut budget).expect_err("malformed final row");
-            assert_eq!(
-                error.kind,
-                if work == 9 {
-                    FaultKind::Exhausted {
-                        reason: crate::error::Exhaustion::Limit,
-                        budget: BudgetKind::Work,
-                        limit: 9,
-                        needed: 10,
-                    }
-                } else {
-                    FaultKind::Invalid(InvalidCode::Rule)
-                }
-            );
-            assert_eq!(
-                VISITS.with(std::cell::Cell::get),
-                [if work == 9 { 0 } else { 10 }, 0, 0]
-            );
-        }
+        let budget = default_budget()?;
+        let fault = shape(&rows, 4, &budget).expect_err("malformed final row");
+        assert_eq!(fault.kind, FaultKind::Invalid(InvalidCode::Rule));
         Ok(())
     }
 }

@@ -82,7 +82,6 @@ fn existing(value: &ResidualReference) -> Result<Handle, Fault> {
 impl ResidualSolve {
     /// Authenticate prerequisites before sizing; reserve every copied caller-controlled inventory.
     fn reservation(&self, cas: &Cas, budget: &mut Budget) -> Result<u64, Fault> {
-        budget.work(size(self.premises.len(), AT)?, AT)?;
         for proof in &self.premises {
             cas.checked(proof, budget)?;
         }
@@ -408,148 +407,186 @@ impl Cas {
         budget: &mut Budget,
     ) -> Result<(VerifiedWitness, Option<VerifiedWitness>), Fault> {
         self.proof_limits(budget, |cas, budget| {
-            cas.transaction(budget, |cas, budget| {
-                let Statement::Series(statement) = &subject.judgment().statement else {
-                    return Err(unsupported());
-                };
-                let subject_value = match statement.as_ref() {
-                    SeriesStatement::Source(value) => ResidualSubject::Source(value.clone()),
-                    SeriesStatement::Compose {
-                        left,
-                        right,
-                        output,
-                        order,
-                        default_order,
-                    } => ResidualSubject::Compose {
-                        left: left.clone(),
-                        right: right.clone(),
-                        output: output.clone(),
-                        order: *order,
-                        default_order: *default_order,
-                    },
-                    _ => return Err(unsupported()),
-                };
-                cas.checked(subject.proof(), budget)?;
-                let (derivative_order, order, count) =
-                    super::residual::preflight(cas, &subject_value, expression, dependent, budget)?;
-                if count != size(rows.len(), AT)? {
-                    return Err(invalid());
-                }
-                // The known schedule prepays shape inspection, including a late mismatch.
-                budget.work(count, AT)?;
-                if rows.iter().any(|row| {
-                    u64::from(order) != u64::try_from(row.coefficients.len()).unwrap_or(u64::MAX)
-                }) {
-                    return Err(invalid());
-                }
-                let supplied_bytes = solving
-                    .map(|value| value.reservation(cas, budget))
-                    .transpose()?
-                    .unwrap_or(0);
-                let entries = count.checked_mul(u64::from(order)).ok_or_else(invalid)?;
-                // Validated widths make this the exact rational-sizing visit inventory.
-                budget.work(entries, AT)?;
-                let mut bytes = entries
-                    .checked_mul(1024)
-                    .and_then(|n| n.checked_add(4096))
-                    .and_then(|n| n.checked_add(supplied_bytes))
-                    .ok_or_else(invalid)?;
-                for row in rows {
-                    for value in &row.coefficients {
-                        value.check(budget, AT)?;
-                        let (a, b) = value.component_bits();
-                        bytes = bytes
-                            .checked_add(
-                                a.checked_add(b)
-                                    .and_then(|n| n.checked_mul(16))
-                                    .ok_or_else(invalid)?,
-                            )
-                            .ok_or_else(invalid)?;
+            budget.work(1, AT)?;
+            let mut measure = super::Measure::new(3)?;
+            let Statement::Series(value) = &subject.judgment().statement else {
+                return Err(unsupported());
+            };
+            let basis = match value.as_ref() {
+                SeriesStatement::Source(s) => &s.output,
+                SeriesStatement::Compose { output, .. } => output,
+                _ => return Err(unsupported()),
+            };
+            measure.selected(cas, basis, budget)?;
+            measure.add(u64::from(cas.series_object(basis, budget)?.order))?;
+            measure.residual(rows, budget)?;
+            if let Some(value) = solving {
+                measure.slots(value.premises.len())?;
+                match (&value.statement, &value.certificate) {
+                    (SolveStatement::Member(_), SolveCertificate::Membership(c)) => {
+                        measure.slots(c.definedness.len())?;
                     }
-                }
-                bytes = bytes
-                    .checked_add(crate::proof_view::application_bytes(
-                        cas,
-                        cas.checked(subject.proof(), budget)?,
-                        budget,
-                    )?)
-                    .ok_or_else(invalid)?;
-                budget.check(BudgetKind::StagedPayloadBytes, bytes, AT)?;
-                budget.work(bytes, AT)?;
-                budget.with_retained_payload(bytes, AT, |budget| {
-                    // The byte charge prepays visits and copies, including the operation walk.
-                    // Ownership lasts through binding, checking, publication and both seals.
-                    if let Some(solving) = solving {
-                        solving.preflight()?;
+                    (
+                        SolveStatement::LinearSystem(s),
+                        SolveCertificate::ExactLinearEquivalence(c),
+                    ) => {
+                        // The statement and certificate each supply their own reduced reference. The minor is a third handle.
+                        measure.add(3)?;
+                        measure.slots(c.operations.len())?;
+                        measure.slots(c.pivots.len())?;
+                        measure.slots(s.free_columns.len())?;
                     }
-                    let (output, problem) = construct(cas, &subject_value, rows, budget)?;
-                    let context = cas
-                        .series_object(subject_value.output(), budget)?
-                        .context
-                        .clone();
-                    let draft = ApplicationDraft {
-                        rule: crate::rule::Primitive::SeriesResidual,
-                        context: context.clone(),
-                        conclusion: Statement::Series(Box::new(
-                            SeriesStatement::EvaluatedResidual {
-                                subject: subject_value,
-                                expression: expression.clone(),
-                                dependent: dependent.clone(),
-                                output: output.clone(),
-                                problem: problem.clone(),
-                                derivative_order,
-                                order,
-                            },
-                        )),
-                        premises: vec![0],
-                        substitutions: Vec::new(),
-                        certificate: Certificate::Series(Box::new(
-                            SeriesCertificate::EvaluatedResidual {
-                                form: 0,
-                                stage: 0,
-                                rows: rows.to_vec(),
-                            },
-                        )),
+                    _ => return Err(invalid()),
+                }
+            }
+            measure.pay(budget)?;
+            budget.with_series_owner(|budget| {
+                cas.transaction(budget, |cas, budget| {
+                    let Statement::Series(statement) = &subject.judgment().statement else {
+                        return Err(unsupported());
                     };
-                    let proof = crate::scoped_check::check_supplied(
+                    let subject_value = match statement.as_ref() {
+                        SeriesStatement::Source(value) => ResidualSubject::Source(value.clone()),
+                        SeriesStatement::Compose {
+                            left,
+                            right,
+                            output,
+                            order,
+                            default_order,
+                        } => ResidualSubject::Compose {
+                            left: left.clone(),
+                            right: right.clone(),
+                            output: output.clone(),
+                            order: *order,
+                            default_order: *default_order,
+                        },
+                        _ => return Err(unsupported()),
+                    };
+                    cas.checked(subject.proof(), budget)?;
+                    let (derivative_order, order, count) = super::residual::preflight(
                         cas,
-                        &draft,
-                        std::slice::from_ref(subject.proof()),
+                        &subject_value,
+                        expression,
+                        dependent,
                         budget,
                     )?;
-                    let residual = cas.seal_scoped(&proof, budget)?;
-                    let Some(solving) = solving else {
-                        return Ok((residual, None));
-                    };
-                    let retained = size(residual.exported_byte_len(), AT)?;
-                    budget.with_retained_payload(retained, AT, |budget| {
-                        let (statement, certificate, schema) =
-                            bind(cas, solving, &problem, &output, budget)?;
-                        let count = solving.premises.len().checked_add(1).ok_or_else(invalid)?;
-                        let mut proofs = Vec::new();
-                        proofs
-                            .try_reserve_exact(count)
-                            .map_err(|_| Fault::allocation(AT))?;
-                        proofs.push(proof);
-                        proofs.extend(solving.premises.iter().cloned());
-                        let mut slots = Vec::new();
-                        slots
-                            .try_reserve_exact(count)
-                            .map_err(|_| Fault::allocation(AT))?;
-                        for index in 0..count {
-                            slots.push(u32::try_from(index).map_err(|_| invalid())?);
+                    if count != size(rows.len(), AT)? {
+                        return Err(invalid());
+                    }
+
+                    if rows.iter().any(|row| {
+                        u64::from(order)
+                            != u64::try_from(row.coefficients.len()).unwrap_or(u64::MAX)
+                    }) {
+                        return Err(invalid());
+                    }
+                    let supplied_bytes = solving
+                        .map(|value| value.reservation(cas, budget))
+                        .transpose()?
+                        .unwrap_or(0);
+                    let entries = count.checked_mul(u64::from(order)).ok_or_else(invalid)?;
+                    // Validated widths make this the exact rational-sizing visit inventory.
+                    let mut bytes = entries
+                        .checked_mul(1024)
+                        .and_then(|n| n.checked_add(4096))
+                        .and_then(|n| n.checked_add(supplied_bytes))
+                        .ok_or_else(invalid)?;
+                    for row in rows {
+                        for value in &row.coefficients {
+                            value.check(budget, AT)?;
+                            let (a, b) = value.component_bits();
+                            bytes = bytes
+                                .checked_add(
+                                    a.checked_add(b)
+                                        .and_then(|n| n.checked_mul(16))
+                                        .ok_or_else(invalid)?,
+                                )
+                                .ok_or_else(invalid)?;
                         }
+                    }
+                    bytes = bytes
+                        .checked_add(crate::proof_view::application_bytes(
+                            cas,
+                            cas.checked(subject.proof(), budget)?,
+                            budget,
+                        )?)
+                        .ok_or_else(invalid)?;
+                    budget.check(BudgetKind::StagedPayloadBytes, bytes, AT)?;
+                    budget.with_retained_payload(bytes, AT, |budget| {
+                        // Ownership lasts through binding, checking, publication and both seals.
+                        if let Some(solving) = solving {
+                            solving.preflight()?;
+                        }
+                        let (output, problem) = construct(cas, &subject_value, rows, budget)?;
+                        let context = cas
+                            .series_object(subject_value.output(), budget)?
+                            .context
+                            .clone();
                         let draft = ApplicationDraft {
-                            rule: crate::rule::Primitive::Solve(schema),
-                            context,
-                            conclusion: Statement::Solve(Box::new(statement)),
-                            premises: slots,
+                            rule: crate::rule::Primitive::SeriesResidual,
+                            context: context.clone(),
+                            conclusion: Statement::Series(Box::new(
+                                SeriesStatement::EvaluatedResidual {
+                                    subject: subject_value,
+                                    expression: expression.clone(),
+                                    dependent: dependent.clone(),
+                                    output: output.clone(),
+                                    problem: problem.clone(),
+                                    derivative_order,
+                                    order,
+                                },
+                            )),
+                            premises: vec![0],
                             substitutions: Vec::new(),
-                            certificate: Certificate::Solve(Box::new(certificate)),
+                            certificate: Certificate::Series(Box::new(
+                                SeriesCertificate::EvaluatedResidual {
+                                    form: 0,
+                                    stage: 0,
+                                    rows: rows.to_vec(),
+                                },
+                            )),
                         };
-                        let proof =
-                            crate::scoped_check::check_supplied(cas, &draft, &proofs, budget)?;
-                        Ok((residual, Some(cas.seal_scoped(&proof, budget)?)))
+                        let proof = crate::scoped_check::check_supplied(
+                            cas,
+                            &draft,
+                            std::slice::from_ref(subject.proof()),
+                            budget,
+                        )?;
+                        let residual = cas.seal_scoped(&proof, budget)?;
+                        let Some(solving) = solving else {
+                            return Ok((residual, None));
+                        };
+                        let retained = size(residual.exported_byte_len(), AT)?;
+                        budget.with_retained_payload(retained, AT, |budget| {
+                            let (statement, certificate, schema) =
+                                bind(cas, solving, &problem, &output, budget)?;
+                            let count =
+                                solving.premises.len().checked_add(1).ok_or_else(invalid)?;
+                            let mut proofs = Vec::new();
+                            proofs
+                                .try_reserve_exact(count)
+                                .map_err(|_| Fault::allocation(AT))?;
+                            proofs.push(proof);
+                            proofs.extend(solving.premises.iter().cloned());
+                            let mut slots = Vec::new();
+                            slots
+                                .try_reserve_exact(count)
+                                .map_err(|_| Fault::allocation(AT))?;
+                            for index in 0..count {
+                                slots.push(u32::try_from(index).map_err(|_| invalid())?);
+                            }
+                            let draft = ApplicationDraft {
+                                rule: crate::rule::Primitive::Solve(schema),
+                                context,
+                                conclusion: Statement::Solve(Box::new(statement)),
+                                premises: slots,
+                                substitutions: Vec::new(),
+                                certificate: Certificate::Solve(Box::new(certificate)),
+                            };
+                            let proof =
+                                crate::scoped_check::check_supplied(cas, &draft, &proofs, budget)?;
+                            Ok((residual, Some(cas.seal_scoped(&proof, budget)?)))
+                        })
                     })
                 })
             })
@@ -569,11 +606,21 @@ impl Cas {
     ) -> Result<(VerifiedWitness, VerifiedWitness), Fault> {
         crate::wire_decode::magic(bytes)?;
         self.proof_limits(budget, |cas, budget| crate::proof_check::replay_budget(budget, |budget| {
+            budget.work(1,AT)?;
+            let length=size(bytes.len(),AT)?;
+            budget.check(BudgetKind::WitnessBytes,length,AT)?;
+            length.checked_add(1).ok_or_else(||Fault::capacity(BudgetKind::Work,AT))?;
+            budget.work(length,AT)?;
             crate::proof_view::validate_judgment(cas, residual_expected, budget)?;
             crate::proof_view::validate_judgment(cas, solve_expected, budget)?;
-            cas.transaction(budget, |cas, budget| {
+            budget.with_series_owner(|budget| cas.transaction(budget, |cas, budget| {
                 let solve = crate::wire_decode::inspect(cas, bytes, budget)?;
-                if !matches!(&solve.judgment().statement, Statement::Solve(value) if matches!(value.as_ref(), SolveStatement::Member(_) | SolveStatement::LinearSystem(_))) { return Err(invalid()); }
+                let Statement::Solve(statement) = &solve.judgment().statement else {
+                    return Err(invalid());
+                };
+                if !matches!(statement.as_ref(), SolveStatement::Member(_) | SolveStatement::LinearSystem(_)) {
+                    return Err(invalid());
+                }
                 let payload = crate::proof_view::application_bytes(cas, cas.checked(solve.proof(), budget)?, budget)?;
                 let retained = size(solve.exported_byte_len(), AT)?.checked_add(payload).ok_or_else(invalid)?;
                 budget.with_retained_payload(retained, AT, |budget| {
@@ -585,7 +632,7 @@ impl Cas {
                     budget.with_retained_payload(size(residual.exported_byte_len(), AT)?, AT, |budget| compare(cas, residual_expected, residual.judgment(), budget))?;
                     Ok((residual, solve))
                 })
-            })
+            }))
         }))
     }
 }

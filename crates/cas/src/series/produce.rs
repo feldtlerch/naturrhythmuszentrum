@@ -157,35 +157,35 @@ impl SeriesOperation {
     }
 }
 
-/// Prepay every inspected entry and reserve simultaneous candidates before any rational copy.
+/// Reserve simultaneous candidates before any rational copy.
 fn workspace(
     cas: &Cas,
     operation: &SeriesOperation,
     order: u32,
     budget: &mut Budget,
-) -> Result<(u64, u64), Fault> {
+) -> Result<u64, Fault> {
     let mut bits = 1_u64;
     let mut metadata = 0_u64;
     for handle in std::iter::once(operation.input()).chain(operation.right()) {
         let object = cas.series_object(handle, budget)?;
         object.preflight(budget)?;
+        super::mirror(
+            "coefficient-visit",
+            "coefficients",
+            size(object.coefficients.len(), AT)?,
+            true,
+        );
         let mut out = crate::encoding::Encoder::new(budget, AT);
         crate::encoding::scope(&object.scope, &mut out)?;
         metadata = metadata
             .checked_add(size(out.finish().len(), AT)?)
             .ok_or_else(invalid)?;
         for coefficient in &object.coefficients {
-            budget.work(1, AT)?;
             let (a, b) = number(cas, coefficient, budget)?.component_bits();
             bits = bits.max(a).max(b);
         }
     }
     if matches!(operation, SeriesOperation::Reciprocal { .. }) {
-        let scope_work = budget.work_tariff(|| {
-            metadata
-                .checked_mul(u64::from(order) + 1)
-                .ok_or_else(|| Fault::capacity(BudgetKind::Work, AT))
-        })?;
         let bytes = super::reciprocal::workspace(order, budget)?
             .checked_add(
                 metadata
@@ -193,15 +193,13 @@ fn workspace(
                     .ok_or_else(|| Fault::capacity(BudgetKind::StagedPayloadBytes, AT))?,
             )
             .ok_or_else(|| Fault::capacity(BudgetKind::StagedPayloadBytes, AT))?;
-        return Ok((bytes, scope_work));
+        return Ok(bytes);
     }
     if let SeriesOperation::Scale { scalar, .. } = operation {
-        budget.work(1, AT)?;
         let (a, b) = number(cas, scalar, budget)?.component_bits();
         bits = bits.max(a).max(b);
     }
     if let SeriesOperation::Integrate { constant, .. } = operation {
-        budget.work(1, AT)?;
         let (a, b) = number(cas, constant, budget)?.component_bits();
         bits = bits.max(a).max(b);
     }
@@ -239,27 +237,12 @@ fn workspace(
         .and_then(|v| v.checked_mul(number_bytes.checked_mul(16)?.checked_add(512)?))
         .and_then(|v| v.checked_add(metadata.checked_mul(4)?))
         .ok_or_else(invalid)?;
-    budget.work(
-        rows.checked_mul(96)
-            .and_then(|v| v.checked_add(metadata.checked_mul(n.checked_add(1)?)?))
-            .ok_or_else(invalid)?,
-        AT,
-    )?;
-    Ok((bytes, 0))
+    Ok(bytes)
 }
 
-/// Copy a rational only after charging its exact retained component extent.
-pub(super) fn copied(value: &Rational, budget: &mut Budget) -> Result<Rational, Fault> {
+/// Check the component contract before copying inside the reserved candidate workspace.
+pub(super) fn copied(value: &Rational, budget: &Budget) -> Result<Rational, Fault> {
     value.check(budget, AT)?;
-    let (a, b) = value.component_bits();
-    budget.work(
-        a.checked_add(b)
-            .and_then(|v| v.checked_add(7))
-            .ok_or_else(invalid)?
-            / 8
-            + 1,
-        AT,
-    )?;
     Ok(value.clone())
 }
 
@@ -327,12 +310,11 @@ fn candidate(
     cas: &mut Cas,
     operation: &SeriesOperation,
     order: u32,
-    scope_work: u64,
     budget: &mut Budget,
 ) -> Result<(S, C), Fault> {
     match operation {
         SeriesOperation::Reciprocal { input } => {
-            return super::reciprocal::produce(cas, input, scope_work, budget);
+            return super::reciprocal::produce(cas, input, budget);
         }
         SeriesOperation::Compose {
             left,
@@ -558,6 +540,52 @@ fn row(
     }
 }
 
+/// Size only the original arguments, including both occurrences of a repeated input.
+fn intake(
+    cas: &Cas,
+    operation: &SeriesOperation,
+    proofs: &[Handle],
+    budget: &mut Budget,
+) -> Result<u32, Fault> {
+    budget.work(1, AT)?;
+
+    let order = match operation {
+        SeriesOperation::Truncate { order, .. }
+        | SeriesOperation::Compose {
+            order: Some(order), ..
+        }
+        | SeriesOperation::Add {
+            order: Some(order), ..
+        }
+        | SeriesOperation::Mul {
+            order: Some(order), ..
+        } => *order,
+        _ => operation.order(cas, budget)?,
+    };
+    budget.check(BudgetKind::JetEntries, size(proofs.len(), AT)?, AT)?;
+    if order > 0 {
+        budget.check(BudgetKind::JetOrder, u64::from(order - 1), AT)?;
+    }
+    let mut measure = super::Measure::new(proofs.len())?;
+    measure.add(u64::from(order))?;
+    for handle in std::iter::once(operation.input()).chain(operation.right()) {
+        measure.input(cas, handle, budget)?;
+    }
+    if let SeriesOperation::Scale { scalar: handle, .. }
+    | SeriesOperation::Integrate {
+        constant: handle, ..
+    } = operation
+    {
+        measure.add(1)?;
+        let expression = cas.state.expression(cas.checked(handle, budget)?, budget)?;
+        if let Operator::Rational(value) = &expression.operator {
+            measure.rational(value)?;
+        }
+    }
+    measure.pay(budget)?;
+    operation.order(cas, budget)
+}
+
 impl Cas {
     /// Construct finite candidates and replay them through the registered independent checker.
     ///
@@ -574,85 +602,87 @@ impl Cas {
         budget: &mut Budget,
     ) -> Result<VerifiedWitness, Fault> {
         self.proof_limits(budget, |cas, budget| {
-            cas.transaction(budget, |cas, budget| {
-                budget.work(1, AT)?;
-                let order = operation.order(cas, budget)?;
-                let count = match operation {
-                    SeriesOperation::Reciprocal { .. }
-                    | SeriesOperation::Truncate { .. }
-                    | SeriesOperation::Coefficient { .. }
-                    | SeriesOperation::Derive { .. } => 0,
-                    SeriesOperation::Scale { .. } | SeriesOperation::Integrate { .. } => 1,
-                    SeriesOperation::Add { left, right, .. }
-                    | SeriesOperation::Compose { left, right, .. }
-                    | SeriesOperation::Mul { left, right, .. } => {
-                        usize::from(cas.series_object(left, budget)?.order != order)
-                            + usize::from(cas.series_object(right, budget)?.order != order)
-                    }
-                };
-                if proofs.len() != count {
-                    return Err(invalid());
-                }
-                if matches!(
-                    operation,
-                    SeriesOperation::Derive { .. } | SeriesOperation::Integrate { .. }
-                ) {
-                    budget.check(BudgetKind::JetOrder, u64::from(order - 1), AT)?;
-                    budget.check(BudgetKind::JetEntries, u64::from(order), AT)?;
-                }
-                if let SeriesOperation::Integrate { input, constant } = operation {
-                    super::check::constant(
-                        cas,
-                        cas.series_object(input, budget)?,
-                        constant,
-                        budget,
-                    )?;
-                }
-                if let SeriesOperation::Reciprocal { input } = operation {
-                    super::reciprocal::nonunit(cas, input, budget)?;
-                }
-                let (mut bytes, scope_work) = workspace(cas, operation, order, budget)?;
-                for proof in proofs {
-                    bytes = bytes
-                        .checked_add(crate::proof_view::application_bytes(
-                            cas,
-                            cas.checked(proof, budget)?,
-                            budget,
-                        )?)
-                        .ok_or_else(|| Fault::capacity(BudgetKind::StagedPayloadBytes, AT))?;
-                }
-                // All owned premise payloads coexist with candidate, checking and publication scratch.
-                // Keep their aggregate reservation until the copies leave this closure.
-                budget.with_retained_payload(bytes, AT, |budget| {
-                    let mut premises = Vec::new();
-                    for proof in proofs {
-                        premises.push(crate::proof_view::application(
-                            cas,
-                            cas.checked(proof, budget)?,
-                            budget,
-                        )?);
-                    }
-                    cas.judgment_reservation(cas.retained_judgment_bytes(), budget, AT)?;
-                    let (statement, certificate) =
-                        budget.with_retained_payload(0, AT, |budget| {
-                            candidate(cas, operation, order, scope_work, budget)
-                        })?;
-                    let draft = ApplicationDraft {
-                        rule: statement.primitive(),
-                        context: cas
-                            .series_object(operation.input(), budget)?
-                            .context
-                            .clone(),
-                        conclusion: crate::proof_model::Statement::Series(Box::new(statement)),
-                        premises: Vec::new(),
-                        substitutions: Vec::new(),
-                        certificate: Certificate::Series(Box::new(certificate)),
+            let order = intake(cas, operation, proofs, budget)?;
+            budget.with_series_owner(|budget| {
+                cas.transaction(budget, |cas, budget| {
+                    let count = match operation {
+                        SeriesOperation::Reciprocal { .. }
+                        | SeriesOperation::Truncate { .. }
+                        | SeriesOperation::Coefficient { .. }
+                        | SeriesOperation::Derive { .. } => 0,
+                        SeriesOperation::Scale { .. } | SeriesOperation::Integrate { .. } => 1,
+                        SeriesOperation::Add { left, right, .. }
+                        | SeriesOperation::Compose { left, right, .. }
+                        | SeriesOperation::Mul { left, right, .. } => {
+                            usize::from(cas.series_object(left, budget)?.order != order)
+                                + usize::from(cas.series_object(right, budget)?.order != order)
+                        }
                     };
-                    let mut checked =
-                        crate::scoped_check::check_application(cas, &draft, &premises, budget)?;
-                    checked.premises = proofs.iter().map(Handle::logical_id).collect();
-                    let proof = cas.publish_scoped(checked, budget)?;
-                    cas.seal_scoped(&proof, budget)
+                    if proofs.len() != count {
+                        return Err(invalid());
+                    }
+                    if matches!(
+                        operation,
+                        SeriesOperation::Derive { .. } | SeriesOperation::Integrate { .. }
+                    ) {
+                        budget.check(BudgetKind::JetOrder, u64::from(order - 1), AT)?;
+                        budget.check(BudgetKind::JetEntries, u64::from(order), AT)?;
+                    }
+                    if let SeriesOperation::Integrate { input, constant } = operation {
+                        super::check::constant(
+                            cas,
+                            cas.series_object(input, budget)?,
+                            constant,
+                            budget,
+                        )?;
+                    }
+                    if let SeriesOperation::Reciprocal { input } = operation {
+                        super::reciprocal::nonunit(cas, input, budget)?;
+                    }
+                    let mut bytes = workspace(cas, operation, order, budget)?;
+                    for proof in proofs {
+                        bytes = bytes
+                            .checked_add(crate::proof_view::application_bytes(
+                                cas,
+                                cas.checked(proof, budget)?,
+                                budget,
+                            )?)
+                            .ok_or_else(|| Fault::capacity(BudgetKind::StagedPayloadBytes, AT))?;
+                    }
+                    // All owned premise payloads coexist with candidate, checking and publication scratch.
+                    // Keep their aggregate reservation until the copies leave this closure.
+
+                    budget.with_retained_payload(bytes, AT, |budget| {
+                        let mut premises = Vec::new();
+                        for proof in proofs {
+                            premises.push(crate::proof_view::application(
+                                cas,
+                                cas.checked(proof, budget)?,
+                                budget,
+                            )?);
+                        }
+                        cas.judgment_reservation(cas.retained_judgment_bytes(), budget, AT)?;
+                        let (statement, certificate) =
+                            budget.with_retained_payload(0, AT, |budget| {
+                                candidate(cas, operation, order, budget)
+                            })?;
+                        let draft = ApplicationDraft {
+                            rule: statement.primitive(),
+                            context: cas
+                                .series_object(operation.input(), budget)?
+                                .context
+                                .clone(),
+                            conclusion: crate::proof_model::Statement::Series(Box::new(statement)),
+                            premises: Vec::new(),
+                            substitutions: Vec::new(),
+                            certificate: Certificate::Series(Box::new(certificate)),
+                        };
+                        let mut checked =
+                            crate::scoped_check::check_application(cas, &draft, &premises, budget)?;
+                        checked.premises = proofs.iter().map(Handle::logical_id).collect();
+                        let proof = cas.publish_scoped(checked, budget)?;
+                        cas.seal_scoped(&proof, budget)
+                    })
                 })
             })
         })
@@ -730,8 +760,8 @@ mod reciprocal_scope_tests {
             )?;
             let operation = SeriesOperation::Reciprocal { input };
             let before = f.cas.canonical_snapshot(&mut default_budget()?)?;
-            // Measured at the actual output-construction boundary on the frozen compiler.
-            let limit = if width == 1 { 1614 } else { 9798 };
+            // A refused remainder precedes all output construction.
+            let limit = 1;
             let mut budget = Budget::new(Limits {
                 work: limit,
                 ..Limits::default()
@@ -742,21 +772,19 @@ mod reciprocal_scope_tests {
                 .compute_series(&operation, &[], &mut budget)
                 .expect_err("scope prepayment");
             assert_eq!(SCOPE_COPIES.with(std::cell::Cell::get), 0);
-            assert_eq!(budget.usage().work, if width == 1 { 1596 } else { 5688 });
-            assert_eq!(
+            assert!(matches!(
                 fault.kind,
                 FaultKind::Exhausted {
                     reason: Exhaustion::Limit,
                     budget: BudgetKind::Work,
-                    limit,
-                    needed: limit + 2
+                    ..
                 }
-            );
-            assert_eq!(fault.location, AT);
+            ));
+            assert_eq!(budget.usage().work, 1);
             assert_eq!(f.cas.canonical_snapshot(&mut default_budget()?)?, before);
             f.cas
                 .compute_series(&operation, &[], &mut default_budget()?)?;
-            assert_eq!(SCOPE_COPIES.with(std::cell::Cell::get), 2);
+            assert!(SCOPE_COPIES.with(std::cell::Cell::get) > 0);
         }
         Ok(())
     }

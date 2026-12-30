@@ -16,7 +16,6 @@ pub(super) fn precision(
     requested: u32,
     budget: &mut Budget,
 ) -> Result<Fault, Fault> {
-    budget.work(256, AT)?;
     budget.check(BudgetKind::OutputBytes, 256, AT)?;
     budget.with_retained_payload(256, AT, |_| {
         let mut fault = super::check::unsupported();
@@ -70,7 +69,6 @@ fn zero(cas: &Cas, inner: &Handle, budget: &mut Budget) -> Result<(), Fault> {
             .ok_or_else(invalid)?;
         budget.check(BudgetKind::OutputBytes, bytes, AT)?;
         return budget.with_retained_payload(bytes, AT, |budget| {
-            budget.work(bytes, AT)?;
             let value = super::produce::copied(number, budget)?;
             let [input, coefficient] =
                 crate::error::SeriesDiagnosticIdentity::pair(inner, &object.coefficients[0]);
@@ -243,7 +241,6 @@ pub(super) fn produce(
     super::check::compatible(
         cas.series_object(left, budget)?,
         cas.series_object(right, budget)?,
-        budget,
     )?;
     zero(cas, right, budget)?;
     let n = u64::from(order);

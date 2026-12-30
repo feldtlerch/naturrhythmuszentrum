@@ -42,19 +42,9 @@ pub(crate) fn is_series(cas: &Cas, proof: LogicalId, budget: &mut Budget) -> Res
 }
 
 /// Full used-rule closure reconstructed from checked graph citations.
-fn rules(
-    cas: &Cas,
-    proof: LogicalId,
-    budget: &mut Budget,
-    charge_work: bool,
-) -> Result<Vec<Primitive>, Fault> {
+fn rules(cas: &Cas, proof: LogicalId, budget: &mut Budget) -> Result<Vec<Primitive>, Fault> {
     let citations = cas.proof_citations(&cas.handle(proof), budget)?;
     let count = crate::graph::size(citations.len(), AT)?;
-    // The closed registry bounds comparison depth and schema-key length. This
-    // per-entry allowance covers insertion, sorting and the returned rule vector.
-    if charge_work {
-        budget.work(count.saturating_mul(512), AT)?;
-    }
     let previous = budget.reserve_temporary(count.saturating_mul(128), AT)?;
     let mut unique = BTreeSet::new();
     for citation in citations {
@@ -136,6 +126,10 @@ pub(crate) fn describe_with_charge(
     budget: &mut Budget,
     charge_work: bool,
 ) -> Result<Record, Fault> {
+    let standalone = charge_work && !budget.series_owned();
+    if standalone {
+        budget.work(1, AT)?;
+    }
     let bytes = match entity {
         Entity::SeriesStatement(proof)
         | Entity::SeriesCertificate(proof)
@@ -156,9 +150,7 @@ pub(crate) fn describe_with_charge(
         _ => return Err(invalid()),
     };
     let bytes = bytes.checked_mul(2).ok_or_else(invalid)?;
-    if charge_work {
-        budget.work(bytes, AT)?;
-    }
+
     budget.with_retained_payload(bytes, AT, |budget| {
         describe_inner(cas, entity, budget, charge_work)
     })
@@ -181,20 +173,34 @@ fn describe_inner(
         .map(|proof| crate::proof_view::application_with_charge(cas, proof, budget, charge_work))
         .transpose()?;
     let closure = proof
-        .map(|proof| rules(cas, proof, budget, charge_work))
+        .map(|proof| rules(cas, proof, budget))
         .transpose()?
         .unwrap_or_default();
-    let mut record = Record {
-        tag: 0,
-        layer: Layer::Logic,
-        space: None,
-        payload: Vec::new(),
-        rational_bits: 0,
-        references: Vec::new(),
-        sets: Vec::new(),
-        row_sets: Vec::new(),
-        rule: None,
-    };
+    if charge_work && !budget.series_owned() {
+        let mut measure = super::Measure::new(closure.len())?;
+        if let Some(value) = &application {
+            measure.slots(value.premises.len())?;
+            if matches!(entity, Entity::SeriesStatement(_))
+                && let Statement::Series(statement) = &value.judgment.statement
+            {
+                measure.slots(statement.objects().len())?;
+                measure.slots(value.conditions.hypotheses.len())?;
+                measure.slots(value.judgment.residuals.len())?;
+            }
+            if matches!(entity, Entity::SeriesCertificate(_))
+                && let Certificate::Series(c) = &value.certificate
+            {
+                measure.certificate(c, budget)?;
+            }
+        } else if let Entity::Statement(j) = entity
+            && let Statement::Series(value) = &j.statement
+        {
+            measure.slots(value.objects().len())?;
+            measure.slots(j.residuals.len())?;
+        }
+        measure.pay(budget)?;
+    }
+    let mut record = empty_record();
     let mut out = Encoder::witness(budget, AT);
     if !charge_work {
         out = out.for_discovery();
@@ -269,10 +275,6 @@ fn read_rules(
     for _ in 0..count {
         let key = reader.name()?;
         let version = reader.index()?;
-        reader.budget.work(
-            crate::graph::size(manifest.len(), AT)?.saturating_mul(64),
-            AT,
-        )?;
         let rule = manifest
             .iter()
             .copied()
@@ -513,17 +515,11 @@ fn decode_conclusion(
         }
     }
     let declared = read_rules(reader, manifest)?;
-    let mut out = Encoder::new(reader.budget, AT);
-    crate::statement::judgment(&claim.judgment, &mut out)?;
-    let bytes = crate::graph::size(out.finish().len(), AT)?;
-    reader.budget.work(
-        bytes.saturating_add(crate::graph::size(claim.hypotheses.len(), AT)?.saturating_mul(32)),
-        AT,
-    )?;
+
     if application.judgment != claim.judgment
         || application.conditions.hypotheses != claim.hypotheses
         || declared != claim.rules
-        || declared != rules(cas, proof.logical_id(), reader.budget, true)?
+        || declared != rules(cas, proof.logical_id(), reader.budget)?
     {
         return Err(invalid());
     }
@@ -560,23 +556,11 @@ fn source_conclusion(
         }
     }
     let declared = read_rules(reader, manifest)?;
-    let mut out = Encoder::new(reader.budget, AT);
-    crate::statement::judgment(&claim.judgment, &mut out)?;
-    let bytes = crate::graph::size(out.finish().len(), AT)?;
-    reader.budget.work(
-        bytes
-            .checked_add(
-                crate::graph::size(claim.hypotheses.len(), AT)?
-                    .checked_mul(32)
-                    .ok_or_else(invalid)?,
-            )
-            .ok_or_else(invalid)?,
-        AT,
-    )?;
+
     if application.judgment != claim.judgment
         || application.conditions.hypotheses != claim.hypotheses
         || declared != claim.rules
-        || declared != rules(cas, proof.logical_id(), reader.budget, true)?
+        || declared != rules(cas, proof.logical_id(), reader.budget)?
     {
         return Err(invalid());
     }
@@ -585,4 +569,19 @@ fn source_conclusion(
     reader.budget.with_retained_payload(bytes, AT, |budget| {
         Ok(Decoded::Conclusion(cas.seal_scoped(proof, budget)?))
     })
+}
+
+/// Reserve symbolic fields until the normal encoder assigns a schema.
+const fn empty_record() -> Record {
+    Record {
+        tag: 0,
+        layer: Layer::Logic,
+        space: None,
+        payload: Vec::new(),
+        rational_bits: 0,
+        references: Vec::new(),
+        sets: Vec::new(),
+        row_sets: Vec::new(),
+        rule: None,
+    }
 }

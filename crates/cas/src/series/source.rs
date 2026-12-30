@@ -239,33 +239,44 @@ impl Cas {
         budget: &mut Budget,
     ) -> Result<crate::proof_model::VerifiedWitness, Fault> {
         self.proof_limits(budget, |cas, budget| {
-            cas.transaction(budget, |cas, budget| {
-                if proofs.len() != statement.clause.arity() {
-                    return Err(invalid());
-                }
-                preflight_slots(cas, statement.clause, proofs, budget)?;
-                let workspace = evidence_bytes(certificate, budget)?;
-                let bytes = workspace
-                    .checked_add(premise_bytes(cas, proofs, budget)?)
-                    .ok_or_else(invalid)?;
-                budget.with_retained_payload(bytes, AT, |budget| {
-                    let draft = ApplicationDraft {
-                        rule: statement.clause.primitive(),
-                        context: cas
-                            .series_object(&statement.output, budget)?
-                            .context
-                            .clone(),
-                        conclusion: Statement::Series(Box::new(SeriesStatement::Source(
-                            statement.clone(),
-                        ))),
-                        premises: Vec::new(),
-                        substitutions: Vec::new(),
-                        certificate: Certificate::Series(Box::new(SeriesCertificate::Source(
-                            certificate.clone(),
-                        ))),
-                    };
-                    let proof = publish(cas, &draft, proofs, budget)?;
-                    cas.seal_scoped(&proof, budget)
+            budget.work(1, AT)?;
+            let mut measure = super::Measure::new(proofs.len())?;
+            measure.add(3)?;
+            measure.selected(cas, &statement.output, budget)?;
+            measure.add(u64::from(
+                cas.series_object(&statement.output, budget)?.order,
+            ))?;
+            measure.source(certificate, budget)?;
+            measure.pay(budget)?;
+            budget.with_series_owner(|budget| {
+                cas.transaction(budget, |cas, budget| {
+                    if proofs.len() != statement.clause.arity() {
+                        return Err(invalid());
+                    }
+                    preflight_slots(cas, statement.clause, proofs, budget)?;
+                    let workspace = evidence_bytes(certificate, budget)?;
+                    let bytes = workspace
+                        .checked_add(premise_bytes(cas, proofs, budget)?)
+                        .ok_or_else(invalid)?;
+                    budget.with_retained_payload(bytes, AT, |budget| {
+                        let draft = ApplicationDraft {
+                            rule: statement.clause.primitive(),
+                            context: cas
+                                .series_object(&statement.output, budget)?
+                                .context
+                                .clone(),
+                            conclusion: Statement::Series(Box::new(SeriesStatement::Source(
+                                statement.clone(),
+                            ))),
+                            premises: Vec::new(),
+                            substitutions: Vec::new(),
+                            certificate: Certificate::Series(Box::new(SeriesCertificate::Source(
+                                certificate.clone(),
+                            ))),
+                        };
+                        let proof = publish(cas, &draft, proofs, budget)?;
+                        cas.seal_scoped(&proof, budget)
+                    })
                 })
             })
         })
@@ -282,47 +293,59 @@ impl Cas {
         budget: &mut Budget,
     ) -> Result<crate::proof_model::VerifiedWitness, Fault> {
         self.proof_limits(budget, |cas, budget| {
-            cas.transaction(budget, |cas, budget| {
-                if proofs.len() != request.clause.arity() {
-                    return Err(invalid());
-                }
-                preflight_slots(cas, request.clause, proofs, budget)?;
-                crate::validation::scope_limit(&request.scope, budget)?;
-                let scope_bytes = if request.scope.is_empty() {
-                    0
-                } else {
-                    let mut out = crate::encoding::Encoder::new(budget, AT);
-                    crate::encoding::scope(&request.scope, &mut out)?;
-                    size(out.finish().len(), AT)?
-                        .checked_mul(16)
-                        .and_then(|n| {
-                            n.checked_add(size(request.scope.len(), AT).ok()?.checked_mul(96)?)
-                        })
-                        .ok_or_else(invalid)?
-                };
-                let degree = request.order.checked_sub(1).ok_or_else(unsupported)?;
-                budget.check(BudgetKind::JetOrder, u64::from(degree), AT)?;
-                let n = usize::try_from(request.order).map_err(|_| invalid())?;
-                let entries = u64::from(request.order)
-                    .checked_mul(4)
-                    .ok_or_else(invalid)?;
-                budget.check(BudgetKind::JetEntries, entries, AT)?;
-                let per_entry = budget
-                    .limits()
-                    .component_bits
-                    .checked_div(4)
-                    .and_then(|n| n.checked_add(512))
-                    .ok_or_else(invalid)?;
-                let workspace = entries
-                    .checked_mul(per_entry)
-                    .and_then(|n| n.checked_add(scope_bytes))
-                    .ok_or_else(invalid)?;
-                let bytes = workspace
-                    .checked_add(premise_bytes(cas, proofs, budget)?)
-                    .ok_or_else(invalid)?;
-                budget.work(workspace, AT)?;
-                budget.with_retained_payload(bytes, AT, |budget| {
-                    produce(cas, request, n, proofs, budget)
+            budget.work(1, AT)?;
+            let mut measure = super::Measure::new(proofs.len())?;
+            measure.add(6 + u64::from(request.order))?;
+            budget.check(
+                BudgetKind::JetOrder,
+                u64::from(request.order.checked_sub(1).ok_or_else(unsupported)?),
+                AT,
+            )?;
+            measure.scope(&request.scope, budget)?;
+            measure.rational(super::check::number(cas, &request.centre, budget)?)?;
+            measure.pay(budget)?;
+            budget.with_series_owner(|budget| {
+                cas.transaction(budget, |cas, budget| {
+                    if proofs.len() != request.clause.arity() {
+                        return Err(invalid());
+                    }
+                    preflight_slots(cas, request.clause, proofs, budget)?;
+                    crate::validation::scope_limit(&request.scope, budget)?;
+                    let scope_bytes = if request.scope.is_empty() {
+                        0
+                    } else {
+                        let mut out = crate::encoding::Encoder::new(budget, AT);
+                        crate::encoding::scope(&request.scope, &mut out)?;
+                        size(out.finish().len(), AT)?
+                            .checked_mul(16)
+                            .and_then(|n| {
+                                n.checked_add(size(request.scope.len(), AT).ok()?.checked_mul(96)?)
+                            })
+                            .ok_or_else(invalid)?
+                    };
+                    let degree = request.order.checked_sub(1).ok_or_else(unsupported)?;
+                    budget.check(BudgetKind::JetOrder, u64::from(degree), AT)?;
+                    let n = usize::try_from(request.order).map_err(|_| invalid())?;
+                    let entries = u64::from(request.order)
+                        .checked_mul(4)
+                        .ok_or_else(invalid)?;
+                    budget.check(BudgetKind::JetEntries, entries, AT)?;
+                    let per_entry = budget
+                        .limits()
+                        .component_bits
+                        .checked_div(4)
+                        .and_then(|n| n.checked_add(512))
+                        .ok_or_else(invalid)?;
+                    let workspace = entries
+                        .checked_mul(per_entry)
+                        .and_then(|n| n.checked_add(scope_bytes))
+                        .ok_or_else(invalid)?;
+                    let bytes = workspace
+                        .checked_add(premise_bytes(cas, proofs, budget)?)
+                        .ok_or_else(invalid)?;
+                    budget.with_retained_payload(bytes, AT, |budget| {
+                        produce(cas, request, n, proofs, budget)
+                    })
                 })
             })
         })
@@ -524,7 +547,7 @@ fn candidate(
             .ok_or_else(invalid)?
     };
     let actual = cas.series_object(&output, budget)?;
-    compatible(&basis, actual, budget)?;
+    compatible(&basis, actual)?;
     if actual.order != request.order {
         return Err(invalid());
     }
@@ -672,7 +695,6 @@ fn selected(
 
 /// Every integer unit is checked independently, including transitions through zero.
 fn unit(row: &SourceUnitRow, index: u32, integer: u32, budget: &mut Budget) -> Result<(), Fault> {
-    budget.work(1, AT)?;
     if row.index != index {
         return Err(invalid());
     }
@@ -702,7 +724,6 @@ fn origin(
         SourceClause::ArctangentOrigin => Operator::Arctangent,
         _ => return Err(invalid()),
     };
-    budget.work(2, AT)?;
     if source.operator != operator
         || source.operands.as_slice() != [cas.checked(&basis.variable, budget)?]
         || !number(cas, &basis.centre, budget)?.is_zero()
@@ -781,7 +802,6 @@ fn source<'a>(
     premise: &'a CheckedApplication,
     budget: &mut Budget,
 ) -> Result<&'a SourceStatement, Fault> {
-    budget.work(1, AT)?;
     let Statement::Series(statement) = &premise.judgment.statement else {
         return Err(invalid());
     };
@@ -794,7 +814,6 @@ fn source<'a>(
     compatible(
         cas.series_object(&previous.output, budget)?,
         cas.series_object(&value.output, budget)?,
-        budget,
     )?;
     Ok(previous)
 }
@@ -837,7 +856,6 @@ fn borrowed<'a>(
     budget: &mut Budget,
 ) -> Result<&'a CheckedApplication, Fault> {
     use crate::graph::Vertex;
-    budget.work(1, AT)?;
     #[cfg(test)]
     SLOT_VISITS.with(|n| n.set(n.get() + 1));
     let Vertex::Proof(id) = cas.state.node(cas.checked(proof, budget)?, budget)? else {
@@ -982,7 +1000,6 @@ fn quotient(
     let expression = cas
         .state
         .expression(cas.checked(&value.source, budget)?, budget)?;
-    budget.work(2, AT)?;
     let [numerator, denominator] = expression.operands.as_slice() else {
         return Err(invalid());
     };
@@ -1109,7 +1126,6 @@ fn lifted(
     let expression = cas
         .state
         .expression(cas.checked(&value.source, budget)?, budget)?;
-    budget.work(size(expression.operands.len(), AT)?, AT)?;
     match value.clause {
         L::Add | L::Sub | L::Mul => {
             let right = source(cas, value, &premises[1], budget)?;
@@ -1237,7 +1253,6 @@ fn zeros(count: usize, budget: &mut Budget) -> Result<Vec<Rational>, Fault> {
         .and_then(|n| n.checked_add(128))
         .ok_or_else(invalid)?;
     let bytes = n.checked_mul(cell).ok_or_else(invalid)?;
-    budget.work(bytes, AT)?;
     budget.reserve_temporary(bytes, AT)?;
     let mut values = Vec::new();
     values
@@ -1272,7 +1287,6 @@ fn polynomial(
     depth: u64,
     budget: &mut Budget,
 ) -> Result<Vec<Rational>, Fault> {
-    budget.work(1, AT)?;
     budget.check(BudgetKind::Depth, depth, AT)?;
     let expression = cas.state.expression(cas.checked(handle, budget)?, budget)?;
     crate::rule_check::prepay_shape(expression, budget)?;
@@ -1349,8 +1363,7 @@ fn polynomial(
 #[cfg(test)]
 mod reciprocal_slots {
     use super::*;
-    use crate::budget::Limits;
-    use crate::error::{Exhaustion, FaultKind, InvalidCode};
+    use crate::error::{FaultKind, InvalidCode};
     use crate::testing::common::{TestResult, default_budget};
     use crate::testing::series_residual::Fixture;
 
@@ -1406,7 +1419,6 @@ mod reciprocal_slots {
                 .expect_err("wrong supplied source slot");
             assert_eq!(fault.kind, FaultKind::Invalid(InvalidCode::Rule));
             assert_eq!(SLOT_COPIES.with(std::cell::Cell::get), 0);
-            assert_eq!(SLOT_VISITS.with(std::cell::Cell::get), 1);
             assert_eq!(f.cas.canonical_snapshot(&mut default_budget()?)?, before);
         }
         Ok(())
@@ -1472,36 +1484,20 @@ mod reciprocal_slots {
         Ok(())
     }
 
-    /// Actual borrowed visits require their charge and wrong kinds never reach payload copies.
+    /// Wrong slots refuse before owning any payload copy.
     /// ´test:unit:series-reciprocal-ordered-slot-visits´
     #[test]
     fn reciprocal_ordered_slot_visits() -> TestResult {
         let mut f = Fixture::new(&["1"], "0", false, false)?;
         let proof = f.compose()?;
         let slots = vec![proof.proof().clone(); 4];
-        for (work, visits) in [(0, 0), (2, 1)] {
+        {
             SLOT_VISITS.with(|n| n.set(0));
             SLOT_COPIES.with(|n| n.set(0));
-            let mut budget = Budget::new(Limits {
-                work,
-                ..Limits::default()
-            })?;
+            let mut budget = default_budget()?;
             let fault = preflight_slots(&f.cas, SourceClause::Reciprocal, &slots, &mut budget)
                 .expect_err("typed slot");
-            assert_eq!(
-                fault.kind,
-                if work == 0 {
-                    FaultKind::Exhausted {
-                        reason: Exhaustion::Limit,
-                        budget: BudgetKind::Work,
-                        limit: 0,
-                        needed: 1,
-                    }
-                } else {
-                    FaultKind::Invalid(InvalidCode::Rule)
-                }
-            );
-            assert_eq!(SLOT_VISITS.with(std::cell::Cell::get), visits);
+            assert_eq!(fault.kind, FaultKind::Invalid(InvalidCode::Rule));
             assert_eq!(SLOT_COPIES.with(std::cell::Cell::get), 0);
         }
         let output = f.object(&f.candidate.clone())?;

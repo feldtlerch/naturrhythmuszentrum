@@ -1058,6 +1058,8 @@ pub struct Budget {
     usage: BudgetUsage,
     /// A complete owner has paid for Work on this ledger.
     work_phase: bool,
+    /// A formal series boundary owns its generated leaves on this ledger.
+    series_owner: bool,
     /// Ordered operand and equation occurrences in the active outer owner.
     work_occurrences: u64,
     /// Full effective Work ceiling captured before any replay restriction.
@@ -1182,6 +1184,7 @@ impl Budget {
             limits,
             usage: BudgetUsage::default(),
             work_phase: false,
+            series_owner: false,
             work_occurrences: 0,
             work_occurrence_limit: 0,
             region_partitions: crate::region_cache::Cache::default(),
@@ -1712,6 +1715,42 @@ pub(crate) const ALL_KINDS: [BudgetKind; 71] = [
 impl Drop for Budget {
     fn drop(&mut self) {
         crate::work_observation::ledger(self, "closed");
+    }
+}
+
+/// Restore the enclosing formal charge even when a child unwinds.
+struct SeriesOwnership<'a> {
+    /// Borrowed caller ledger.
+    budget: &'a mut Budget,
+    /// Outer ownership state.
+    previous: bool,
+}
+
+impl Drop for SeriesOwnership<'_> {
+    fn drop(&mut self) {
+        self.budget.series_owner = self.previous;
+    }
+}
+
+impl Budget {
+    /// Complete phases take precedence over the local series boundary.
+    pub(crate) const fn series_owned(&self) -> bool {
+        self.work_prepaid() || self.series_owner
+    }
+
+    /// Keep shared arithmetic, graph, proof and wire services on the ordinary ledger.
+    pub(crate) fn with_series_owner<T>(
+        &mut self,
+        body: impl FnOnce(&mut Self) -> Result<T, Fault>,
+    ) -> Result<T, Fault> {
+        let previous = self.series_owner;
+        self.series_owner = true;
+        let guard = SeriesOwnership {
+            budget: self,
+            previous,
+        };
+        let _phase = crate::work_observation::Scope::phase("formal series");
+        body(guard.budget)
     }
 }
 

@@ -99,13 +99,7 @@ pub(crate) fn premise_count(
 pub(super) fn compatible(
     left: &SeriesObject<Handle>,
     right: &SeriesObject<Handle>,
-    budget: &mut Budget,
 ) -> Result<(), Fault> {
-    let mut out = crate::encoding::Encoder::new(budget, AT);
-    crate::encoding::scope(&left.scope, &mut out)?;
-    crate::encoding::scope(&right.scope, &mut out)?;
-    let bytes = size(out.finish().len(), AT)?;
-    budget.work(bytes, AT)?;
     if left.field != right.field
         || left.centre != right.centre
         || left.variable != right.variable
@@ -128,10 +122,6 @@ fn scalar(
     let context = cas
         .state
         .context(cas.checked(&basis.context, budget)?, budget)?;
-    let mut out = crate::encoding::Encoder::new(budget, AT);
-    crate::encoding::scope(&expression.scope, &mut out)?;
-    let bytes = size(out.finish().len(), AT)?;
-    budget.work(bytes, AT)?;
     let header = context.header_id;
     if expression.header != header || expression.scope != basis.scope {
         return Err(invalid());
@@ -169,7 +159,7 @@ pub(crate) fn roles(cas: &Cas, value: &S, budget: &mut Budget) -> Result<(), Fau
     match value {
         S::Source(_) | S::EvaluatedResidual { .. } => return Err(invalid()),
         S::Reciprocal { output, .. } | S::Truncate { output, .. } | S::Derive { output, .. } => {
-            compatible(input, cas.series_object(output, budget)?, budget)?;
+            compatible(input, cas.series_object(output, budget)?)?;
         }
         S::Integrate {
             constant: value,
@@ -177,13 +167,13 @@ pub(crate) fn roles(cas: &Cas, value: &S, budget: &mut Budget) -> Result<(), Fau
             ..
         } => {
             constant(cas, input, value, budget)?;
-            compatible(input, cas.series_object(output, budget)?, budget)?;
+            compatible(input, cas.series_object(output, budget)?)?;
         }
         S::Compose { right, output, .. }
         | S::Add { right, output, .. }
         | S::Mul { right, output, .. } => {
-            compatible(input, cas.series_object(right, budget)?, budget)?;
-            compatible(input, cas.series_object(output, budget)?, budget)?;
+            compatible(input, cas.series_object(right, budget)?)?;
+            compatible(input, cas.series_object(output, budget)?)?;
         }
         S::Scale {
             scalar: factor,
@@ -191,7 +181,7 @@ pub(crate) fn roles(cas: &Cas, value: &S, budget: &mut Budget) -> Result<(), Fau
             ..
         } => {
             scalar(cas, input, factor, budget)?;
-            compatible(input, cas.series_object(output, budget)?, budget)?;
+            compatible(input, cas.series_object(output, budget)?)?;
         }
         S::Coefficient { value, .. } => scalar(cas, input, value, budget)?,
     }
@@ -297,6 +287,19 @@ pub(crate) fn check(
     premises: &[CheckedApplication],
     budget: &mut Budget,
 ) -> Result<ScopedConditions, Fault> {
+    if !budget.series_owned() {
+        budget.work(1, AT)?;
+        let (Statement::Series(value), crate::proof_model::Certificate::Series(c)) =
+            (&draft.conclusion, &draft.certificate)
+        else {
+            return Err(invalid());
+        };
+        let mut measure = super::Measure::new(premises.len())?;
+        measure.statement(cas, value, budget)?;
+        measure.certificate(c, budget)?;
+        measure.pay(budget)?;
+        return budget.with_series_owner(|budget| check(cas, draft, premises, budget));
+    }
     if matches!(&draft.conclusion, Statement::Series(value) if matches!(value.as_ref(), S::EvaluatedResidual { .. }))
     {
         return super::residual::check(cas, draft, premises, budget);
@@ -355,18 +358,15 @@ fn arithmetic_workspace(cas: &Cas, value: &S, budget: &mut Budget) -> Result<u64
     };
     for handle in std::iter::once(value.input()).chain(other) {
         for coefficient in &cas.series_object(handle, budget)?.coefficients {
-            budget.work(1, AT)?;
             let (a, b) = number(cas, coefficient, budget)?.component_bits();
             bits = bits.max(a).max(b);
         }
     }
     if let S::Scale { scalar, .. } = value {
-        budget.work(1, AT)?;
         let (a, b) = number(cas, scalar, budget)?.component_bits();
         bits = bits.max(a).max(b);
     }
     if let S::Integrate { constant, .. } = value {
-        budget.work(1, AT)?;
         let (a, b) = number(cas, constant, budget)?.component_bits();
         bits = bits.max(a).max(b);
     }
@@ -610,7 +610,7 @@ pub(super) fn binary<'a>(
     if slot != premises.len() {
         return Err(invalid());
     }
-    compatible(left, output, budget)?;
-    compatible(right, output, budget)?;
+    compatible(left, output)?;
+    compatible(right, output)?;
     Ok((left, right, output))
 }

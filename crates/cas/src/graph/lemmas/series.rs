@@ -85,7 +85,6 @@ impl Cas {
             .and_then(|n| n.checked_add(256))
             .and_then(|n| n.checked_add(size(edges.len() + 1, AT).ok()?.checked_mul(32)?))
             .ok_or_else(|| Fault::capacity(BudgetKind::PayloadBytes, AT))?;
-        budget.work(bytes, AT)?;
         let total = self
             .state
             .judgment_bytes

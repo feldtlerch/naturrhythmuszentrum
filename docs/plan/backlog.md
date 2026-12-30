@@ -318,7 +318,7 @@ The typed and portable joint tariffs use bounded intake and explicit lent owners
 
 **Step (Implement formal series symbolic Work)** · `step:nrz:backlog-work-series-pilot`
 
-Implement (`sec:nrz:work-observation-series`): migrate all 55 local sites to bounded input-extent entries and owned leaves, preserve complete replay/draft precedence and shared children, remove ABI and configured-workspace coupling, retain independent effort/storage envelopes, and reconcile affected boundary evidence and residual ledger figures. Mirror CAS observations without diagnostic pins and add no prerequisite to LC closing under (`dec:nrz:backlog-work-observation-order`).
+Formal series use bounded original input extents at admission, production, checking, residual construction and independent record description under (`sec:nrz:work-observation-series`). The 55 former local debits belong to the owning operation. Complete supplied proofs and draft batches keep their entries. Paired replay pays one plus the witness length, and shared services keep their own charges. The operation tables and residual ledger include prior spend and refusal prefixes. This change adds no prerequisite to LC closing under (`dec:nrz:backlog-work-observation-order`).
 
 **Step (Implement numerical-input symbolic Work)** · `step:nrz:backlog-work-numerical-input-pilot`
 

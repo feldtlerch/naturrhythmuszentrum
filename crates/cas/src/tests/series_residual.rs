@@ -532,9 +532,13 @@ fn residual_supplied_inventory() -> TestResult {
             fault.kind,
             FaultKind::Exhausted {
                 reason: crate::error::Exhaustion::Limit,
-                budget: BudgetKind::StagedPayloadBytes,
-                limit: 1_047_680,
-                needed: 33_560_700,
+                budget: if linear {
+                    BudgetKind::StagedPayloadBytes
+                } else {
+                    BudgetKind::Work
+                },
+                limit: if linear { 1_047_680 } else { 2_000_000 },
+                needed: if linear { 33_560_700 } else { 8_388_619 },
             }
         );
         assert_eq!(before, f.cas.canonical_snapshot(&mut default_budget()?)?);
@@ -883,9 +887,9 @@ fn residual_complete_owned_payload() -> TestResult {
             // Mode zero reaches 15 first keys, mode one 18 and mode two 24;
             // each adds four Work for lookup and four for insertion.
             let (ceiling, needed, success_work, failure_work) = [
-                (122_578, 24_731, 447_541, 309_244),
+                (122_578, 24_731, 401_027, 280_154),
                 (109_048, 23_015, 3_174, 3_174),
-                (110_434, 23_569, 830_559, 491_211),
+                (110_434, 23_569, 763_153, 461_261),
             ][mode];
             let (failure, work) = attempt(ceiling - 1)?;
             let fault = failure.expect_err("production owns every premise through publication");
@@ -1102,7 +1106,7 @@ fn supplied_inventory_replay(
                 reason: crate::error::Exhaustion::Limit,
                 budget: BudgetKind::Work,
                 limit: 100_000,
-                needed: if paired { 16_870_504 } else { 8_389_885 },
+                needed: if paired { 8_389_886 } else { 8_389_885 },
             }
         );
         assert_eq!(
@@ -1132,9 +1136,9 @@ fn residual_constructor_inventory_prepayment() -> TestResult {
             .collect();
         // Two first schedule visits add 2 * (4 + 4) = 16 Work before inventory scans.
         for (empty_last, work, needed) in [
-            (true, 100_000, 524_562),
-            (false, 100_000, 524_562),
-            (false, 600_000, 1_048_850),
+            (true, 100_000, 33_554_368),
+            (false, 100_000, 33_554_432),
+            (false, 600_000, 33_554_432),
         ] {
             rows.last_mut().ok_or("last row")?.coefficients = if empty_last {
                 Vec::new()
@@ -1162,8 +1166,8 @@ fn residual_constructor_inventory_prepayment() -> TestResult {
                 fault.kind,
                 FaultKind::Exhausted {
                     reason: crate::error::Exhaustion::Limit,
-                    budget: BudgetKind::Work,
-                    limit: work,
+                    budget: BudgetKind::StagedPayloadBytes,
+                    limit: 16_777_216,
                     needed,
                 }
             );

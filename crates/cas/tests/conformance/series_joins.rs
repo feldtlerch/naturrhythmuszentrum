@@ -233,7 +233,7 @@ fn series_producer_prepaid_early_exit() -> TestResult {
     let wide = "9".repeat(200);
     let input = object(&mut f.base, &f.field, &[wide.as_str(); 8])?;
     let before = f.base.cas.canonical_snapshot(&mut default_budget()?)?;
-    for work in [256, 257] {
+    for work in [698, 699] {
         let mut budget = Budget::new(Limits {
             work,
             staged_payload_bytes: 1024,
@@ -251,7 +251,7 @@ fn series_producer_prepaid_early_exit() -> TestResult {
                 &mut budget,
             )
             .expect_err("unavailable precision");
-        if work == 257 {
+        if work == 699 {
             assert_eq!(
                 fault.kind,
                 FaultKind::Invalid(InvalidCode::SeriesUnsupported)
@@ -265,7 +265,7 @@ fn series_producer_prepaid_early_exit() -> TestResult {
                 }
             ));
         }
-        assert_eq!(budget.usage().work, work);
+        assert_eq!(budget.usage().work, if work == 699 { 699 } else { 1 });
         assert_eq!(
             f.base.cas.canonical_snapshot(&mut default_budget()?)?,
             before

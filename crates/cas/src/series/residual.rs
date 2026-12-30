@@ -48,7 +48,6 @@ impl Frame<'_> {
     fn derivative(&self, mut id: LogicalId, budget: &mut Budget) -> Result<u32, Fault> {
         let mut order = 0_u32;
         while id != self.dependent.logical_id() {
-            budget.work(1, AT)?;
             let value = self.expression(id, budget)?;
             let Operator::Derivative(key) = &value.operator else {
                 return Err(unsupported());
@@ -84,7 +83,6 @@ impl Frame<'_> {
         completed: &mut Map<(LogicalId, u64), (u32, u64)>,
         budget: &mut Budget,
     ) -> Result<(u32, u64), Fault> {
-        budget.work(1, AT)?;
         budget.check(BudgetKind::Depth, depth, AT)?;
         let remaining = budget.limits().depth - depth;
         if let Some(value) = completed.get(&(id, remaining), budget, AT)? {
@@ -238,7 +236,7 @@ pub(super) fn roles(cas: &Cas, value: &SeriesStatement, budget: &mut Budget) -> 
     }
     let input = cas.series_object(subject.output(), budget)?;
     let output = cas.series_object(output, budget)?;
-    compatible(input, output, budget)?;
+    compatible(input, output)?;
     if output.order != m {
         return Err(invalid());
     }
@@ -311,7 +309,6 @@ fn problem_check(
             return Err(invalid());
         }
         for (id, coefficient) in predicate.arguments.iter().zip(&output.coefficients) {
-            budget.work(1, AT)?;
             let expression = cas.state.expression(*id, budget)?;
             if expression.operator != Operator::Predicate(PredicateKind::Equal)
                 || expression.header != context.header_id
@@ -371,7 +368,6 @@ fn equation(
 /// A dense vector has reserved ownership and explicit charges for zero entries too.
 fn vector(order: usize, budget: &mut Budget) -> Result<Vec<Rational>, Fault> {
     budget.specialized(BudgetKind::JetEntries, size(order, AT)?, true, AT)?;
-    budget.work(size(order, AT)?, AT)?;
     let mut values = Vec::new();
     values
         .try_reserve_exact(order)
@@ -389,7 +385,6 @@ fn multiply(
     let mut result = vector(left.len(), budget)?;
     for (degree, value) in result.iter_mut().enumerate() {
         for (index, a) in left.iter().take(degree + 1).enumerate() {
-            budget.work(1, AT)?;
             *value = value.add(&a.mul(&right[degree - index], budget)?, budget)?;
         }
     }
@@ -425,7 +420,6 @@ impl Trace<'_> {
 
     /// Evaluate occurrences without DAG deduplication and preserve every power round.
     fn visit(&mut self, id: LogicalId, budget: &mut Budget) -> Result<Vec<Rational>, Fault> {
-        budget.work(1, AT)?;
         let cas = self.frame.cas;
         let expression = cas.state.expression(id, budget)?;
         let operator = &expression.operator;
@@ -457,7 +451,6 @@ impl Trace<'_> {
                         budget,
                     )?;
                     for step in 1..=derivative {
-                        budget.work(1, AT)?;
                         *value = value.mul(
                             &Rational::from_ratio(i64::from(index + step), 1, budget)?,
                             budget,
@@ -497,7 +490,6 @@ impl Trace<'_> {
                 };
                 value[0] = Rational::one();
                 for _ in 0..*q {
-                    budget.work(1, AT)?;
                     value = multiply(&value, child, budget)?;
                     self.compare(&value, budget)?;
                 }

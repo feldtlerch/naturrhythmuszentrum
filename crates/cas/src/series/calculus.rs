@@ -14,7 +14,6 @@ pub(super) fn integer(value: u32, budget: &mut Budget) -> Result<Rational, Fault
     let bits = u64::from(value.bit_width());
     budget.check(BudgetKind::ComponentBits, bits, AT)?;
     budget.check(BudgetKind::IntermediateBits, bits, AT)?;
-    budget.work(16, AT)?;
     Rational::from_ratio(i64::from(value), 1, budget)
 }
 
@@ -74,7 +73,6 @@ fn derivative(
         return Err(invalid());
     }
     for (index, row) in rows.iter().enumerate() {
-        budget.work(1, AT)?;
         let index = u32::try_from(index).map_err(|_| invalid())?;
         if row.index != index {
             return Err(invalid());
@@ -116,7 +114,6 @@ fn integral(
         budget,
     )?;
     for (index, row) in rows.iter().enumerate() {
-        budget.work(1, AT)?;
         let index = u32::try_from(index).map_err(|_| invalid())?;
         if row.index != index {
             return Err(invalid());
