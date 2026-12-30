@@ -3678,9 +3678,9 @@ mod tests {
         )?;
         assert_eq!(prepared.checked()[0].len(), 4);
         let (expected_work, expected_bytes) = if std::mem::size_of::<P>() == 4 {
-            (149_833_081, 16_368)
+            (149_833_113, 16_368)
         } else {
-            (25_574_337_685, 16_728)
+            (25_574_337_800, 16_728)
         };
         assert_eq!(measured.usage().work, expected_work);
         assert_eq!(prepared.direct_bytes(), expected_bytes);

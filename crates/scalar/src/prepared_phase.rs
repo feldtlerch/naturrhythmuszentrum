@@ -114,7 +114,7 @@ pub struct PhaseCoefficients<P: Scalar> {
 impl<P: Scalar> PhaseCoefficients<P> {
     /// Import degrees zero through the requested inclusive degree.
     ///
-    /// The caller charges each constructed record and retains this array while
+    /// Search prepays the active prefix. Standalone callers retain this array while
     /// the borrowed chart program may execute. Each denominator is an exact
     /// byte-sized integer in both formats.
     /// # Errors
@@ -356,6 +356,13 @@ impl<'a, P: Scalar> PhaseChartProgram<'a, P> {
             .div(Enclosure::singleton(Finite::new(denominator)?), context)?
             .upper()
             .get();
+        crate::observe(
+            "phase chart",
+            "tail",
+            "multiplications",
+            (exponent - 1) as u64,
+            true,
+        );
         let half_pi = pi.half_enclosure(pi_budget)?;
         Ok(Self {
             row,
@@ -419,6 +426,23 @@ impl<'a, P: Scalar> PhaseChartProgram<'a, P> {
 
     /// Evaluate an actual point or a sealed chart-closure corner.
     fn evaluate_with_role(
+        &self,
+        a: Enclosure<P>,
+        b: Enclosure<P>,
+        context: &ArithmeticContext,
+        closure_corner: bool,
+    ) -> Result<PhaseNativeEvaluation<P>, PhaseFailure> {
+        let span = tracing::trace_span!(target: "nrz::work", "phase evaluation",
+            format = ?P::PRECISION, degree = self.coefficients.len - 1,
+            recipe = ?self.row.recipe, closure_corner, tariff_revision = 1_u64);
+        let _entered = span.enter();
+        let result = self.evaluate_point(a, b, context, closure_corner);
+        crate::observe("phase chart", "evaluation", "points", 1, result.is_ok());
+        result
+    }
+
+    /// Apply the row guards and reconstruct the original angle.
+    fn evaluate_point(
         &self,
         a: Enclosure<P>,
         b: Enclosure<P>,
@@ -574,6 +598,7 @@ impl<'a, P: Scalar> PhaseChartProgram<'a, P> {
         }
         let first = Self::half_angle(t, context)?;
         let second = Self::half_angle(first.quotient, context)?;
+        crate::observe("phase chart", "reduction", "half angles", 2, true);
         let u = second.quotient;
         self.check_reduced(u)?;
         let square = u.square(context)?;
@@ -582,6 +607,13 @@ impl<'a, P: Scalar> PhaseChartProgram<'a, P> {
         for &coefficient in coefficients[..coefficients.len() - 1].iter().rev() {
             polynomial = polynomial.mul_add(square, coefficient, context)?;
         }
+        crate::observe(
+            "phase chart",
+            "Horner",
+            "stages",
+            (coefficients.len() - 1) as u64,
+            true,
+        );
         let core = polynomial.mul(u, context)?;
         let widened = core.add(Enclosure::new(-self.tail, self.tail)?, context)?;
         let four = Enclosure::singleton(Finite::new(P::from_u8(4))?);

@@ -290,7 +290,7 @@ The construction and export tariffs in (`sec:nrz:work-observation-scalar-kernel`
 
 **Step (Implement scalar phase symbolic Work)** · `step:nrz:backlog-work-scalar-phase-pilot`
 
-After (`step:nrz:backlog-work-scalar-kernel-pilot`), implement (`sec:nrz:work-observation-scalar-phase`) on the parallel symbolic Work track. Replace scalar search inspection and candidate stage simulation with checked request tariffs, preserve pi-child and half-import ownership, physical storage checks and finite search bounds, and supply the reviewed ledger and three control groups in (`req:nrz:work-observation-scalar-phase-evidence`). Update installed phase tariff documents and dependent caller evidence in the same change; this migration adds no prerequisite to LC closing under (`dec:nrz:backlog-work-observation-order`).
+Scalar inspection and candidate construction implement (`sec:nrz:work-observation-scalar-phase`). Both formats exercise admission boundaries, failed child transfers and scoped observation under (`req:nrz:work-observation-scalar-phase-evidence`). Bindings corner checks and matrix Real-pair preparation include the search prefix in (`spec:nrz:lc-work-charges`). This change adds no prerequisite to LC closing under (`dec:nrz:backlog-work-observation-order`).
 
 **Step (Implement scalar sine/cosine symbolic Work)** · `step:nrz:backlog-work-scalar-sincos-pilot`
 

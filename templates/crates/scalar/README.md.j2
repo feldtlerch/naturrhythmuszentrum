@@ -23,6 +23,8 @@ The coordinate and spectral paths in `docs/design/lc-resonance.md` use scalar ar
 
 `Scalar` seals the formats to `f32` and `f64`. `Finite<P>` admits a finite primitive and canonicalizes signed zero. `ArithmeticContext` admits the supported floating environment. `Enclosure<P>` keeps private, finite, ordered endpoints and provides fallible operations under that context. `NumericLiteral` and `LiteralLimits` describe a bounded exact spelling; decoding returns a `DecodedLiteral` with a center, enclosure, displacement bound and charged work.
 
+`PhaseSearch` inspects G decreasing positive pi goals and R rows for 1+p+G+R Work. Precision p is 24 for binary32 and 53 for binary64. Each attempted degree d costs 1+p+(d+1)*(R+1), including rejected candidates. Both payments start with one unit and charge the checked balance together. The search transfers actual pi spend once per reached goal. Each chart or native half import costs 1+p separately. The candidate byte check covers one payload. Callers fund retained storage and exact row checks independently.
+
 ```rust
 use nrz_scalar::{ArithmeticContext, Finite, LiteralLimits, NumericLiteral};
 
