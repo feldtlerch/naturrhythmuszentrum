@@ -561,44 +561,14 @@ impl<P: Scalar + 'static> FrozenPublishedSchedule<P> {
         }
         let n = u64::try_from(nodes.len()).map_err(|_| NumericalInputFailure::Original)?;
         let l = u64::try_from(count).map_err(|_| NumericalInputFailure::Original)?;
-        let e = nodes
-            .iter()
-            .try_fold(0_u64, |sum, node| sum.checked_add(super::edges(node)))
-            .ok_or(NumericalInputFailure::Original)?;
         budget.check(BudgetKind::MatrixEntries, n, AT)?;
         budget.check(BudgetKind::MatrixEntries, l, AT)?;
-        let copied = count
-            .checked_mul(size_of::<LcWaveformBinding>())
-            .ok_or(NumericalInputFailure::Original)?;
         let key_bytes = bindings
             .iter()
             .try_fold(0_usize, |sum, binding| {
                 sum.checked_add(binding.original_key.as_ref().map_or(0, String::capacity))
             })
             .ok_or(NumericalInputFailure::Original)?;
-        let copied = u64::try_from(
-            copied
-                .checked_add(key_bytes)
-                .ok_or(NumericalInputFailure::Original)?,
-        )
-        .map_err(|_| NumericalInputFailure::Original)?;
-        let constants = u64::try_from(
-            nodes
-                .iter()
-                .filter(|node| matches!(node, nrz_bindings::NumericalInputNode::Rational(_)))
-                .count(),
-        )
-        .map_err(|_| NumericalInputFailure::Original)?;
-        // N+E+L+K+S+V+F+J+2H+2T: S=1, V=L, F=0, H=2,
-        // and T=5 for leaves, conversions, coherent, shifted and prepared.
-        let wrapper = n
-            .checked_add(e)
-            .and_then(|v| v.checked_add(l.checked_mul(2)?))
-            .and_then(|v| v.checked_add(constants))
-            .and_then(|v| v.checked_add(copied))
-            .and_then(|v| v.checked_add(15))
-            .ok_or(NumericalInputFailure::Original)?;
-        budget.work(wrapper, AT)?;
         let retained = shell_bytes
             .checked_add(
                 count
@@ -626,6 +596,7 @@ impl<P: Scalar + 'static> FrozenPublishedSchedule<P> {
             u64::try_from(preparation_peak).map_err(|_| NumericalInputFailure::Original)?,
             AT,
         )?;
+        super::admit_schedule(nodes, bindings, budget)?;
         let mut leaves = Vec::new();
         let mut conversions = Vec::new();
         let mut coherent = Vec::new();

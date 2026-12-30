@@ -248,22 +248,12 @@ impl<P: Scalar + 'static> PreparedTrigAllocation<P> {
         }
         let count =
             u64::try_from(domains.len()).map_err(|_| PreparedTrigFailure::InputMapMismatch)?;
-        let domain_bytes = count
-            .checked_mul(u64::try_from(size_of::<TrigSourceRow<P>>()).unwrap_or(u64::MAX))
+        let wrapper = count
+            .checked_add(2)
             .ok_or(PreparedTrigFailure::InputMapMismatch)?;
-        // Five fixed records, one per domain, their copied bytes, and the
-        // original, program and per-row retaining edges.
-        let wrapper = 5_u64
-            .checked_add(count)
-            .and_then(|n| n.checked_add(domain_bytes))
-            .and_then(|n| {
-                count
-                    .checked_add(3)
-                    .and_then(|edges| edges.checked_mul(2))
-                    .and_then(|edges| n.checked_add(edges))
-            })
-            .ok_or(PreparedTrigFailure::InputMapMismatch)?;
-        budget.work(wrapper, AT)?;
+        budget.with_work_phase("matrix.sincos", "prepare domains", |ledger| {
+            ledger.work(wrapper, AT)
+        })?;
         if domains.len() != program.stratum_count()
             || program.schedule_revision() != 2
             || program.arithmetic_revision() != 1

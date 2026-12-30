@@ -157,6 +157,9 @@ impl CheckedNumericalInputEntries {
         budget.check(BudgetKind::MatrixEntries, requests.len() as u64, AT)?;
         budget.check(BudgetKind::MatrixEntries, components as u64, AT)?;
         budget.check(BudgetKind::MatrixEntries, source_families.len() as u64, AT)?;
+        for ordinals in family_ordinals {
+            budget.check(BudgetKind::MatrixEntries, ordinals.len() as u64, AT)?;
+        }
         let family_bytes = source_families
             .len()
             .checked_mul(size_of::<BindingSymbols>())
@@ -191,10 +194,19 @@ impl CheckedNumericalInputEntries {
             .checked_add(requests.len())
             .and_then(|total| total.checked_add(components))
             .ok_or(AdmissionError::ResourceLimit)?;
-        budget.work(
-            u64::try_from(visits).map_err(|_| AdmissionError::ResourceLimit)?,
-            AT,
+        let total = family_ordinals.iter().try_fold(
+            visits
+                .checked_add(source_families.len())
+                .ok_or(AdmissionError::ResourceLimit)?,
+            |sum, row| {
+                sum.checked_add(row.len())
+                    .ok_or(AdmissionError::ResourceLimit)
+            },
         )?;
+        let work = u64::try_from(total).map_err(|_| AdmissionError::ResourceLimit)?;
+        budget.with_work_phase("bindings.numerical_input", "entry table", |ledger| {
+            ledger.work(work, AT)
+        })?;
         for original in component_originals {
             owner
                 .validate_checked(original)
@@ -223,24 +235,6 @@ impl CheckedNumericalInputEntries {
         if used.iter().any(|used| !used) {
             return Err(AdmissionError::ValueMismatch);
         }
-        let family_pairs = source_families
-            .len()
-            .checked_mul(source_families.len().saturating_sub(1))
-            .and_then(|n| n.checked_div(2))
-            .ok_or(AdmissionError::ResourceLimit)?;
-        let citations = family_ordinals
-            .iter()
-            .try_fold(0_usize, |sum, ordinals| sum.checked_add(ordinals.len()))
-            .ok_or(AdmissionError::ResourceLimit)?;
-        let family_visits = source_families
-            .len()
-            .checked_add(family_pairs)
-            .and_then(|n| n.checked_add(citations))
-            .ok_or(AdmissionError::ResourceLimit)?;
-        budget.work(
-            u64::try_from(family_visits).map_err(|_| AdmissionError::ResourceLimit)?,
-            AT,
-        )?;
         let mut cited = Vec::new();
         cited
             .try_reserve_exact(source_families.len())
@@ -274,15 +268,6 @@ impl CheckedNumericalInputEntries {
                 }
             }
         }
-        let pair_visits = requests
-            .len()
-            .checked_mul(requests.len().saturating_sub(1))
-            .and_then(|n| n.checked_div(2))
-            .ok_or(AdmissionError::ResourceLimit)?;
-        budget.work(
-            u64::try_from(pair_visits).map_err(|_| AdmissionError::ResourceLimit)?,
-            AT,
-        )?;
         for (index, request) in requests.iter().enumerate() {
             for prior in &requests[..index] {
                 if Rc::ptr_eq(&request.declaration, &prior.declaration)
@@ -373,6 +358,7 @@ impl CheckedNumericalInputEntries {
         family_ordinals: &[&[usize]],
         budget: &mut Budget,
     ) -> Result<Self, AdmissionError> {
+        budget.work(1, AT)?;
         let table = Self::new_unvalidated(
             shape,
             owner,
@@ -386,13 +372,18 @@ impl CheckedNumericalInputEntries {
         if expected.len() != table.entries.len() {
             return Err(AdmissionError::ValueMismatch);
         }
+        for leaves in expected {
+            budget.check(BudgetKind::MatrixEntries, leaves.len() as u64, AT)?;
+        }
         let visits = expected
             .iter()
-            .try_fold(0_u64, |sum, leaves| {
+            .try_fold(expected.len() as u64, |sum, leaves| {
                 sum.checked_add(u64::try_from(leaves.len()).ok()?)
             })
             .ok_or(AdmissionError::ResourceLimit)?;
-        budget.work(visits, AT)?;
+        budget.with_work_phase("bindings.numerical_input", "expected leaves", |ledger| {
+            ledger.work(visits, AT)
+        })?;
         for (index, leaves) in expected.iter().enumerate() {
             let row = table
                 .rows
@@ -481,6 +472,61 @@ impl CheckedNumericalInputEntries {
 }
 
 impl CheckedNumericalInput {
+    /// Local Work after entry for a schedule and its ordered bindings.
+    /// Counts nodes, operand edges and supplied leaves plus logical key and rational bytes.
+    /// Repeated operands count separately. Only the supplied schedule is measured.
+    /// Each supplied leaf contributes its key length and any rational scale
+    /// and shift. The counter ignores backing capacity, including spare key space.
+    /// # Errors
+    /// Refuses a measure exceeding the Work counter.
+    pub fn schedule_remainder(
+        nodes: &[NumericalInputNode],
+        leaves: &[LcWaveformBinding],
+    ) -> Result<u64, AdmissionError> {
+        let count = u64::try_from(nodes.len())
+            .map_err(|_| AdmissionError::ResourceLimit)?
+            .checked_add(u64::try_from(leaves.len()).map_err(|_| AdmissionError::ResourceLimit)?)
+            .ok_or(AdmissionError::ResourceLimit)?;
+        let schedule = nodes
+            .iter()
+            .try_fold(count, |sum, node| {
+                let visits = sum.checked_add(node.edges())?;
+                if let NumericalInputNode::Rational(value) = node {
+                    visits.checked_add(component_bytes(value)?)
+                } else {
+                    Some(visits)
+                }
+            })
+            .ok_or(AdmissionError::ResourceLimit)?;
+        leaves
+            .iter()
+            .try_fold(schedule, |sum, leaf| {
+                let keyed =
+                    sum.checked_add(leaf.original_key.as_ref().map_or(0, |key| key.len() as u64))?;
+                [&leaf.conversion.scale, &leaf.conversion.shift]
+                    .into_iter()
+                    .try_fold(keyed, |total, coefficient| {
+                        match coefficient.as_rational() {
+                            Some(value) => total.checked_add(component_bytes(value)?),
+                            None => Some(total),
+                        }
+                    })
+            })
+            .ok_or(AdmissionError::ResourceLimit)
+    }
+}
+
+/// Mathematical magnitude bytes of the two supplied components.
+#[allow(
+    clippy::redundant_pub_crate,
+    reason = "the sibling lowering owner shares this private measure"
+)]
+pub(crate) fn component_bytes(value: &Rational) -> Option<u64> {
+    let (numerator, denominator) = value.component_bits();
+    numerator.div_ceil(8).checked_add(denominator.div_ceil(8))
+}
+
+impl CheckedNumericalInput {
     /// Replay one proposed schedule against the independently checked original expression.
     ///
     /// Each bound leaf must name the same original declaration key and source symbol
@@ -504,29 +550,16 @@ impl CheckedNumericalInput {
             nodes,
         } = request;
         budget.work(1, AT)?;
-        let edge_count = nodes
-            .iter()
-            .try_fold(0_u64, |sum, node| sum.checked_add(node.edges()))
-            .ok_or(AdmissionError::ResourceLimit)?;
         let counts = [nodes.len(), leaves.len()];
         for count in counts {
             budget.check(BudgetKind::MatrixEntries, count as u64, AT)?;
         }
-        let copied = nodes
-            .len()
-            .checked_mul(size_of::<NumericalInputNode>())
-            .and_then(|n| n.checked_add(leaves.len().checked_mul(size_of::<LcWaveformBinding>())?))
-            .and_then(|n| n.checked_add(leaves.len().checked_mul(size_of::<Option<Handle>>())?))
-            .ok_or(AdmissionError::ResourceLimit)?;
-        let copied = u64::try_from(copied).map_err(|_| AdmissionError::ResourceLimit)?;
-        let work = u64::try_from(nodes.len())
-            .map_err(|_| AdmissionError::ResourceLimit)?
-            .checked_add(u64::try_from(leaves.len()).map_err(|_| AdmissionError::ResourceLimit)?)
-            .and_then(|n| n.checked_add(edge_count))
-            .and_then(|n| n.checked_add(copied))
-            .and_then(|n| n.checked_add(8))
-            .ok_or(AdmissionError::ResourceLimit)?;
-        budget.work(work, AT)?;
+        let backing = retained_bytes(leaves.len(), leaves.len(), nodes.len())?;
+        budget.check(BudgetKind::OutputBytes, backing as u64, AT)?;
+        let work = Self::schedule_remainder(nodes, leaves)?;
+        budget.with_work_phase("bindings.numerical_input", "schedule", |ledger| {
+            ledger.work(work, AT)
+        })?;
         let expected_original = declaration
             .requested()
             .get(requested)
@@ -699,7 +732,6 @@ impl Replay<'_> {
     /// Match one original source subtree with its proposed schedule node.
     fn visit(&mut self, source: &Handle, index: usize, depth: u64) -> Result<(), AdmissionError> {
         self.budget.check(BudgetKind::Depth, depth, AT)?;
-        self.budget.work(1, AT)?;
         let node = self.nodes.get(index).ok_or(AdmissionError::ValueMismatch)?;
         if self.visited[index] && !matches!(node, NumericalInputNode::Leaf(_)) {
             return Err(AdmissionError::ValueMismatch);

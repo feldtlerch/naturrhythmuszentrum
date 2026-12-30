@@ -60,6 +60,24 @@ fn sincos_named_point_receiver() -> TestResult {
     let bindings = [binding];
     let functions = [Rc::clone(&sine)];
     let mut budget = Budget::new(limits())?;
+    // One cell, one row, one original, one leaf, one lowering and five roles.
+    for (available, spent) in [(0, 0), (1, 1), (10, 1), (11, 11)] {
+        let mut ceiling = limits();
+        ceiling.work = available;
+        let mut bounded = Budget::new(ceiling)?;
+        let result = CheckedSincosNamedPoint::new(
+            &owner,
+            Rc::clone(&source),
+            &original,
+            &bindings,
+            &functions,
+            [1, 1],
+            &[(0, 0)],
+            &mut bounded,
+        );
+        assert!(result.is_err());
+        assert_eq!(bounded.usage().work, spent);
+    }
     let point = CheckedSincosNamedPoint::new(
         &owner,
         Rc::clone(&source),
@@ -70,7 +88,7 @@ fn sincos_named_point_receiver() -> TestResult {
         &[(0, 0)],
         &mut budget,
     )?;
-    assert_eq!(budget.usage().work, 15_846);
+    assert_eq!(budget.usage().work, 15_524);
     assert_eq!(point.retained_bytes(), 8_580);
     assert_eq!(point.outputs().len(), 5);
     for (symbol, role) in point.outputs().iter().zip([
@@ -117,6 +135,28 @@ fn sincos_named_point_receiver() -> TestResult {
     let lower = Rational::parse("0", &mut rational_budget)?;
     let upper = Rational::parse("1", &mut rational_budget)?;
     let mut interval_budget = Budget::new(limits())?;
+    // Entry and 160 order Work precede the same ten visits plus 0/1 and 1/1 (three bytes).
+    for (available, spent) in [(0, 0), (1, 1), (173, 161), (174, 174)] {
+        let mut ceiling = limits();
+        ceiling.work = available;
+        let mut bounded = Budget::new(ceiling)?;
+        let result = CheckedSincosInterval::new(
+            &owner,
+            Rc::clone(&source),
+            &original,
+            &bindings,
+            &functions,
+            [1, 1],
+            &[(0, 0)],
+            lower.clone(),
+            upper.clone(),
+            true,
+            true,
+            &mut bounded,
+        );
+        assert!(result.is_err());
+        assert_eq!(bounded.usage().work, spent);
+    }
     let interval = CheckedSincosInterval::new(
         &owner,
         Rc::clone(&source),
@@ -131,28 +171,30 @@ fn sincos_named_point_receiver() -> TestResult {
         true,
         &mut interval_budget,
     )?;
-    assert_eq!(interval_budget.usage().work, 16_031);
+    assert_eq!(interval_budget.usage().work, 15_687);
     assert_eq!(interval.point().retained_bytes(), 8_604);
     let mut interval_work_limit = limits();
-    interval_work_limit.work = 16_030;
+    interval_work_limit.work = 15_686;
     assert!(matches!(
         CheckedSincosInterval::new(
             &owner, Rc::clone(&source), &original, &bindings, &functions,
             [1, 1], &[(0, 0)], lower.clone(), upper.clone(), true, true,
             &mut Budget::new(interval_work_limit)?,
         ),
-        Err(NamedPointError::Admission(nrz_bindings::AdmissionError::Algebra(fault))) if matches!(fault.kind, FaultKind::Exhausted { budget: BudgetKind::Work, limit: 16_030, needed: 16_031, .. })
+        Err(NamedPointError::Admission(nrz_bindings::AdmissionError::Algebra(fault))) if matches!(fault.kind, FaultKind::Exhausted { budget: BudgetKind::Work, limit: 15_686, needed: 15_687, .. })
     ));
     let mut interval_byte_limit = limits();
     interval_byte_limit.output_bytes = 8_603;
+    let mut storage = Budget::new(interval_byte_limit)?;
     assert!(matches!(
         CheckedSincosInterval::new(
             &owner, Rc::clone(&source), &original, &bindings, &functions,
             [1, 1], &[(0, 0)], lower.clone(), upper.clone(), true, true,
-            &mut Budget::new(interval_byte_limit)?,
+            &mut storage,
         ),
         Err(NamedPointError::Algebra(fault)) if matches!(fault.kind, FaultKind::Exhausted { budget: BudgetKind::OutputBytes, .. })
     ));
+    assert_eq!(storage.usage().work, 161);
     let mut interval_byte_limit = limits();
     interval_byte_limit.output_bytes = 8_604;
     CheckedSincosInterval::new(
@@ -380,7 +422,7 @@ fn sincos_named_point_receiver() -> TestResult {
         ));
     }
     let mut short_work = limits();
-    short_work.work = 15_845;
+    short_work.work = 15_523;
     let error = CheckedSincosNamedPoint::new(
         &owner,
         Rc::clone(&source),
@@ -395,11 +437,12 @@ fn sincos_named_point_receiver() -> TestResult {
     .ok_or("one-below Work accepted")?;
     assert!(
         matches!(&error, NamedPointError::Admission(nrz_bindings::AdmissionError::Algebra(fault))
-        if matches!(fault.kind, FaultKind::Exhausted { budget: BudgetKind::Work, limit: 15_845, needed: 15_846, .. })),
+        if matches!(fault.kind, FaultKind::Exhausted { budget: BudgetKind::Work, limit: 15_523, needed: 15_524, .. })),
         "{error:?}"
     );
     let mut short_bytes = limits();
     short_bytes.output_bytes = 8_579;
+    let mut storage = Budget::new(short_bytes)?;
     let error = CheckedSincosNamedPoint::new(
         &owner,
         source,
@@ -408,7 +451,7 @@ fn sincos_named_point_receiver() -> TestResult {
         &functions,
         [1, 1],
         &[(0, 0)],
-        &mut Budget::new(short_bytes)?,
+        &mut storage,
     )
     .err()
     .ok_or("one-below output bytes accepted")?;
@@ -416,6 +459,7 @@ fn sincos_named_point_receiver() -> TestResult {
         matches!(error, NamedPointError::Algebra(fault) if matches!(fault.kind,
         FaultKind::Exhausted { budget: BudgetKind::OutputBytes, .. }))
     );
+    assert_eq!(storage.usage().work, 1);
     let mut short_bytes = limits();
     short_bytes.output_bytes = 8_580;
     CheckedSincosNamedPoint::new(

@@ -172,6 +172,28 @@ fn point<P: Scalar>(
     Ok(represented.add(Enclosure::new(-error, error)?, context)?)
 }
 
+/// Admit the finite schedule once, including its private frozen bounds.
+fn admit_schedule(
+    nodes: &[NumericalInputNode],
+    bindings: &[LcWaveformBinding],
+    budget: &mut Budget,
+) -> Result<(), NumericalInputFailure> {
+    let work = nrz_bindings::CheckedNumericalInput::schedule_remainder(nodes, bindings)
+        .map_err(|_| NumericalInputFailure::Original)?;
+    let before = budget.usage().work;
+    let paid = budget.with_work_phase("matrix.numerical_input", "prepare map", |ledger| {
+        ledger.work(work, AT)
+    });
+    tracing::event!(name: "nrz.layout", target: "nrz::work", tracing::Level::TRACE,
+        family = "matrix.numerical_input", operation = "prepare map",
+        tariff_revision = 1_u64, phase = "measure", action = "schedule-visit",
+        count = nodes.len(), unit = "nodes", interval_start = before, interval_end = budget.usage().work,
+        outcome = if paid.is_ok() { "accepted" } else { "refused" },
+        complete = true, loss = false);
+    paid?;
+    Ok(())
+}
+
 /// Number of retained operand edges in one checked native node.
 const fn edges(node: &NumericalInputNode) -> u64 {
     match node {
@@ -262,22 +284,6 @@ impl<P: Scalar + 'static> PreparedNumericalInput<P> {
         let l = u64::try_from(count).map_err(|_| NumericalInputFailure::Original)?;
         budget.check(BudgetKind::MatrixEntries, n, AT)?;
         budget.check(BudgetKind::MatrixEntries, l, AT)?;
-        let e = nodes
-            .iter()
-            .try_fold(0_u64, |sum, node| sum.checked_add(edges(node)))
-            .ok_or(NumericalInputFailure::Original)?;
-        let j = l
-            .checked_mul(size_of::<LcWaveformBinding>() as u64)
-            .ok_or(NumericalInputFailure::Original)?;
-        // One point stratum, L captured dependency records, two retaining edges per leaf
-        // and four vector/allocation records are prepaid with the finite schedule.
-        let work = 10_u64
-            .checked_add(n)
-            .and_then(|v| v.checked_add(e))
-            .and_then(|v| v.checked_add(l.checked_mul(6)?))
-            .and_then(|v| v.checked_add(j))
-            .ok_or(NumericalInputFailure::Original)?;
-        budget.work(work, AT)?;
         let retained_bytes = size_of::<Self>()
             .checked_add(
                 count
@@ -298,6 +304,7 @@ impl<P: Scalar + 'static> PreparedNumericalInput<P> {
             )
             .ok_or(NumericalInputFailure::Original)?;
         budget.check(BudgetKind::OutputBytes, preparation_peak as u64, AT)?;
+        admit_schedule(nodes, bindings, budget)?;
         let mut leaves = Vec::new();
         let mut snapshots = Vec::new();
         let mut conversions = Vec::new();

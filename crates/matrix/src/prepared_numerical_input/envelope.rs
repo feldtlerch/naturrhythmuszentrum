@@ -222,23 +222,7 @@ impl<P: Scalar + 'static> FrozenInputEnvelope<P> {
         preparation_peak: u64,
         budget: &mut Budget,
     ) -> Result<Self, NumericalInputFailure> {
-        let node_count = u64::try_from(nodes.len()).map_err(|_| NumericalInputFailure::Original)?;
-        let leaf_count =
-            u64::try_from(leaves.len()).map_err(|_| NumericalInputFailure::Original)?;
-        let edge_count = nodes
-            .iter()
-            .try_fold(0_u64, |sum, item| sum.checked_add(super::edges(item)))
-            .ok_or(NumericalInputFailure::Original)?;
-        budget.check(BudgetKind::MatrixEntries, node_count, AT)?;
-        budget.check(BudgetKind::MatrixEntries, leaf_count, AT)?;
-        budget.work(
-            1_u64
-                .checked_add(node_count)
-                .and_then(|v| v.checked_add(leaf_count))
-                .and_then(|v| v.checked_add(edge_count))
-                .ok_or(NumericalInputFailure::Original)?,
-            AT,
-        )?;
+        // Both preparation owners check shape and prepay the schedule before freezing it.
         let bytes = nodes
             .len()
             .checked_mul(size_of::<NodeEnvelope<P>>())

@@ -660,9 +660,9 @@ fn point<P: TrigFormat>(milliampere: bool, rational: bool, trig_case: TrigCase) 
         };
         let mut map_budget = Budget::new(Limits {
             work: if P::PRECISION == nrz_scalar::Precision::F32 {
-                368
+                120
             } else {
-                397
+                149
             },
             output_bytes: preparation_bytes,
             ..Limits::default()
@@ -679,17 +679,17 @@ fn point<P: TrigFormat>(milliampere: bool, rational: bool, trig_case: TrigCase) 
         assert_eq!(
             map_budget.usage().work,
             if P::PRECISION == nrz_scalar::Precision::F32 {
-                368
+                120
             } else {
-                397
+                149
             }
         );
         assert_eq!(map.direct_bytes(), direct_bytes);
         let mut below_work = Budget::new(Limits {
             work: if P::PRECISION == nrz_scalar::Precision::F32 {
-                367
+                119
             } else {
-                396
+                148
             },
             ..Limits::default()
         })?;
@@ -765,9 +765,9 @@ fn point<P: TrigFormat>(milliampere: bool, rational: bool, trig_case: TrigCase) 
         };
         let mut map_budget = Budget::new(Limits {
             work: if P::PRECISION == nrz_scalar::Precision::F32 {
-                469
+                222
             } else {
-                527
+                280
             },
             output_bytes: preparation_bytes,
             ..Limits::default()
@@ -784,17 +784,17 @@ fn point<P: TrigFormat>(milliampere: bool, rational: bool, trig_case: TrigCase) 
         assert_eq!(
             map_budget.usage().work,
             if P::PRECISION == nrz_scalar::Precision::F32 {
-                469
+                222
             } else {
-                527
+                280
             }
         );
         assert_eq!(map.direct_bytes(), direct_bytes);
         let mut below_work = Budget::new(Limits {
             work: if P::PRECISION == nrz_scalar::Precision::F32 {
-                468
+                221
             } else {
-                526
+                279
             },
             ..Limits::default()
         })?;
@@ -867,8 +867,27 @@ fn point<P: TrigFormat>(milliampere: bool, rational: bool, trig_case: TrigCase) 
     } else {
         1072
     };
+    // One node, no edges, one binding, two key bytes for v0, two
+    // bytes for the identity scale and one for the zero shift.
+    for (available, spent) in [(0, 0), (1, 1), (7, 1), (8, 8)] {
+        let mut bounded = Budget::new(Limits {
+            work: available,
+            ..Limits::default()
+        })?;
+        let result = PreparedNumericalInput::new(
+            &heap,
+            Rc::clone(&semantic),
+            Rc::clone(&original),
+            std::slice::from_ref(&binding),
+            &selected,
+            &arithmetic,
+            &mut bounded,
+        );
+        assert!(result.is_err());
+        assert_eq!(bounded.usage().work, spent);
+    }
     let mut map_budget = Budget::new(Limits {
-        work: 272,
+        work: 22,
         output_bytes: preparation_bytes,
         ..Limits::default()
     })?;
@@ -894,10 +913,10 @@ fn point<P: TrigFormat>(milliampere: bool, rational: bool, trig_case: TrigCase) 
         &arithmetic,
         &mut map_budget,
     )?;
-    assert_eq!(map_budget.usage().work, 272);
+    assert_eq!(map_budget.usage().work, 22);
     assert_eq!(map.direct_bytes(), direct_bytes);
     let mut below_work = Budget::new(Limits {
-        work: 271,
+        work: 21,
         ..Limits::default()
     })?;
     assert!(

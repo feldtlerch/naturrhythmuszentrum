@@ -276,14 +276,76 @@ fn prepare<P: PublishedFormat>() -> TestResult {
         diameter: P::from_f64_nearest(0.125),
     }];
     let mut resources = Budget::new(Limits::default())?;
-    let map = PreparedPublishedNumericalInput::new(
-        Rc::clone(&semantic),
-        Rc::clone(&original),
-        std::slice::from_ref(&binding),
-        &envelopes,
-        &arithmetic,
-        &mut resources,
+    let observed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let map = crate::observer_dispatch::with_observer(
+        MapObserver(std::sync::Arc::clone(&observed)),
+        || {
+            tracing::callsite::rebuild_interest_cache();
+            PreparedPublishedNumericalInput::new(
+                Rc::clone(&semantic),
+                Rc::clone(&original),
+                std::slice::from_ref(&binding),
+                &envelopes,
+                &arithmetic,
+                &mut resources,
+            )
+        },
     )?;
+    assert!(observed.load(std::sync::atomic::Ordering::Relaxed));
+    // A longer backing allocation changes storage admission only.
+    let mut padded = binding.clone();
+    padded
+        .original_key
+        .as_mut()
+        .ok_or("missing key")?
+        .reserve(1024);
+    let mut padded_budget = Budget::new(Limits::default())?;
+    let padded_map =
+        crate::observer_dispatch::with_observer(tracing::subscriber::NoSubscriber::new(), || {
+            PreparedPublishedNumericalInput::new(
+                Rc::clone(&semantic),
+                Rc::clone(&original),
+                std::slice::from_ref(&padded),
+                &envelopes,
+                &arithmetic,
+                &mut padded_budget,
+            )
+        })?;
+    assert_eq!(resources.usage().work, padded_budget.usage().work);
+    assert_eq!(map.direct_bytes(), padded_map.direct_bytes());
+    // Three nodes, two edges, one leaf, three key bytes, two literal
+    // bytes, two scale bytes and one denominator byte for zero shift.
+    let remainder = 3 + 2 + 1 + 3 + 2 + 2 + 1;
+    assert_eq!(
+        CheckedNumericalInput::schedule_remainder(&nodes, &[padded])?,
+        remainder
+    );
+    let repeated = [NumericalInputNode::Leaf(0), NumericalInputNode::Add(0, 0)];
+    assert_eq!(
+        CheckedNumericalInput::schedule_remainder(&repeated, std::slice::from_ref(&binding))?,
+        2 + 2 + 1 + 3 + 2 + 1
+    );
+    for (available, spent) in [
+        (0, 0),
+        (1, 1),
+        (remainder, 1),
+        (remainder + 1, remainder + 1),
+    ] {
+        let mut bounded = Budget::new(Limits {
+            work: available,
+            ..Limits::default()
+        })?;
+        let result = PreparedPublishedNumericalInput::new(
+            Rc::clone(&semantic),
+            Rc::clone(&original),
+            std::slice::from_ref(&binding),
+            &envelopes,
+            &arithmetic,
+            &mut bounded,
+        );
+        assert!(result.is_err());
+        assert_eq!(bounded.usage().work, spent);
+    }
     let mut row_budget = Budget::new(Limits::default())?;
     let row = PreparedPublishedEntryRow::new(
         Rc::clone(&entries),
@@ -320,9 +382,9 @@ fn prepare<P: PublishedFormat>() -> TestResult {
     assert_eq!(
         resources.usage().work,
         if P::PRECISION == nrz_scalar::Precision::F32 {
-            368
+            109
         } else {
-            397
+            138
         }
     );
     assert_eq!(
@@ -342,7 +404,7 @@ fn prepare<P: PublishedFormat>() -> TestResult {
         }
     );
     let mut short_work = Budget::new(Limits {
-        work: 350,
+        work: resources.usage().work - 1,
         ..Limits::default()
     })?;
     let refused = PreparedPublishedNumericalInput::new(
@@ -370,6 +432,7 @@ fn prepare<P: PublishedFormat>() -> TestResult {
         &arithmetic,
         &mut short_bytes,
     );
+    assert_eq!(short_bytes.usage().work, 1);
     assert!(
         matches!(
             &refused,
@@ -475,4 +538,53 @@ fn prepare<P: PublishedFormat>() -> TestResult {
     heap.release_retained_sincos(law, &mut account)
         .map_err(|(error, _)| error)?;
     Ok(())
+}
+
+/// Detect Work observation without depending on the number of records.
+struct MapObserver(std::sync::Arc<std::sync::atomic::AtomicBool>);
+impl tracing::Subscriber for MapObserver {
+    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+        true
+    }
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn event(&self, event: &tracing::Event<'_>) {
+        if event.metadata().name() == "nrz.layout" {
+            let mut fields = MapFields::default();
+            event.record(&mut fields);
+            if fields.family {
+                assert!(fields.nodes && fields.lossless);
+                self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+    }
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
+/// Identify the map traversal independently of event multiplicity.
+#[derive(Default)]
+struct MapFields {
+    family: bool,
+    nodes: bool,
+    lossless: bool,
+}
+
+impl tracing::field::Visit for MapFields {
+    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+        match field.name() {
+            "family" => self.family = value == "matrix.numerical_input",
+            "unit" => self.nodes = value == "nodes",
+            _ => {}
+        }
+    }
+    fn record_bool(&mut self, field: &tracing::field::Field, value: bool) {
+        if field.name() == "loss" {
+            self.lossless = !value;
+        }
+    }
+    fn record_debug(&mut self, _: &tracing::field::Field, _: &dyn std::fmt::Debug) {}
 }

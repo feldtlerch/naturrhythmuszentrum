@@ -68,27 +68,10 @@ impl CheckedNumericalInput {
         self,
         budget: &mut Budget,
     ) -> Result<CheckedNumericalInputSources, AdmissionError> {
+        budget.work(1, AT)?;
         let count = self.leaves.len();
         let count_u64 = u64::try_from(count).map_err(|_| AdmissionError::ResourceLimit)?;
         budget.check(BudgetKind::MatrixEntries, count_u64, AT)?;
-        let key_bytes = self
-            .leaves
-            .iter()
-            .try_fold(0_u64, |sum, leaf| {
-                sum.checked_add(u64::try_from(leaf.original_key.as_ref()?.len()).ok()?)
-            })
-            .ok_or(AdmissionError::ValueMismatch)?;
-        let pairs = count_u64
-            .checked_mul(count_u64.saturating_sub(1))
-            .and_then(|n| n.checked_div(2))
-            .ok_or(AdmissionError::ResourceLimit)?;
-        let work = 1_u64
-            .checked_add(count_u64)
-            .and_then(|n| n.checked_add(pairs))
-            .and_then(|n| n.checked_add(key_bytes.checked_mul(count_u64)?))
-            .and_then(|n| n.checked_add(count_u64.checked_mul(2)?))
-            .ok_or(AdmissionError::ResourceLimit)?;
-        budget.work(work, AT)?;
         let bytes = size_of::<CheckedNumericalInputSources>()
             .checked_add(
                 count
@@ -97,6 +80,21 @@ impl CheckedNumericalInput {
             )
             .ok_or(AdmissionError::ResourceLimit)?;
         budget.check(BudgetKind::OutputBytes, bytes as u64, AT)?;
+        let key_bytes = self
+            .leaves
+            .iter()
+            .try_fold(0_u64, |sum, leaf| {
+                sum.checked_add(leaf.original_key.as_ref().map_or(0, |key| key.len() as u64))
+            })
+            .ok_or(AdmissionError::ResourceLimit)?;
+        let work = count_u64
+            .checked_add(key_bytes)
+            .ok_or(AdmissionError::ResourceLimit)?;
+        budget.with_work_phase(
+            "bindings.numerical_input",
+            "reading authentication",
+            |ledger| ledger.work(work, AT),
+        )?;
         let mut roots = Vec::new();
         roots
             .try_reserve_exact(count)
@@ -251,20 +249,8 @@ impl CheckedNumericalInputSources {
         &mut self,
         definitions: &[BindingSymbols],
         ordinals: &[usize],
-        budget: &mut Budget,
+        budget: &Budget,
     ) -> Result<(), AdmissionError> {
-        let count = u64::try_from(ordinals.len()).map_err(|_| AdmissionError::ResourceLimit)?;
-        budget.work(
-            count
-                .checked_add(
-                    count
-                        .checked_mul(count.saturating_sub(1))
-                        .and_then(|n| n.checked_div(2))
-                        .ok_or(AdmissionError::ResourceLimit)?,
-                )
-                .ok_or(AdmissionError::ResourceLimit)?,
-            AT,
-        )?;
         if ordinals.len() != self.input.leaves.len() {
             return Err(AdmissionError::ValueMismatch);
         }

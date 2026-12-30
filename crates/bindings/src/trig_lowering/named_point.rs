@@ -12,8 +12,8 @@ use crate::admission::{NamedPointEntryData, NamedPointEntryTable};
 use crate::admission::{NamedPointOrigin, NamedPointSupport, declare_named_point_roles};
 use crate::{
     AdmissionError, CheckedDeclarations, CheckedExpression, CheckedNumericalInputEntries,
-    CheckedNumericalInputSources, Descriptor, LcWaveformBinding, NamedPointTarget, QuantitySymbol,
-    SnapshotError, UncertaintyMode, uncertainty,
+    CheckedNumericalInputSources, Descriptor, LcWaveformBinding, QuantitySymbol, SnapshotError,
+    UncertaintyMode, uncertainty,
 };
 
 use super::{CheckedTrigLowering, TrigBuiltin, TrigLoweringError};
@@ -93,6 +93,15 @@ pub struct CheckedSincosNamedPointEntries {
     retained_bytes: usize,
 }
 
+/// Count each supplied endpoint once, independently of retained limb backing.
+fn endpoint_work(support: &NamedPointSupport) -> Option<u64> {
+    if let NamedPointSupport::DeclaredInterval { lower, upper, .. } = support {
+        return crate::numerical_input::component_bytes(lower)?
+            .checked_add(crate::numerical_input::component_bytes(upper)?);
+    }
+    Some(0)
+}
+
 impl CheckedSincosNamedPointEntries {
     /// Seal each distinct row, then declare the five roles once per function.
     /// # Errors
@@ -136,16 +145,22 @@ impl CheckedSincosNamedPointEntries {
             .len()
             .checked_mul(5)
             .ok_or(NamedPointError::Count)?;
+        budget.check(BudgetKind::MatrixEntries, count as u64, AT)?;
+        budget.check(BudgetKind::MatrixEntries, rows.len() as u64, AT)?;
+        budget.check(
+            BudgetKind::OutputBytes,
+            rows.capacity()
+                .checked_mul(size_of::<SincosEntryRow>())
+                .ok_or(NamedPointError::Count)? as u64,
+            AT,
+        )?;
         let visits = rows
             .len()
             .checked_add(count)
             .and_then(|n| n.checked_add(roles))
             .and_then(|n| n.checked_add(components))
+            .and_then(|n| n.checked_add(components.checked_mul(functions.len())?))
             .ok_or(NamedPointError::Count)?;
-        budget.work(
-            u64::try_from(visits).map_err(|_| NamedPointError::Count)?,
-            AT,
-        )?;
         let ratio = Descriptor::ratio();
         let radius = uncertainty(UncertaintyMode::Radius, &ratio, None, None)
             .map_err(|_| NamedPointError::Correspondence)?;
@@ -237,6 +252,17 @@ impl CheckedSincosNamedPointEntries {
             u64::try_from(bytes).map_err(|_| NamedPointError::Count)?,
             AT,
         )?;
+        let work = rows
+            .iter()
+            .enumerate()
+            .try_fold(visits as u64, |sum, (index, row)| {
+                sum.checked_add(input.distinct_row(index)?.source_count() as u64)?
+                    .checked_add(endpoint_work(&row.support)?)
+            })
+            .ok_or(NamedPointError::Count)?;
+        budget.with_work_phase("bindings.numerical_input", "indexed roles", |ledger| {
+            ledger.work(work, AT)
+        })?;
         for (component, lowerings) in component_lowerings.iter().enumerate() {
             let original = input
                 .component_original(component)
@@ -431,6 +457,7 @@ impl CheckedSincosInterval {
         budget: &mut Budget,
     ) -> Result<Self, NamedPointError> {
         budget.work(1, AT)?;
+        budget.check(BudgetKind::MatrixEntries, bindings.len() as u64, AT)?;
         if !lower_closed
             || !upper_closed
             || bindings.len() != 1
@@ -544,6 +571,7 @@ impl CheckedSincosNamedPoint {
         entries: &[(u32, u32)],
         budget: &mut Budget,
     ) -> Result<Self, NamedPointError> {
+        budget.work(1, AT)?;
         Self::new_with_support(
             owner,
             source,
@@ -577,7 +605,6 @@ impl CheckedSincosNamedPoint {
         support: NamedPointSupport,
         budget: &mut Budget,
     ) -> Result<Self, NamedPointError> {
-        budget.work(1, AT)?;
         let valid_functions = matches!(functions, [one] if matches!(one.builtin(), TrigBuiltin::Sine | TrigBuiltin::Cosine))
             || matches!(functions, [sine, cosine] if sine.builtin() == TrigBuiltin::Sine && cosine.builtin() == TrigBuiltin::Cosine);
         let valid_entries = shape == [1, 1] && entries == [(0, 0)];
@@ -590,6 +617,7 @@ impl CheckedSincosNamedPoint {
         {
             return Err(NamedPointError::Correspondence);
         }
+        budget.check(BudgetKind::MatrixEntries, bindings.len() as u64, AT)?;
         let roles = functions
             .len()
             .checked_mul(5)
@@ -608,45 +636,6 @@ impl CheckedSincosNamedPoint {
                 .and_then(|bytes| usize::try_from(bytes).ok())
                 .ok_or(NamedPointError::Count)?,
         };
-        let copied = entries
-            .len()
-            .checked_mul(2 * size_of::<(u32, u32)>())
-            .and_then(|n| n.checked_add(bindings.len().checked_mul(2 * size_of::<usize>())?))
-            .and_then(|n| {
-                n.checked_add(
-                    functions
-                        .len()
-                        .checked_mul(size_of::<Rc<CheckedTrigLowering>>())?,
-                )
-            })
-            .and_then(|n| n.checked_add(roles.checked_mul(size_of::<NamedPointTarget>())?))
-            .and_then(|n| n.checked_add(interval_backing))
-            .ok_or(NamedPointError::Count)?;
-        let wrapper = 1_usize
-            .checked_add(bindings.len())
-            .and_then(|n| n.checked_add(roles.checked_mul(2)?))
-            .and_then(|n| n.checked_add(copied))
-            .ok_or(NamedPointError::Count)?;
-        budget.work(
-            u64::try_from(wrapper).map_err(|_| NamedPointError::Count)?,
-            AT,
-        )?;
-        owner.validate_checked(original)?;
-        for (index, binding) in bindings.iter().enumerate() {
-            source.input().check_leaf(index, binding, budget)?;
-        }
-        for function in functions {
-            if !Rc::ptr_eq(&function.owner, owner) || !Rc::ptr_eq(&function.operand, original) {
-                return Err(NamedPointError::Correspondence);
-            }
-            function.check_expected(
-                owner,
-                function.builtin(),
-                original,
-                &Descriptor::ratio(),
-                budget,
-            )?;
-        }
         let ratio = Descriptor::ratio();
         let radius = uncertainty(UncertaintyMode::Radius, &ratio, None, None)
             .map_err(|_| NamedPointError::Correspondence)?;
@@ -687,6 +676,31 @@ impl CheckedSincosNamedPoint {
             u64::try_from(bytes).map_err(|_| NamedPointError::Count)?,
             AT,
         )?;
+        let wrapper = 3_u64
+            .checked_add(bindings.len() as u64)
+            .and_then(|n| n.checked_add(roles as u64))
+            .and_then(|n| n.checked_add(functions.len() as u64))
+            .and_then(|n| n.checked_add(endpoint_work(&support)?))
+            .ok_or(NamedPointError::Count)?;
+        budget.with_work_phase("bindings.numerical_input", "named point", |ledger| {
+            ledger.work(wrapper, AT)
+        })?;
+        owner.validate_checked(original)?;
+        for (index, binding) in bindings.iter().enumerate() {
+            source.input().check_leaf(index, binding, budget)?;
+        }
+        for function in functions {
+            if !Rc::ptr_eq(&function.owner, owner) || !Rc::ptr_eq(&function.operand, original) {
+                return Err(NamedPointError::Correspondence);
+            }
+            function.check_expected(
+                owner,
+                function.builtin(),
+                original,
+                &Descriptor::ratio(),
+                budget,
+            )?;
+        }
         let mut sources = Vec::new();
         sources
             .try_reserve_exact(bindings.len())

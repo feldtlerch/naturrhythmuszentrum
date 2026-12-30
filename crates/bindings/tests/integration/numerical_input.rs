@@ -57,6 +57,28 @@ fn numerical_input_entry_table_shape() -> TestResult {
     let component_lowerings = || vec![vec![Rc::clone(&sine)], vec![Rc::clone(&sine)]];
     let originals = [Rc::clone(&original), Rc::clone(&original)];
     let before = budget.usage().work;
+    // Two originals, zero cells, no rows or families. The two entries
+    // and two originals cost four before any lowering is attached.
+    for (available, spent) in [(0, 0), (1, 1), (2, 2), (3, 2), (4, 4)] {
+        let mut bounded = Budget::new(Limits {
+            work: 7 + available,
+            ..Limits::default()
+        })?;
+        bounded.work(7, nrz_cas::Location::new("table prefix"))?;
+        let result = CheckedNumericalInputEntries::new(
+            [0, 2],
+            &owner,
+            &originals,
+            Vec::new(),
+            &[],
+            &[],
+            &[],
+            &[],
+            &mut bounded,
+        );
+        assert_eq!(result.is_ok(), available == 4);
+        assert_eq!(bounded.usage().work, 7 + spent);
+    }
     let empty = CheckedNumericalInputEntries::new(
         [0, 2],
         &owner,
@@ -135,7 +157,7 @@ fn numerical_input_entry_table_shape() -> TestResult {
         assert!(target.lowering(0, 0).is_none());
     }
     assert!(receiver.input().component_original(1).is_some());
-    assert_eq!(required, 15_582);
+    assert_eq!(required, 15_585);
     let attempt = |allowance: u64| {
         let mut bounded = Budget::new(Limits {
             work: allowance,
@@ -182,12 +204,12 @@ fn numerical_input_entry_table_shape() -> TestResult {
         fault.kind,
         FaultKind::Exhausted {
             budget: BudgetKind::Work,
-            limit: 15_588,
-            needed: 15_589,
+            limit: 15_591,
+            needed: 15_592,
             ..
         }
     ));
-    assert_eq!(spent, 15_587);
+    assert_eq!(spent, 15_590);
     assert!(
         CheckedNumericalInputEntries::new(
             [1, 2],
@@ -395,6 +417,25 @@ fn point_selected_reading_work_neighbours() -> TestResult {
     Ok(())
 }
 
+/// An entry and one atomic remainder precede independently charged children.
+fn local_boundary(remainder: u64, mut attempt: impl FnMut(&mut Budget) -> bool) -> TestResult {
+    for (available, spent) in [
+        (0, 0),
+        (1, 1),
+        (remainder, 1),
+        (remainder + 1, remainder + 1),
+    ] {
+        let mut bounded = Budget::new(Limits {
+            work: 7 + available,
+            ..Limits::default()
+        })?;
+        bounded.work(7, nrz_cas::Location::new("earlier input"))?;
+        assert!(!attempt(&mut bounded));
+        assert_eq!(bounded.usage().work, 7 + spent);
+    }
+    Ok(())
+}
+
 /// Distinct checked rows and explicit broadcasts share one indexed receiver.
 /// ´test:integration:numerical-input-entry-roles´
 #[test]
@@ -534,6 +575,22 @@ fn numerical_input_entry_roles() -> TestResult {
             })
             .collect::<Vec<_>>()
     };
+    // One node and leaf, no edges, R occupies one byte, scale 1/1
+    // uses two bytes and shift 0/1 uses only its denominator.
+    let correspondence =
+        |ledger: &mut Budget| CheckedNumericalInput::new(requests().remove(0), ledger);
+    local_boundary(1 + 1 + 1 + 2 + 1, |ledger| correspondence(ledger).is_ok())?;
+    // One ordered leaf and one original key byte. Construction is separate.
+    for (available, spent) in [(0, 0), (1, 1), (2, 1), (3, 3)] {
+        let input = correspondence(&mut budget)?;
+        let mut bounded = Budget::new(Limits {
+            work: 7 + available,
+            ..Limits::default()
+        })?;
+        bounded.work(7, nrz_cas::Location::new("reading prefix"))?;
+        assert!(input.authenticate_reading_sources(&mut bounded).is_err());
+        assert_eq!(bounded.usage().work, 7 + spent);
+    }
     let selected = [
         NumericalInputEntry {
             cell: 0,
@@ -679,7 +736,7 @@ fn numerical_input_entry_roles() -> TestResult {
             ..
         }
     ));
-    assert_eq!(cumulative.usage().work, 15_382);
+    assert_eq!(cumulative.usage().work, 13_253);
     let mut repeated_token = requests();
     repeated_token[1].declaration = Rc::clone(&declarations[0]);
     repeated_token[1].token = &tokens[0];
@@ -834,7 +891,7 @@ fn numerical_input_entry_roles() -> TestResult {
     assert_eq!(measured_table.retained_bytes(), direct_bytes);
     assert_eq!(direct_bytes + 2 + 2, 1_244); // Used-row and family-citation flags coexist.
     let row_work = measured.usage().work;
-    assert_eq!(row_work, 5_117);
+    assert_eq!(row_work, 4_432);
     let trial = |work: u64, bytes: u64| {
         let mut bounded = Budget::new(Limits {
             work,
@@ -859,21 +916,28 @@ fn numerical_input_entry_roles() -> TestResult {
         .map(|_| ());
         (result, bounded.usage().work)
     };
-    trial(5_124, 1_244).0?;
-    let (Err(AdmissionError::Algebra(work_fault)), spent) = trial(5_123, 1_244) else {
+    // Independent expectations enter first. The nested table then takes
+    // one entry and 4 selections + 2 rows + 2 originals + 2 families + 2 citations.
+    for (available, spent) in [(0, 0), (1, 1), (2, 2), (13, 2), (14, 14)] {
+        let (result, spent_total) = trial(7 + available, 1_244);
+        assert!(result.is_err());
+        assert_eq!(spent_total, 7 + spent);
+    }
+    trial(4_439, 1_244).0?;
+    let (Err(AdmissionError::Algebra(work_fault)), spent) = trial(4_438, 1_244) else {
         panic!("expected table Work refusal");
     };
     assert!(matches!(
         work_fault.kind,
         FaultKind::Exhausted {
             budget: BudgetKind::Work,
-            limit: 5_123,
-            needed: 5_124,
+            limit: 4_438,
+            needed: 4_439,
             ..
         }
     ));
-    assert_eq!(spent, 5_122);
-    let (Err(AdmissionError::Algebra(byte_fault)), spent) = trial(5_124, 1_243) else {
+    assert_eq!(spent, 4_437);
+    let (Err(AdmissionError::Algebra(byte_fault)), spent) = trial(4_439, 1_243) else {
         panic!("expected table OutputBytes refusal");
     };
     assert!(matches!(
@@ -885,7 +949,7 @@ fn numerical_input_entry_roles() -> TestResult {
             ..
         }
     ));
-    assert_eq!(spent, 5_112);
+    assert_eq!(spent, 4_423);
     let inputs = Rc::new(
         CheckedNumericalInputEntries::new(
             [2, 2],
@@ -1030,7 +1094,7 @@ fn numerical_input_entry_roles() -> TestResult {
     assert_eq!(measured_role.retained_bytes(), 16_584);
     let role_work = measured_roles.usage().work;
     let component_count = component_lowerings().len();
-    let expected_role_work = 31_371 + component_count as u64;
+    let expected_role_work = 31_379 + component_count as u64;
     let role_peak = 17_720
         + component_count * std::mem::size_of::<Rc<[Rc<CheckedTrigLowering>]>>()
         + (component_count + 1) * 2 * std::mem::size_of::<usize>();
@@ -1057,6 +1121,13 @@ fn numerical_input_entry_roles() -> TestResult {
         .map(|_| ());
         (result, bounded.usage().work)
     };
+    // Entry plus two rows, four cells, two originals, two leaves,
+    // four lowerings, ten roles and two zero endpoint denominators.
+    for (available, spent) in [(0, 0), (1, 1), (26, 1), (27, 27)] {
+        let (result, spent_total) = role_trial(7 + available, role_peak as u64);
+        assert!(result.is_err());
+        assert_eq!(spent_total, 7 + spent);
+    }
     role_trial(expected_role_work + 7, role_peak as u64).0?;
     let (Err(nrz_bindings::NamedPointError::Admission(AdmissionError::Algebra(work_fault))), spent) =
         role_trial(expected_role_work + 6, role_peak as u64)
@@ -1067,12 +1138,12 @@ fn numerical_input_entry_roles() -> TestResult {
         work_fault.kind,
         FaultKind::Exhausted {
             budget: BudgetKind::Work,
-            limit: 31_379,
-            needed: 31_380,
+            limit: 31_387,
+            needed: 31_388,
             ..
         }
     ));
-    assert_eq!(spent, 31_378);
+    assert_eq!(spent, 31_386);
     let (Err(nrz_bindings::NamedPointError::Algebra(byte_fault)), spent) =
         role_trial(expected_role_work + 7, role_peak as u64 - 1)
     else {
@@ -1087,7 +1158,7 @@ fn numerical_input_entry_roles() -> TestResult {
             ..
         }
     ));
-    assert_eq!(spent, 26);
+    assert_eq!(spent, 8);
     let receiver = CheckedSincosNamedPointEntries::new(
         &owner,
         inputs,

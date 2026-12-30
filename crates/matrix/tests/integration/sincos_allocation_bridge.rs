@@ -327,20 +327,25 @@ fn trig_prepared_allocation_composition() -> TestResult {
                 TrigLoweringError::SourceMismatch
             ))
         ));
-        let mut entry_only = Budget::new(Limits { work: 1, ..limits })?;
-        assert!(
-            PreparedTrigAllocation::new(
+        // Three strata and two lowerings follow entry. The separate
+        // search transfer refuses when the five-unit remainder just fits.
+        for (available, spent) in [(0, 0), (1, 1), (5, 1), (6, 6)] {
+            let mut bounded = Budget::new(Limits {
+                work: available,
+                ..limits
+            })?;
+            let result = PreparedTrigAllocation::new(
                 Rc::clone(&sine),
                 Rc::clone(&cosine),
                 &owner,
                 &original,
                 program,
                 &domains,
-                &mut entry_only,
-            )
-            .is_err()
-        );
-        assert_eq!(entry_only.usage().work, 1);
+                &mut bounded,
+            );
+            assert!(result.is_err());
+            assert_eq!(bounded.usage().work, spent);
+        }
         let mut proof_budget = Budget::new(limits.clone())?;
         let prepared = PreparedTrigAllocation::new(
             Rc::clone(&sine),
@@ -501,8 +506,8 @@ fn trig_prepared_allocation_composition() -> TestResult {
         }
         let work_used = proof_budget.usage().work;
         let expected_work = match P::PRECISION {
-            Precision::F32 => 13_844_405,
-            Precision::F64 => 1_010_472_178,
+            Precision::F32 => 13_844_342,
+            Precision::F64 => 1_010_472_091,
         };
         assert_eq!(work_used, expected_work);
         assert_eq!(
@@ -551,8 +556,8 @@ fn trig_prepared_allocation_composition() -> TestResult {
                 })
         ));
         let refused_prefix = match P::PRECISION {
-            Precision::F32 => 13_844_373,
-            Precision::F64 => 1_010_472_146,
+            Precision::F32 => 13_844_310,
+            Precision::F64 => 1_010_472_059,
         };
         assert_eq!(one_below_budget.usage().work, refused_prefix);
         for (row, value) in [(0, P::ONE), (1, P::from_u8(16))] {
