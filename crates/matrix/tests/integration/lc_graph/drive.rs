@@ -118,12 +118,37 @@ pub(super) fn drain<P: Scalar + 'static>(
     heap: &mut Heap,
     account: &mut ExecutionAccount,
 ) -> Result<Option<LcPublishedResult<P>>> {
+    let reference = match expected {
+        LcGraphState::UnsupportedPartial => (0xfff, 0x03f),
+        _ if empty => (0, 0),
+        _ => (0xfff, 0xfff),
+    };
+    drain_words::<P, false>(owner, expected, heap, account, &[reference], 12)
+}
+
+pub(super) fn drain_words<P: Scalar + 'static, const PARTIAL: bool>(
+    owner: &mut LcGraphOwner<'_, P, 5>,
+    expected: LcGraphState,
+    heap: &mut Heap,
+    account: &mut ExecutionAccount,
+    words: &[(u64, u64)],
+    cells: usize,
+) -> Result<Option<LcPublishedResult<P>>> {
     let omega = owner.handle(10, account)?;
     let output = owner.handle(11, account)?;
     let mut outside = None;
     let mut seen = [false; 2];
+    let mut checked_selection = false;
+    let mut mapped_refusal = false;
+    let expect_mapped = expected == LcGraphState::DependencyRefused(5)
+        && owner.state(owner.handle(0, account)?, heap, account)? == LcGraphState::Published;
     for _ in 0..256 {
-        match owner.drive_one(heap, account, &[])? {
+        let event = if PARTIAL {
+            owner.drive_one_partial(heap, account, &[])?
+        } else {
+            owner.drive_one(heap, account, &[])?
+        };
+        match event {
             LcGraphEvent::Advanced { probe, control, .. } => {
                 control?;
                 owner.acknowledge_probe(probe, account)?;
@@ -134,7 +159,26 @@ pub(super) fn drain<P: Scalar + 'static>(
                 control,
             } => {
                 control?;
+                if expected != LcGraphState::MissingInput
+                    && node == owner.handle(9, account)?
+                    && expected != LcGraphState::DependencyRefused(5)
+                    && owner.partial_numerical_producers(omega, heap, account)?
+                        == PartialNumerical::Settled
+                {
+                    check_words(owner, omega, heap, account, words)?;
+                    checked_selection = true;
+                }
                 if node == omega {
+                    if expected == LcGraphState::DependencyRefused(5) {
+                        assert!(matches!(
+                            owner.partial_numerical_producers(omega, heap, account)?,
+                            PartialNumerical::Refused {
+                                position: 0,
+                                source: 5,
+                                ..
+                            }
+                        ));
+                    }
                     assert_eq!(owner.state(node, heap, account)?, expected);
                     seen[0] = true;
                 }
@@ -143,19 +187,7 @@ pub(super) fn drain<P: Scalar + 'static>(
                     if expected == LcGraphState::Published {
                         let result = owner.result(output, heap, account)?;
                         let reader = result.current_reader(heap, account)?;
-                        for cell in 0..12 {
-                            assert_eq!(
-                                reader.outcome(cell, account)?.kind,
-                                if empty {
-                                    LcOutcomeKind::NotRequested
-                                } else {
-                                    LcOutcomeKind::Filled
-                                }
-                            );
-                            if !empty {
-                                enclosure(&reader, cell, account)?;
-                            }
-                        }
+                        check_result(&reader, words, cells, account)?;
                         outside = Some(result.retain(heap, account)?);
                     } else {
                         assert!(owner.result(output, heap, account).is_err());
@@ -169,8 +201,9 @@ pub(super) fn drain<P: Scalar + 'static>(
                 control,
                 ..
             } if expected == LcGraphState::DependencyRefused(5) => {
-                assert!(matches!(error, LcGraphNativeFailure::Mapped(_)));
+                check_mapping(&error);
                 control?;
+                mapped_refusal = true;
                 owner.acknowledge_probe(probe.ok_or("mapped refusal receipt")?, account)?;
             }
             LcGraphEvent::Control => {}
@@ -178,17 +211,63 @@ pub(super) fn drain<P: Scalar + 'static>(
             LcGraphEvent::PreparationRefused { error, .. } => {
                 return Err(format!("preparation: {error:?}").into());
             }
+            LcGraphEvent::Refused { error, .. } => return Err(error.into()),
             other => return Err(format!("public native progression: {other:?}").into()),
         }
     }
     assert_eq!(seen, [true; 2]);
+    assert_eq!(mapped_refusal, expect_mapped);
+    if matches!(
+        expected,
+        LcGraphState::Published | LcGraphState::UnsupportedPartial
+    ) {
+        assert!(checked_selection);
+    }
     Ok(outside)
 }
 
 /// Exact rational inequalities use original L and C endpoints and scalar bit decoding.
+fn check_result<P: Scalar + 'static>(
+    reader: &LcResultReader<'_, P>,
+    words: &[(u64, u64)],
+    cells: usize,
+    account: &mut ExecutionAccount,
+) -> Result {
+    assert_eq!(words.len(), cells.div_ceil(64));
+    for cell in 0..cells {
+        let (request, participating) = words[cell / 64];
+        let flag = 1_u64 << (cell % 64);
+        let kind = if request & flag == 0 {
+            LcOutcomeKind::NotRequested
+        } else if participating & flag == 0 {
+            LcOutcomeKind::MissingInput
+        } else {
+            if cells == 12 {
+                enclosure(reader, cell, account)?;
+            } else {
+                enclosure_at(reader, cell, cells / 2, account)?;
+            }
+            LcOutcomeKind::Filled
+        };
+        assert_eq!(reader.outcome(cell, account)?.kind, kind);
+    }
+    Ok(())
+}
+
+/// Two instances with six original cells per instance.
 pub(super) fn enclosure<P: Scalar + 'static>(
     reader: &LcResultReader<'_, P>,
     cell: usize,
+    account: &mut ExecutionAccount,
+) -> Result {
+    enclosure_at(reader, cell, 6, account)
+}
+
+/// Independent enclosure under the original instance-major layout.
+fn enclosure_at<P: Scalar + 'static>(
+    reader: &LcResultReader<'_, P>,
+    cell: usize,
+    second_instance: usize,
     account: &mut ExecutionAccount,
 ) -> Result {
     use crate::kernel_oracle::Rational;
@@ -196,7 +275,7 @@ pub(super) fn enclosure<P: Scalar + 'static>(
     let total = Rational::binary(reader.read(HostChannel::Total, cell, account)?.to_f64())?;
     let lower = center.subtract(total)?;
     let upper = center.add(total)?;
-    let (minimum, maximum) = if cell < 6 {
+    let (minimum, maximum) = if cell < second_instance {
         ((5, 32), (35, 128))
     } else {
         ((45, 128), (33, 64))
@@ -296,4 +375,35 @@ fn typed<P: Scalar + 'static>() -> Result {
         }
     }
     Err("typed preparation did not run".into())
+}
+
+/// Compare original demand, intersection and holes including the final padding.
+fn check_words<P: Scalar + 'static>(
+    owner: &LcGraphOwner<'_, P, 5>,
+    omega: LcGraphHandle,
+    heap: &Heap,
+    account: &mut ExecutionAccount,
+    words: &[(u64, u64)],
+) -> Result {
+    for (word, &(r, k)) in words.iter().enumerate() {
+        let actual = owner.partial_numerical_word(omega, word, heap, account)?;
+        assert_eq!(actual, (r, k));
+        assert_eq!(actual.0 & !actual.1, r & !k);
+    }
+    assert!(matches!(
+        owner.partial_numerical_word(omega, words.len(), heap, account),
+        Err(LcGraphError::Native(LoanError::LayoutMismatch))
+    ));
+    Ok(())
+}
+
+/// The public mapped loan retains its original transport error.
+fn check_mapping(error: &LcGraphNativeFailure) {
+    assert!(
+        matches!(
+            error,
+            LcGraphNativeFailure::Mapped(ApplicationError::Loan(LoanError::UnsupportedContract))
+        ),
+        "{error:?}"
+    );
 }

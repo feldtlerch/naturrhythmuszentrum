@@ -57,7 +57,7 @@ impl<'i, P: Scalar + 'static, const N: usize> Owner<'i, P, N> {
     }
 
     /// Paired preparation protects consuming correspondence errors without a variable error queue.
-    pub(in crate::loan::graph::adapter) fn dispatch(
+    pub(in crate::loan::graph::adapter) fn dispatch<const PARTIAL: bool>(
         &mut self,
         handle: Handle,
         heap: &mut Heap,
@@ -100,7 +100,7 @@ impl<'i, P: Scalar + 'static, const N: usize> Owner<'i, P, N> {
         self.backing.nodes[slot].probes = next_probe;
         let mut original = self.backing.nodes[slot].native.take();
         let transition = gate::run(&self.backing.gate, graph, heap, account, |heap, account| {
-            call(
+            call::<P, N, PARTIAL>(
                 &mut original,
                 &self.backing.nodes,
                 slot,
@@ -252,7 +252,7 @@ impl<'i, P: Scalar + 'static, const N: usize> Owner<'i, P, N> {
 }
 
 /// Native publication is the only source of a sealed result or mapped filled scope.
-fn call<'i, P: Scalar + 'static, const N: usize>(
+fn call<'i, P: Scalar + 'static, const N: usize, const PARTIAL: bool>(
     original: &mut Option<Native<'i, P, N>>,
     nodes: &[Node<'i, P, N>],
     slot: usize,
@@ -279,7 +279,7 @@ fn call<'i, P: Scalar + 'static, const N: usize>(
                 Ok(original
                     .take()
                     .ok_or(LoanError::WrongLoan)?
-                    .advance_omega(heap, *demand, account))
+                    .advance_omega::<PARTIAL>(heap, *demand, account))
             }
         }
         Contract::Delivery { source } => {

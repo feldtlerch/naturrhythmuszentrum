@@ -50,11 +50,33 @@ impl<'i, P: Scalar + 'static, const N: usize> Owner<'i, P, N> {
         account: &mut ExecutionAccount,
         others: &[Borrowed<'_>],
     ) -> Result<Event<'i, P, N>, Error> {
+        self.drive_wait_route::<false>(heap, account, others)
+    }
+
+    /// Resume one waiting transition under the partial numerical contract.
+    /// # Errors
+    /// Retains the original ownership and account errors.
+    pub fn drive_wait_one_partial(
+        &mut self,
+        heap: &mut Heap,
+        account: &mut ExecutionAccount,
+        others: &[Borrowed<'_>],
+    ) -> Result<Event<'i, P, N>, Error> {
+        self.drive_wait_route::<true>(heap, account, others)
+    }
+
+    /// Apply gate observation once to the selected continuation.
+    fn drive_wait_route<const PARTIAL: bool>(
+        &mut self,
+        heap: &mut Heap,
+        account: &mut ExecutionAccount,
+        others: &[Borrowed<'_>],
+    ) -> Result<Event<'i, P, N>, Error> {
         account.authenticate(self.backing.account)?;
         if self.backing.gate.stopped() {
             return Err(Error::WorkStopped);
         }
-        let result = self.drive_wait_one_inner(heap, account, others);
+        let result = self.drive_wait_one_inner::<PARTIAL>(heap, account, others);
         if let Ok(event) = &result {
             self.backing.gate.event(event);
         }
@@ -64,7 +86,7 @@ impl<'i, P: Scalar + 'static, const N: usize> Owner<'i, P, N> {
     }
 
     /// Preserve native ownership across this operation's independently fallible phases.
-    fn drive_wait_one_inner(
+    fn drive_wait_one_inner<const PARTIAL: bool>(
         &mut self,
         heap: &mut Heap,
         account: &mut ExecutionAccount,
@@ -89,7 +111,7 @@ impl<'i, P: Scalar + 'static, const N: usize> Owner<'i, P, N> {
                 outcome: self.request_input(handle, heap, account, others)?,
             });
         }
-        self.dispatch(handle, heap, account, others)
+        self.dispatch::<PARTIAL>(handle, heap, account, others)
     }
 
     /// Repair retries only the still-owned original closure; a started failed traversal is cancel-only.

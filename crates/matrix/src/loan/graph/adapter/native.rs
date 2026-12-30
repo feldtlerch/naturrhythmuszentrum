@@ -168,7 +168,7 @@ impl<'i, P: Scalar + 'static, const N: usize> Native<'i, P, N> {
     }
 
     /// Pending allocation, traversal and publication cannot collapse into one dispatch.
-    pub(super) fn advance_omega(
+    pub(super) fn advance_omega<const PARTIAL: bool>(
         self,
         heap: &mut Heap,
         demand: MaskVersion,
@@ -182,7 +182,11 @@ impl<'i, P: Scalar + 'static, const N: usize> Native<'i, P, N> {
                     Transition::refused(Self::OmegaPrepared(owner), Failure::Native(error))
                 }
             },
-            Self::OmegaPending(owner) => match owner.evaluate(account) {
+            Self::OmegaPending(owner) => match if PARTIAL {
+                owner.evaluate_partial(account)
+            } else {
+                owner.evaluate(account)
+            } {
                 Ok(owner) => Transition::accepted(Self::OmegaEvaluated(owner)),
                 Err(LcApplicationEvaluationFailure::Pending { owner, error }) => {
                     Transition::refused(Self::OmegaPending(owner), Failure::Execution(error))

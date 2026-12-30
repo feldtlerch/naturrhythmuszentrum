@@ -193,7 +193,7 @@ pub(super) fn work<P: Scalar + 'static>() -> TestResult {
 
 /// Independently exercise nonterminal codes, impossible causes, domain, tracking and attachment failures.
 pub(super) fn partition<P: Scalar + 'static>() -> TestResult {
-    for case in 0..11 {
+    for case in 0..13 {
         let mut s = setup::<P>(Limits::default(), [2, 3, 2])?;
         let output = LcOmegaOutput::declare(
             &s.inventory,

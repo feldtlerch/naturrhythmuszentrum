@@ -8,7 +8,7 @@ use nrz_matrix::*;
 use nrz_scalar::Scalar;
 
 pub(super) fn run<P: Scalar + 'static>(invalid: P) -> Result {
-    for cancel in [false, true] {
+    for (cancel, partial) in [(false, false), (true, false), (false, true), (true, true)] {
         let Setup {
             mut heap,
             mut account,
@@ -70,16 +70,20 @@ pub(super) fn run<P: Scalar + 'static>(invalid: P) -> Result {
         }
         let other = routing(&mut owner, handles[0], other, &mut heap, &mut account)?;
         cancel_input(&mut owner, handles[1], other, &mut heap, &mut account)?;
-        assert!(
-            drive::drain(
+        let missing = LcGraphState::MissingInput;
+        let outside = if partial {
+            drive::drain_words::<P, true>(
                 &mut owner,
-                LcGraphState::MissingInput,
-                false,
+                missing,
                 &mut heap,
-                &mut account
+                &mut account,
+                &[(0xfff, 0)],
+                12,
             )?
-            .is_none()
-        );
+        } else {
+            drive::drain(&mut owner, missing, false, &mut heap, &mut account)?
+        };
+        assert!(outside.is_none());
         fixture::retire(masks, &mut heap, &mut account)?;
         drive::complete(&owner, &mut heap, &mut account)?;
     }

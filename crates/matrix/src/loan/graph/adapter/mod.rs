@@ -9,6 +9,7 @@ mod input;
 pub(in crate::loan::graph) mod native;
 mod node;
 mod owner;
+pub(crate) mod partial;
 mod refusal;
 mod scope;
 

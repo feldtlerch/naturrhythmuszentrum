@@ -61,10 +61,18 @@ pub(in crate::loan) fn partition<P: Scalar + 'static>(
                 .expect("private filled mask")
                 .words[0] &= !1;
         }
-        9 => {
+        9 | 10 => {
+            // First give MissingInput a target, then leave a canonical hole over a filled cell.
+            storage.outcomes[0] = super::super::super::LcOutcome {
+                status: 7,
+                target: u8::from(case == 9),
+                reason: 0,
+            }
+        }
+        11 => {
             storage.channels[2].complete.pop();
         }
-        10 => {
+        12 => {
             // Replace only the logical numerical shape; masks and terminal records remain valid.
             storage.channels[2].numerical = crate::loan::payload::Numerical::zeroed::<P>(0)?;
         }
@@ -79,7 +87,7 @@ pub(in crate::loan) fn partition<P: Scalar + 'static>(
         let failure = candidate
             .publish(heap, account)
             .expect_err("malformed terminal partition");
-        if case >= 9 {
+        if case >= 11 {
             assert!(
                 matches!(failure.error, LoanError::LayoutMismatch),
                 "{:?}",

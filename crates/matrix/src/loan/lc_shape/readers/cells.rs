@@ -214,6 +214,27 @@ impl<'a, P: Scalar + 'static, const N: usize> LcInputCells<'a, P, N> {
     pub(in crate::loan) fn preflight(&self, cell: usize) -> Result<(), LoanError> {
         self.select(cell).map(|_| ())
     }
+    /// Visit every declared occurrence, including those after the first hole.
+    /// A covered cell with a broken companion retains its structural error.
+    pub(in crate::loan) fn participates(&self, cell: usize) -> Result<bool, LoanError> {
+        if cell >= self.readers.axes.combined.axis().capacity() {
+            return Err(LoanError::LayoutMismatch);
+        }
+        let mut complete = true;
+        for position in 0..N {
+            let reader = self
+                .readers
+                .reader(position)
+                .ok_or(LoanError::UnsupportedContract)?;
+            if crate::loan::payload::bit(&reader.bundle.mask.words, cell) {
+                self.select_member(position, cell)?;
+            } else {
+                complete = false;
+            }
+        }
+        Ok(complete)
+    }
+
     /// Resolve one position without loading any numerical companion.
     fn select_member(&self, index: usize, cell: usize) -> Result<Selected<'a, P>, LoanError> {
         let reader = self

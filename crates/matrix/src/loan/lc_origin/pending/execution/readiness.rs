@@ -39,6 +39,7 @@ pub(super) fn prepare<'a, P: Scalar + 'static, const N: usize>(
     inventory: &'a LcInputInventory<P, N>,
     source: &Source<'a>,
     budget: &mut Budget,
+    partial: bool,
 ) -> Result<Ready<'a, P, N>, LcProductError> {
     charge(budget, 11)?;
     let cells = source.demand_layout.axis.capacity();
@@ -73,9 +74,20 @@ pub(super) fn prepare<'a, P: Scalar + 'static, const N: usize>(
     let product = LcInputReaders::captured(inventory, &source.closure.rows)?
         .into_cells_prepaid()?
         .into_product_prepaid(source.schedule.positions)?;
+    if partial {
+        let incidence = demanded
+            .checked_mul(N)
+            .and_then(|n| n.checked_add(1))
+            .ok_or(LoanError::CountOverflow)?;
+        charge(budget, incidence)?;
+    }
     for cell in 0..cells {
         if bit(&source.demand_mask.words, cell) {
-            product.preflight(cell)?;
+            if partial {
+                demanded -= usize::from(!product.participates(cell)?);
+            } else {
+                product.preflight(cell)?;
+            }
         }
     }
     Ok(Ready {

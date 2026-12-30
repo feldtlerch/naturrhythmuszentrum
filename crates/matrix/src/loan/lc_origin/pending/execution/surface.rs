@@ -233,11 +233,32 @@ impl<'i, P: Scalar + 'static, const N: usize> LcApplicationPending<'i, P, N> {
     /// Readiness and prepayment refusals return this pending owner; an unexpected started
     /// traversal failure returns a cancel-only owner and its original structured error.
     pub fn evaluate(
-        mut self,
+        self,
         account: &mut ExecutionAccount,
     ) -> Result<LcApplicationEvaluated<'i, P, N>, LcApplicationEvaluationFailure<'i, P, N>> {
+        self.evaluate_selection(account, false)
+    }
+
+    /// Retain the immutable request and classify incomplete captured cells before arithmetic.
+    ///
+    /// # Errors
+    /// Returns the original pending owner on prepayment failure and a cancel-only
+    /// owner after traversal starts. Missing input is a sealed cell outcome.
+    pub(in crate::loan) fn evaluate_partial(
+        self,
+        account: &mut ExecutionAccount,
+    ) -> Result<LcApplicationEvaluated<'i, P, N>, LcApplicationEvaluationFailure<'i, P, N>> {
+        self.evaluate_selection(account, true)
+    }
+
+    /// Keep prepayment refusal distinct from failure after issuing the traversal permit.
+    fn evaluate_selection(
+        mut self,
+        account: &mut ExecutionAccount,
+        partial: bool,
+    ) -> Result<LcApplicationEvaluated<'i, P, N>, LcApplicationEvaluationFailure<'i, P, N>> {
         let mut started = false;
-        match super::run(&mut self, account, &mut started) {
+        match super::run(&mut self, account, &mut started, partial) {
             Ok(()) => Ok(LcApplicationEvaluated { owner: self }),
             Err(error) if started => Err(LcApplicationEvaluationFailure::Failed {
                 owner: LcApplicationFailed { owner: self },

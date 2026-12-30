@@ -19,6 +19,11 @@ impl<P: Scalar + 'static, const N: usize> LcInputProduct<'_, P, N> {
     pub(in crate::loan) fn preflight(&self, cell: usize) -> Result<(), crate::LoanError> {
         self.cells.preflight(cell)
     }
+    /// Resolve the complete immutable original intersection before any component load.
+    pub(in crate::loan) fn participates(&self, cell: usize) -> Result<bool, crate::LoanError> {
+        self.cells.participates(cell)
+    }
+
     /// The private permit admits all selected cells and their cleanup before this invocation.
     pub(in crate::loan) fn omega_prepaid(
         &self,

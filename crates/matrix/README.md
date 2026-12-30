@@ -18,6 +18,8 @@ A kernel is a meaning-free float procedure with an exact array law and an enclos
 
 ## In the LC target · `sec:matrix:lc-target`
 
+Use `drive_one_partial` and `drive_wait_one_partial` for checked omega with incomplete original inputs. Inspect the sealed outcome before reading a value. `MissingInput` distinguishes a hole in the request from an unrequested cell. The restricted `drive_one` still reports `UnsupportedPartial` for a strict nonempty intersection.
+
 **Observation (LC closing scope)** · `obs:matrix:lc-closing-scope`
 
 The [LC closing register](../../docs/design/lc-resonance.md) distinguishes this crate's tested LC component contracts from the remaining driven-plan, any-direction relation and reproducibility obligations.

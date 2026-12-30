@@ -23,6 +23,7 @@ fn run<P: Scalar + 'static, const N: usize>(
     owner: &mut LcApplicationPending<'_, P, N>,
     account: &mut ExecutionAccount,
     started: &mut bool,
+    partial: bool,
 ) -> Result<(), LcProductError> {
     account.authenticate(owner.identity.account)?;
     let native = owner.native.as_mut().ok_or(LoanError::WrongLoan)?;
@@ -51,7 +52,7 @@ fn run<P: Scalar + 'static, const N: usize>(
     let ready = account
         .ledger
         .with_work_phase(crate::loan::FAMILY, "LC readiness", |budget| {
-            readiness::prepare(owner.inventory, &source, budget)
+            readiness::prepare(owner.inventory, &source, budget, partial)
         })?;
     account
         .ledger
@@ -83,6 +84,9 @@ fn run<P: Scalar + 'static, const N: usize>(
                 .and_then(|n| n.checked_add(1))
                 .ok_or(LoanError::CountOverflow)?;
             charge(budget, visits)?;
+            if partial {
+                charge(budget, replay_work::<N>(ready.cells)?)?;
+            }
             let permit = Traversal(());
             *started = true;
             for (cell, record) in outcomes.iter_mut().enumerate() {
@@ -92,6 +96,14 @@ fn run<P: Scalar + 'static, const N: usize>(
                     return Err(crate::KernelError::Contract.into());
                 }
                 if !requested {
+                    continue;
+                }
+                if partial && !ready.product.participates(cell)? {
+                    *record = crate::loan::lc_origin::LcOutcome {
+                        status: 7,
+                        target: 0,
+                        reason: 0,
+                    };
                     continue;
                 }
                 let result = ready.product.omega_prepaid(
@@ -113,4 +125,14 @@ fn run<P: Scalar + 'static, const N: usize>(
             }
             Ok(())
         })
+}
+
+/// Manifest entry, one selection per original cell and a mask plus four address
+/// checks per original position. The admitted planes are immutable across both passes.
+fn replay_work<const N: usize>(cells: usize) -> Result<usize, LoanError> {
+    N.checked_mul(5)
+        .and_then(|n| n.checked_add(1))
+        .and_then(|n| n.checked_mul(cells))
+        .and_then(|n| n.checked_add(1))
+        .ok_or(LoanError::CountOverflow)
 }

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! One bounded selection enters at most one original native phase.
 
-mod coverage;
+pub(super) mod coverage;
 mod dispatch;
 mod fanout;
 mod terminal;
@@ -111,11 +111,34 @@ impl<'i, P: Scalar + 'static, const N: usize> Owner<'i, P, N> {
         account: &mut ExecutionAccount,
         others: &[Borrowed<'_>],
     ) -> Result<Event<'i, P, N>, Error> {
+        self.drive_route::<false>(heap, account, others)
+    }
+
+    /// Drive one transition with checked pointwise participation for omega nodes.
+    /// Use this entry throughout the application, including retries.
+    /// # Errors
+    /// Retains the same account, lifetime and cumulative resource failures as the restricted drive.
+    pub fn drive_one_partial(
+        &mut self,
+        heap: &mut Heap,
+        account: &mut ExecutionAccount,
+        others: &[Borrowed<'_>],
+    ) -> Result<Event<'i, P, N>, Error> {
+        self.drive_route::<true>(heap, account, others)
+    }
+
+    /// Share the gate and externally observed transition across both numerical contracts.
+    fn drive_route<const PARTIAL: bool>(
+        &mut self,
+        heap: &mut Heap,
+        account: &mut ExecutionAccount,
+        others: &[Borrowed<'_>],
+    ) -> Result<Event<'i, P, N>, Error> {
         account.authenticate(self.backing.account)?;
         if self.backing.gate.stopped() {
             return Err(Error::WorkStopped);
         }
-        let result = self.drive_one_inner(heap, account, others);
+        let result = self.drive_one_inner::<PARTIAL>(heap, account, others);
         if let Ok(event) = &result {
             self.backing.gate.event(event);
         }
@@ -125,7 +148,7 @@ impl<'i, P: Scalar + 'static, const N: usize> Owner<'i, P, N> {
     }
 
     /// Preserve native ownership across this operation's independently fallible phases.
-    fn drive_one_inner(
+    fn drive_one_inner<const PARTIAL: bool>(
         &mut self,
         heap: &mut Heap,
         account: &mut ExecutionAccount,
@@ -182,11 +205,16 @@ impl<'i, P: Scalar + 'static, const N: usize> Owner<'i, P, N> {
         if self.backing.nodes[handle.slot].state != State::Pending {
             return Ok(Event::Quiescent);
         }
-        if let Some(state) = self.coverage(handle, heap, account)? {
+        let disposition = if PARTIAL {
+            self.partial_readiness(handle, heap, account)?
+        } else {
+            self.coverage(handle, heap, account)?
+        };
+        if let Some(state) = disposition {
             self.backing.nodes[handle.slot].state = state;
             return self.finish(handle, heap, account);
         }
-        self.dispatch(handle, heap, account, others)
+        self.dispatch::<PARTIAL>(handle, heap, account, others)
     }
 
     /// The closed sink record commits before the walk can notify any consumer.

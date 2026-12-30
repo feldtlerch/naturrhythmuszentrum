@@ -45,6 +45,7 @@ mod retained_phase;
 mod retained_sincos;
 mod scans;
 
+pub use graph::adapter::partial::PartialNumerical;
 pub use graph::{
     LcGraphAdmissionFailure, LcGraphBorrowed, LcGraphCapacities, LcGraphCompletion,
     LcGraphDeliveryStatus, LcGraphError, LcGraphEvent, LcGraphEvidenceError, LcGraphEvidenceHandle,

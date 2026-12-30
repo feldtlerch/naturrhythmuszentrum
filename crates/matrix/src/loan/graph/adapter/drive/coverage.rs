@@ -12,7 +12,7 @@ use nrz_scalar::Scalar;
 
 impl<P: Scalar + 'static, const N: usize> Owner<'_, P, N> {
     /// Refusal takes precedence over absence after every required producer has settled.
-    pub(super) fn coverage(
+    pub(in crate::loan::graph::adapter) fn coverage(
         &self,
         handle: Handle,
         heap: &Heap,
@@ -85,7 +85,7 @@ impl<P: Scalar + 'static, const N: usize> Owner<'_, P, N> {
 }
 
 /// The fixed array borrows each original mapped owner without allocating or retaining another pin.
-pub(super) fn members<'a, 'i, P: Scalar, const N: usize>(
+pub(in crate::loan::graph::adapter) fn members<'a, 'i, P: Scalar, const N: usize>(
     nodes: &'a [super::super::node::Node<'i, P, N>],
     sources: &[usize; N],
 ) -> Result<[&'a crate::LcShapeTile<'i, P>; N], LoanError> {
@@ -110,7 +110,10 @@ pub(super) fn members<'a, 'i, P: Scalar, const N: usize>(
 }
 
 /// A previously returned source cause stays tied to its original producer position.
-const fn disposition(state: State, source: usize) -> Result<Option<State>, Error> {
+pub(in crate::loan::graph::adapter) const fn disposition(
+    state: State,
+    source: usize,
+) -> Result<Option<State>, Error> {
     Ok(match state {
         State::Published => None,
         State::Absent | State::Cancelled | State::MissingInput => Some(State::MissingInput),

@@ -4,7 +4,7 @@ use super::readers::LcResultReader;
 use crate::{ExecutionAccount, LoanError};
 use nrz_scalar::Scalar;
 
-/// Closed published partition; Pending and Missing never cross publication.
+/// Pending and reserved Missing cannot publish. Partial evaluation seals holes as `MissingInput`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LcOutcomeKind {
     /// Outside the immutable requested domain.
@@ -17,6 +17,8 @@ pub enum LcOutcomeKind {
     Undecided,
     /// A supported finite-format numerical image refused.
     Refused,
+    /// A requested cell lacks captured input. A broken companion returns an error.
+    MissingInput,
 }
 /// Lossless version-one record with its original logical tuple.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -60,6 +62,7 @@ pub(super) const fn decode(
 ) -> Result<LcCellOutcome, LoanError> {
     let kind = match (record.status, record.target, record.reason) {
         (0, 0, 0) => LcOutcomeKind::NotRequested,
+        (7, 0, 0) => LcOutcomeKind::MissingInput,
         (2, 0, 0) => LcOutcomeKind::Filled,
         (3, 1 | 2, 1) => LcOutcomeKind::Invalid,
         (4, 1..=4, 2) => LcOutcomeKind::Undecided,
