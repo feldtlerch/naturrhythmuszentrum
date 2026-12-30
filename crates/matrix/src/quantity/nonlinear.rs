@@ -46,17 +46,19 @@ impl ScalarQuantityRecipe {
         }
     }
 
-    /// Complete scalar construction, export and native-center schedule.
+    /// Binary64 bounds both formats: each binary pair costs 65 and each unary pair 61.
+    /// Six input/output sums and three products include one native center operation.
+    /// Unary schedules use four sums and three target laws per step, plus center arithmetic.
     pub(crate) fn work(self) -> usize {
         match self.operation {
-            ScalarQuantityOp::Product => 1_681,
-            ScalarQuantityOp::Quotient => 2_197,
+            ScalarQuantityOp::Product => 586,
+            ScalarQuantityOp::Quotient => 769,
             ScalarQuantityOp::IntegerPower(exponent) => {
-                744 + 565 * power_products(exponent)
-                    + if exponent <= 0 { 516 } else { 0 }
+                260 + 196 * power_products(exponent)
+                    + if exponent <= 0 { 183 } else { 0 }
                     + usize::from(exponent < 0)
             }
-            ScalarQuantityOp::SquareRoot => 1_258,
+            ScalarQuantityOp::SquareRoot => 444,
         }
     }
 }

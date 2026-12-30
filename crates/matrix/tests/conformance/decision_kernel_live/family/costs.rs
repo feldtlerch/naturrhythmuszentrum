@@ -82,28 +82,28 @@ fn exhausted(fault: &Fault, limit: u64, expected: u64) {
 /// ´claim:matrix:kernel-physical-family-trace-work-boundary´
 #[test]
 fn kernel_physical_family_trace_work_boundary() -> TestResult {
-    for work in [308_010, 308_009] {
+    for work in [307_534, 307_533] {
         let mut source = Fixture::new()?;
         let graph = source.source.frame.cas.counts();
         let heap = source.heap.provenance_usage();
         let mut budget = allowance(work)?;
         let limits = budget.limits().clone();
         let result = source.trace(&mut budget);
-        if work == 308_010 {
+        if work == 307_534 {
             let trace = result?;
-            assert_eq!(trace.evidence().scalar_usage().work, 732);
+            assert_eq!(trace.evidence().scalar_usage().work, 256);
             assert_eq!(trace.retained_payload_bytes(), 8672);
             assert_eq!(budget.usage().work, work);
         } else {
             let Err(LiveDecisionError::Algebra(fault)) = result else {
                 panic!("trace owner must exhaust before receipt copy");
             };
-            exhausted(&fault, work, 308_010);
+            exhausted(&fault, work, 307_534);
             assert_eq!(fault.location, Location::new("retained kind count"));
             assert!(budget.usage().work >= 17);
         }
         assert_eq!(budget.limits(), &limits);
-        if work != 308_010 {
+        if work != 307_534 {
             assert_eq!(source.source.frame.cas.counts(), graph);
         }
         assert_eq!(source.heap.provenance_usage(), heap);

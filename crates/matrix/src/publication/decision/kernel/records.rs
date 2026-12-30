@@ -26,11 +26,19 @@ pub(super) fn execute<P: Scalar>(
     budget: &mut Budget,
 ) -> Result<(Vec<KernelCertificate>, KernelUsage), LiveDecisionError> {
     let mapped = frozen.association().case().source().input_readings().len();
-    let work = 732_u64.saturating_add(
-        u64::try_from(mapped)
-            .map_err(|_| LiveDecisionError::Recipe)?
-            .saturating_mul(1064),
-    );
+    // Each mapped input reserves two literal ceilings in addition to its four pairs.
+    let precision = match P::PRECISION {
+        nrz_scalar::Precision::F32 => 24_u64,
+        nrz_scalar::Precision::F64 => 53,
+    };
+    let binary = precision + 12;
+    let unary = precision + 8;
+    let per_map = 2 * (unary + 128) + 2 * binary;
+    let work = u64::try_from(mapped)
+        .ok()
+        .and_then(|count| count.checked_mul(per_map))
+        .and_then(|extra| extra.checked_add(3 * binary + unary))
+        .ok_or(LiveDecisionError::Recipe)?;
     budget.work(work, AT)?;
     let mut scalar = KernelBudget::new(work);
     let mut records = Vec::new();

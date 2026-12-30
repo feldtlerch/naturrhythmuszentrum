@@ -47,7 +47,7 @@ fn operation(quantity: bool) -> TestResult<CheckedOperation> {
         };
         let recipe = ScalarQuantityRecipe {
             operation: ScalarQuantityOp::Product,
-            allowance: 1_681,
+            allowance: 586,
         };
         let contract = Rc::make_mut(contract);
         contract.recipe = Recipe::Quantity(recipe);

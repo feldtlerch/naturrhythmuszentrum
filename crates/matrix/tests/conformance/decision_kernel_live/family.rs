@@ -156,7 +156,7 @@ fn kernel_physical_family_lifecycle() -> TestResult {
         certificate.records[0].law,
         ScalarKernelLaw::Family(_)
     ));
-    assert_eq!(trace.evidence().scalar_usage().work, 732);
+    assert_eq!(trace.evidence().scalar_usage().work, 256);
     let input = &trace.inputs().operands()[0];
     let handle = input.input().handle();
     let stamp = input.input().stamp();
@@ -201,15 +201,15 @@ fn kernel_physical_family_lifecycle() -> TestResult {
     assert_eq!(heap.provenance_usage(), heap_before);
     assert_eq!(setup.usage().work, 85_644);
     assert_eq!(captured - 17, 75);
-    assert_eq!(traced - captured, 307_993);
+    assert_eq!(traced - captured, 307_517);
     assert_eq!(selected - traced, 3);
     assert_eq!(prepared_work - selected, 100);
     assert_eq!(publication - prepared_work, 193);
     assert_eq!(current - publication, 192);
     assert_eq!(budget.usage().work - current, 35);
-    assert_eq!(budget.usage().work, 308_608);
-    assert_eq!(budget.usage().work - 17, 308_591);
-    assert_eq!(setup.usage().work + budget.usage().work - 17, 394_235);
+    assert_eq!(budget.usage().work, 308_132);
+    assert_eq!(budget.usage().work - 17, 308_115);
+    assert_eq!(setup.usage().work + budget.usage().work - 17, 393_759);
     assert_eq!(retained, 8672);
     assert_eq!(exported, 2487);
     assert_eq!(bytes.len(), 2487);

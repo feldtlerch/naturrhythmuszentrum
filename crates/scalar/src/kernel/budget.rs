@@ -6,7 +6,7 @@ use super::KernelError;
 /// Cumulative charges and successful fixed-size records; refusal never refunds Work.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct KernelUsage {
-    /// Prepaid bounded numerical, encoding and copy schedules.
+    /// Request tariffs, transferred literal receipts and explicit caller charges.
     pub work: u64,
     /// Complete numerical evaluations with a mathematical record.
     pub constructed: u64,

@@ -11,10 +11,10 @@ use nrz_matrix::{Heap, HeapLimits, KernelError, OperationError, Quantity, Quanti
 #[test]
 fn quantity_products_work_boundaries() -> TestResult {
     for (divide, warm, required, refused) in [
-        (false, false, 10_883, 10_755),
-        (false, true, 7_904, 7_776),
-        (true, false, 11_429, 11_301),
-        (true, true, 8_452, 8_324),
+        (false, false, 9_788, 9_782),
+        (false, true, 6_809, 6_803),
+        (true, false, 10_001, 9_995),
+        (true, true, 7_024, 7_018),
     ] {
         for admitted in [false, true] {
             work_case(divide, warm, required, refused, admitted)?;
@@ -60,7 +60,7 @@ fn work_case(divide: bool, warm: bool, required: u64, refused: u64, admitted: bo
         let scalar = evidence(&heap, &result)?.usage();
         assert_eq!(
             (scalar.work, scalar.exported),
-            if divide { (2_197, 12) } else { (1_681, 9) }
+            if divide { (769, 12) } else { (586, 9) }
         );
     } else {
         let Err(QuantityError::Execution(failure)) = result else {
@@ -73,7 +73,7 @@ fn work_case(divide: bool, warm: bool, required: u64, refused: u64, admitted: bo
         else {
             panic!("quantity scalar WorkLimit required");
         };
-        assert_eq!(*work, if divide { 2_069 } else { 1_553 });
+        assert_eq!(*work, if divide { 763 } else { 580 });
         assert_eq!(budget.usage().work, refused);
         assert_eq!(heap.provenance_usage(), before);
         let mut retry = Budget::new(Limits {
@@ -111,7 +111,7 @@ fn execute(
 /// ´claim:matrix:quantity-products-provenance-boundaries´ Product and quotient retain their measured certificate bytes at N and refuse N-minus-one after scalar execution without publishing heap records.
 #[test]
 fn quantity_products_provenance_boundaries() -> TestResult {
-    for (divide, required, work) in [(false, 2_873, 10_883), (true, 3_185, 11_429)] {
+    for (divide, required, work) in [(false, 2_873, 9_788), (true, 3_185, 10_001)] {
         for admitted in [false, true] {
             let (context, [voltage, current, power]) = fixture()?;
             let mut heap = Heap::new(HeapLimits::default())?;
@@ -165,7 +165,7 @@ fn quantity_quotient_domain_work_boundary() -> TestResult {
         let right = bounded(&context, &mut heap, &ratio, 1.0_f64, 2.0, 0.125)?;
         let before = heap.provenance_usage();
         let mut budget = Budget::new(Limits {
-            work: if admitted { 10_332 } else { 10_331 },
+            work: if admitted { 9_666 } else { 9_665 },
             ..Limits::default()
         })?;
         let Err(QuantityError::Execution(failure)) =
@@ -181,10 +181,10 @@ fn quantity_quotient_domain_work_boundary() -> TestResult {
                 *cause,
                 nrz_scalar::KernelError::Arithmetic(nrz_scalar::ArithmeticFailure::ZeroInDivisor)
             );
-            assert_eq!((*work, budget.usage().work), (1_108, 10_332));
+            assert_eq!((*work, budget.usage().work), (442, 9_666));
         } else {
             assert_eq!(*cause, nrz_scalar::KernelError::WorkLimit);
-            assert_eq!((*work, budget.usage().work), (1_104, 10_328));
+            assert_eq!((*work, budget.usage().work), (387, 9_611));
         }
         assert_eq!(heap.provenance_usage(), before);
         assert_eq!(left.view(&heap)?.region().get(0, 0)?, 3.0);

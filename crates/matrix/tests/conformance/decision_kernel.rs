@@ -37,7 +37,7 @@ fn record(
 /// Construct actual reciprocal/product records for the existing rational selection fixture.
 fn quotient() -> TestResult<[KernelCertificate; 4]> {
     let context = ArithmeticContext::new()?;
-    let mut budget = KernelBudget::new(1050);
+    let mut budget = KernelBudget::new(372);
     let literals = LiteralLimits::new(32, 32, 128);
     let numerator = KernelEvaluation::<f64>::rational(51, 1, literals, &context, &mut budget)?;
     let denominator = KernelEvaluation::<f64>::rational(16, 1, literals, &context, &mut budget)?;
@@ -54,7 +54,7 @@ fn quotient() -> TestResult<[KernelCertificate; 4]> {
         reciprocal.export(&mut budget)?,
         product.export(&mut budget)?,
     ];
-    assert_eq!(budget.usage().work, 1050);
+    assert_eq!(budget.usage().work, 372);
     assert_eq!(budget.usage().constructed, 4);
     assert_eq!(budget.usage().exported, 4);
     let KernelLaw::Reciprocal { input } = records[2].law else {

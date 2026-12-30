@@ -97,10 +97,40 @@ pub struct KernelEvaluation<P: Scalar> {
 }
 
 impl<P: Scalar> KernelEvaluation<P> {
+    /// Charge the entry before computing the atomic balance. Join child phases by span.
+    fn attempt<R>(
+        budget: &mut KernelBudget,
+        law: &'static str,
+        export: bool,
+        remainder: impl FnOnce() -> Option<u64>,
+        run: impl FnOnce(&mut KernelBudget) -> Result<R, KernelError>,
+    ) -> Result<R, KernelError> {
+        let start = budget.usage().work;
+        let phase = if export { "export" } else { "construct" };
+        let _span = tracing::trace_span!(target: "nrz::work", "kernel", law, phase,
+            precision = crate::precision_digits::<P>(), ledger = "caller kernel budget", attempt = "current span",
+            start, tariff_revision = 1_u64, realization_revision = 1_u64).entered();
+        let admitted = budget
+            .charge(1)
+            .and_then(|()| budget.charge(remainder().ok_or(KernelError::WorkLimit)?));
+        crate::observe("kernel", "admission", "requests", 1, admitted.is_ok());
+        let result = admitted.and_then(|()| run(budget));
+        tracing::trace!(target: "nrz::work", operation = "kernel", law, phase,
+            precision = crate::precision_digits::<P>(), start, end = budget.usage().work,
+            outcome = ?result.as_ref().err(), "kernel receipt");
+        crate::observe(
+            "kernel",
+            phase,
+            "records",
+            u64::from(result.is_ok()),
+            result.is_ok(),
+        );
+        result
+    }
+
     /// Import one bounded exact rational constant and retain its original definition.
     ///
-    /// Prepay 64 formatting units and the explicit literal attempt allowance before
-    /// allocating the bounded spelling; failure never refunds either charge.
+    /// The local tariff covers bounded formatting. Import transfers actual literal Work once.
     /// # Errors
     /// Refuses a zero denominator, decoding limits, nonfinite enclosure or Work.
     pub fn rational(
@@ -110,23 +140,50 @@ impl<P: Scalar> KernelEvaluation<P> {
         context: &ArithmeticContext,
         budget: &mut KernelBudget,
     ) -> Result<Self, KernelError> {
-        budget.charge(1)?;
-        if denominator == 0 {
-            return Err(KernelError::ZeroDenominator);
-        }
-        budget.charge(64)?;
-        budget.charge(literals.max_work())?;
-        let spelling = format!("{numerator}/{denominator}");
-        let enclosure = NumericLiteral::new(&spelling, literals)?
-            .decode::<P>(context)?
-            .enclosure();
-        Self::finish(
-            enclosure,
-            KernelLaw::Rational {
-                numerator,
-                denominator,
-            },
+        Self::attempt(
             budget,
+            "rational",
+            false,
+            || crate::precision_digits::<P>().checked_add(2),
+            |budget| {
+                crate::observe("kernel", "denominator", "checks", 1, denominator != 0);
+                if denominator == 0 {
+                    return Err(KernelError::ZeroDenominator);
+                }
+                let spelling = format!("{numerator}/{denominator}");
+                crate::observe("kernel", "format", "bytes", spelling.len() as u64, true);
+                // Integer fraction: one slash, optional sign and no decimal scales.
+                let digits = spelling.len() - 1 - usize::from(numerator < 0);
+                let price =
+                    2 + spelling.len() as u64 + crate::precision_digits::<P>() + digits as u64;
+                let remaining = budget.limit() - budget.usage().work;
+                let parent_short = digits <= literals.max_digits()
+                    && price <= literals.max_work()
+                    && price > remaining;
+                let limits = LiteralLimits::new(
+                    literals.max_digits(),
+                    literals.max_exponent(),
+                    literals.max_work().min(remaining),
+                );
+                let mut receipt = 0;
+                let decoded = NumericLiteral::new_with_work(&spelling, limits, &mut receipt)
+                    .and_then(|literal| literal.decode_with_work::<P>(context, &mut receipt));
+                // Decode reports the cumulative attempt including intake, even on refusal.
+                budget.charge(receipt)?;
+                crate::observe("kernel", "literal boundary", "attempts", 1, decoded.is_ok());
+                if parent_short {
+                    return Err(KernelError::WorkLimit);
+                }
+                let enclosure = decoded?.enclosure();
+                Ok(Self::finish(
+                    enclosure,
+                    KernelLaw::Rational {
+                        numerator,
+                        denominator,
+                    },
+                    budget,
+                ))
+            },
         )
     }
 
@@ -139,14 +196,23 @@ impl<P: Scalar> KernelEvaluation<P> {
         context: &ArithmeticContext,
         budget: &mut KernelBudget,
     ) -> Result<Self, KernelError> {
-        budget.charge(2)?;
-        let enclosure = left.add(right, context)?;
-        budget.charge(32)?;
-        let law = KernelLaw::Sum {
-            left: DyadicInterval::from_enclosure(left),
-            right: DyadicInterval::from_enclosure(right),
-        };
-        Self::finish(enclosure, law, budget)
+        Self::attempt(
+            budget,
+            "sum",
+            false,
+            || crate::precision_digits::<P>().checked_add(4),
+            |budget| {
+                let result = left.add(right, context);
+                crate::observe("kernel", "enclosure", "evaluations", 1, result.is_ok());
+                let enclosure = result?;
+                let law = KernelLaw::Sum {
+                    left: DyadicInterval::from_enclosure(left),
+                    right: DyadicInterval::from_enclosure(right),
+                };
+                crate::observe("kernel", "input", "endpoint conversions", 4, true);
+                Ok(Self::finish(enclosure, law, budget))
+            },
+        )
     }
 
     /// Enclose exact multiplication over both complete input boxes.
@@ -158,14 +224,23 @@ impl<P: Scalar> KernelEvaluation<P> {
         context: &ArithmeticContext,
         budget: &mut KernelBudget,
     ) -> Result<Self, KernelError> {
-        budget.charge(4)?;
-        let enclosure = left.mul(right, context)?;
-        budget.charge(32)?;
-        let law = KernelLaw::Product {
-            left: DyadicInterval::from_enclosure(left),
-            right: DyadicInterval::from_enclosure(right),
-        };
-        Self::finish(enclosure, law, budget)
+        Self::attempt(
+            budget,
+            "product",
+            false,
+            || crate::precision_digits::<P>().checked_add(4),
+            |budget| {
+                let result = left.mul(right, context);
+                crate::observe("kernel", "enclosure", "evaluations", 1, result.is_ok());
+                let enclosure = result?;
+                let law = KernelLaw::Product {
+                    left: DyadicInterval::from_enclosure(left),
+                    right: DyadicInterval::from_enclosure(right),
+                };
+                crate::observe("kernel", "input", "endpoint conversions", 4, true);
+                Ok(Self::finish(enclosure, law, budget))
+            },
+        )
     }
 
     /// Enclose the reciprocal of a box proved away from zero by its endpoints.
@@ -176,15 +251,21 @@ impl<P: Scalar> KernelEvaluation<P> {
         context: &ArithmeticContext,
         budget: &mut KernelBudget,
     ) -> Result<Self, KernelError> {
-        budget.charge(4)?;
-        let enclosure = Enclosure::singleton(Finite::ONE).div(input, context)?;
-        budget.charge(16)?;
-        Self::finish(
-            enclosure,
-            KernelLaw::Reciprocal {
-                input: DyadicInterval::from_enclosure(input),
-            },
+        Self::attempt(
             budget,
+            "reciprocal",
+            false,
+            || crate::precision_digits::<P>().checked_add(2),
+            |budget| {
+                let result = Enclosure::singleton(Finite::ONE).div(input, context);
+                crate::observe("kernel", "enclosure", "evaluations", 1, result.is_ok());
+                let enclosure = result?;
+                let law = KernelLaw::Reciprocal {
+                    input: DyadicInterval::from_enclosure(input),
+                };
+                crate::observe("kernel", "input", "endpoint conversions", 2, true);
+                Ok(Self::finish(enclosure, law, budget))
+            },
         )
     }
 
@@ -196,19 +277,31 @@ impl<P: Scalar> KernelEvaluation<P> {
         context: &ArithmeticContext,
         budget: &mut KernelBudget,
     ) -> Result<Self, KernelError> {
-        budget.charge(1)?;
-        if input.lower() <= Finite::ZERO {
-            return Err(KernelError::PositiveRoot);
-        }
-        budget.charge(2)?;
-        let enclosure = input.sqrt(context)?;
-        budget.charge(16)?;
-        Self::finish(
-            enclosure,
-            KernelLaw::SquareRoot {
-                input: DyadicInterval::from_enclosure(input),
-            },
+        Self::attempt(
             budget,
+            "square_root",
+            false,
+            || crate::precision_digits::<P>().checked_add(2),
+            |budget| {
+                crate::observe(
+                    "kernel",
+                    "positive root",
+                    "checks",
+                    1,
+                    input.lower() > Finite::ZERO,
+                );
+                if input.lower() <= Finite::ZERO {
+                    return Err(KernelError::PositiveRoot);
+                }
+                let result = input.sqrt(context);
+                crate::observe("kernel", "enclosure", "evaluations", 1, result.is_ok());
+                let enclosure = result?;
+                let law = KernelLaw::SquareRoot {
+                    input: DyadicInterval::from_enclosure(input),
+                };
+                crate::observe("kernel", "input", "endpoint conversions", 2, true);
+                Ok(Self::finish(enclosure, law, budget))
+            },
         )
     }
 
@@ -218,30 +311,40 @@ impl<P: Scalar> KernelEvaluation<P> {
         self.enclosure
     }
 
-    /// Export one fixed-size pure record, charging its conservative logical copy size.
+    /// Export one fixed-size pure record, priced by the supplied scalar fields.
     /// # Errors
     /// Refuses cumulative Work without returning a partial certificate.
     pub fn export(&self, budget: &mut KernelBudget) -> Result<KernelCertificate, KernelError> {
-        budget.charge(128)?;
-        budget.exported();
-        Ok(self.certificate)
+        let (law, fields) = match self.certificate.law {
+            KernelLaw::Rational { .. } => ("rational", 4),
+            KernelLaw::Sum { .. } => ("sum", 6),
+            KernelLaw::Product { .. } => ("product", 6),
+            KernelLaw::Reciprocal { .. } => ("reciprocal", 4),
+            KernelLaw::SquareRoot { .. } => ("square_root", 4),
+        };
+        Self::attempt(
+            budget,
+            law,
+            true,
+            || Some(fields),
+            |budget| {
+                budget.exported();
+                Ok(self.certificate)
+            },
+        )
     }
 
-    /// Prepay two exact endpoint decodings and fixed record assembly before publication.
-    fn finish(
-        enclosure: Enclosure<P>,
-        law: KernelLaw,
-        budget: &mut KernelBudget,
-    ) -> Result<Self, KernelError> {
-        budget.charge(24)?;
+    /// Assemble the prepaid output dyadics before publishing success.
+    fn finish(enclosure: Enclosure<P>, law: KernelLaw, budget: &mut KernelBudget) -> Self {
         let certificate = KernelCertificate {
             law,
             output: DyadicInterval::from_enclosure(enclosure),
         };
+        crate::observe("kernel", "output", "endpoint conversions", 2, true);
         budget.constructed();
-        Ok(Self {
+        Self {
             enclosure,
             certificate,
-        })
+        }
     }
 }

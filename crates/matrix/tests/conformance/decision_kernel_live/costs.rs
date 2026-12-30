@@ -88,14 +88,14 @@ fn exhausted(fault: &Fault, limit: u64, expected: u64) {
 /// ´claim:matrix:kernel-live-trace-work-boundary´
 #[test]
 fn kernel_live_trace_work_boundary() -> TestResult {
-    for work in [389_644, 389_643] {
+    for work in [389_168, 389_167] {
         let mut source = Fixture::new()?;
         let graph = source.source.frame.cas.counts();
         let heap = source.heap.provenance_usage();
         let mut budget = allowance(work)?;
         let limits = budget.limits().clone();
         let result = source.trace(&mut budget);
-        if work == 389_644 {
+        if work == 389_168 {
             let trace = result?;
             super::records(&trace)?;
             assert_eq!(trace.retained_payload_bytes(), 8320);
@@ -104,12 +104,12 @@ fn kernel_live_trace_work_boundary() -> TestResult {
             let Err(LiveDecisionError::Algebra(fault)) = result else {
                 panic!("trace owner must exhaust before receipt copy");
             };
-            exhausted(&fault, work, 389_644);
+            exhausted(&fault, work, 389_168);
             assert_eq!(fault.location, Location::new("checked scalar records"));
-            assert_eq!(budget.usage().work, 389_642);
+            assert_eq!(budget.usage().work, 389_166);
         }
         assert_eq!(budget.limits(), &limits);
-        if work == 389_644 {
+        if work == 389_168 {
             assert_eq!(
                 source.source.frame.cas.counts().vertices,
                 graph.vertices + 2

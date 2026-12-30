@@ -106,6 +106,7 @@ mod tariff_tests {
                     "literal" => 1,
                     "pi" => 2,
                     "half pi" => 4,
+                    "kernel" => 8,
                     _ => 0,
                 };
                 self.0.fetch_or(flag, Ordering::Relaxed);
@@ -170,6 +171,17 @@ mod tariff_tests {
             assert_eq!(intake, 15);
             assert_eq!(first.work_used(), 46);
             assert_eq!(receipt, 75);
+            let mut kernel = KernelBudget::new(123);
+            let value = KernelEvaluation::<f64>::rational(
+                1,
+                10,
+                LiteralLimits::default(),
+                &context,
+                &mut kernel,
+            )?;
+            let record = value.export(&mut kernel)?;
+            let refusal = value.export(&mut kernel);
+            assert_eq!(refusal, Err(KernelError::WorkLimit));
             Ok((
                 first.center(),
                 second.center(),
@@ -177,11 +189,12 @@ mod tariff_tests {
                 circle,
                 half,
                 ledger.usage(),
+                (value.enclosure(), record, refusal, kernel.usage()),
             ))
         };
         let seen = Arc::new(AtomicU8::new(0));
         let enabled = subscriber::with_default(Capture(Arc::clone(&seen)), run)?;
-        assert_eq!(seen.load(Ordering::Relaxed), 7);
+        assert_eq!(seen.load(Ordering::Relaxed), 15);
         assert_eq!(
             enabled,
             subscriber::with_default(subscriber::NoSubscriber::default(), run)?

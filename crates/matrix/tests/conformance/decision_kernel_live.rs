@@ -66,7 +66,7 @@ fn citations(cas: &Cas, witness: &VerifiedWitness) -> TestResult {
 /// Actual input sums, reciprocal and product preserve their complete ordered interval references.
 fn records(trace: &FrozenRatioKernel<f64>) -> TestResult {
     let evidence = trace.evidence();
-    assert_eq!(evidence.scalar_usage().work, 732);
+    assert_eq!(evidence.scalar_usage().work, 256);
     assert_eq!(evidence.scalar_usage().constructed, 4);
     assert_eq!(evidence.scalar_usage().exported, 4);
     let records = evidence.records();
@@ -176,20 +176,20 @@ fn kernel_live_trace_lifecycle() -> TestResult {
     assert!(matches!(fault, LiveDecisionError::Retired));
     assert_eq!(heap.provenance_usage(), before);
     assert_eq!(capture, 92);
-    assert_eq!(traced - capture, 389_627);
+    assert_eq!(traced - capture, 389_151);
     assert_eq!(selected - traced, 3);
     assert_eq!(prepared_work - selected, 89);
     assert_eq!(publication - prepared_work, 193);
     assert_eq!(counted - publication, 126);
     assert_eq!(current - counted, 66);
-    assert_eq!(current, 390_196);
+    assert_eq!(current, 389_720);
     assert_eq!(exported, 1900);
     assert_eq!(inspected - exported, 1900);
     assert_eq!(trace_bytes, 8320);
     assert_eq!(bytes.len(), 1900);
     assert_eq!(physical.usage().work, 99_370);
     assert_eq!(budget.usage().work - current, 35);
-    assert_eq!(physical.usage().work + budget.usage().work - 17, 489_584);
+    assert_eq!(physical.usage().work + budget.usage().work - 17, 489_108);
     Ok(())
 }
 

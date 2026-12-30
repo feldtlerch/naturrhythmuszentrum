@@ -280,11 +280,11 @@ The source substitution construction/checking and indexed-miss owners implement 
 
 **Step (Implement scalar pi and literal symbolic Work)** · `step:nrz:backlog-work-scalar-pi-literal-pilot`
 
-The scalar pi and literal request tariffs in (`sec:nrz:work-observation-scalar-pi-literal`) are implemented after (`step:nrz:backlog-work-substitution-pilot`). Verification covers exact admission, independent numerical evidence and caller reconciliation. The kernel retains its explicit allowance.
+The scalar pi and literal request tariffs in (`sec:nrz:work-observation-scalar-pi-literal`) are implemented after (`step:nrz:backlog-work-substitution-pilot`). Verification covers exact admission, independent numerical evidence and caller reconciliation. The subsequent kernel tariff reconciles actual literal receipts.
 
 **Step (Implement scalar kernel symbolic Work)** · `step:nrz:backlog-work-scalar-kernel-pilot`
 
-After (`step:nrz:backlog-work-scalar-pi-literal-pilot`), implement (`sec:nrz:work-observation-scalar-kernel`) on the parallel symbolic Work track. Replace owned construction/export micro-debits with checked request tariffs, reconcile the rational literal child once, and re-derive decision reservations and quantity allowances with their existing outer ownership. Preserve fixed-format and literal effort bounds, caller byte limits and functional receipts; supply the reviewed composed ledger and three focused control groups in (`req:nrz:work-observation-scalar-kernel-evidence`). Update installed scalar and downstream figure documentation with implementation. This migration adds no prerequisite to LC closing under (`dec:nrz:backlog-work-observation-order`).
+The construction and export tariffs in (`sec:nrz:work-observation-scalar-kernel`) are implemented after (`step:nrz:backlog-work-scalar-pi-literal-pilot`). The decision owner reserves the complete schedule once while quantity callers transfer consumed scalar Work on every outcome. Evidence covers both precisions, refusal ownership, exact replay, retained bytes and scoped tracing under (`req:nrz:work-observation-scalar-kernel-evidence`). This migration adds no prerequisite to LC closing under (`dec:nrz:backlog-work-observation-order`).
 
 **Step (Implement scalar phase symbolic Work)** · `step:nrz:backlog-work-scalar-phase-pilot`
 

@@ -54,7 +54,7 @@ fn prepared(prime: Option<i64>, scale: i64) -> TestResult<(QuantityContext, Heap
 /// ´claim:matrix:quantity-root-reuse-work-boundaries´ Nonunit roots preserve literal cold, same-scale warm and different-scale miss Work boundaries while refusals preserve the cache, source and heap.
 #[test]
 fn quantity_root_reuse_work_boundaries() -> TestResult {
-    for (prime, scale, required) in [(None, 4, 27_397), (Some(4), 4, 7_184), (Some(4), 9, 27_454)] {
+    for (prime, scale, required) in [(None, 4, 26_583), (Some(4), 4, 6_370), (Some(4), 9, 26_640)] {
         for admitted in [false, true] {
             let (context, mut heap, input) = prepared(prime, scale)?;
             let before = heap.provenance_usage();
@@ -84,7 +84,7 @@ fn quantity_root_reuse_work_boundaries() -> TestResult {
                         ..
                     })
                 ));
-                assert_eq!(budget.usage().work, required - 128);
+                assert_eq!(budget.usage().work, required - 6);
                 assert_eq!(heap.provenance_usage(), before);
                 let mut retry = Budget::new(Limits {
                     work: required,

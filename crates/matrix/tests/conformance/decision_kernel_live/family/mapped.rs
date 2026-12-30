@@ -36,7 +36,7 @@ fn mapped_source(budget: &mut Budget) -> TestResult<(DecisionInputs, SelectionFi
 /// All actual imports, products and sums retain exact intermediate correspondence and map identity.
 fn records(trace: &FrozenRatioKernel<f64>, definition: &Handle) -> TestResult {
     let evidence = trace.evidence();
-    assert_eq!(evidence.scalar_usage().work, 1796);
+    assert_eq!(evidence.scalar_usage().work, 633);
     assert_eq!(evidence.scalar_usage().exported, 8);
     let records = evidence.records();
     assert_eq!(records.len(), 8);
@@ -148,18 +148,18 @@ fn kernel_mapped_family_lifecycle() -> TestResult {
     assert_eq!(heap.provenance_usage(), heap_before);
     assert_eq!(setup.usage().work, 85_669);
     assert_eq!(captured - 17, 75);
-    assert_eq!(traced - captured, 345_421);
+    assert_eq!(traced - captured, 344_389);
     assert_eq!(selected - traced, 3);
     assert_eq!(prepared_work - selected, 105);
     assert_eq!(publication - prepared_work, 193);
     assert_eq!(current - publication, 192);
     assert_eq!(budget.usage().work - current, 35);
-    assert_eq!(budget.usage().work, 346_041);
-    assert_eq!(budget.usage().work - 17, 346_024);
-    assert_eq!(setup.usage().work + budget.usage().work - 17, 431_693);
+    assert_eq!(budget.usage().work, 345_009);
+    assert_eq!(budget.usage().work - 17, 344_992);
+    assert_eq!(setup.usage().work + budget.usage().work - 17, 430_661);
     assert_eq!(
-        setup.usage().work + budget.usage().work - 17 - 394_235,
-        37_458
+        setup.usage().work + budget.usage().work - 17 - 393_759,
+        36_902
     );
     assert_eq!(retained, 10_408);
     assert_eq!(exported, 2877);

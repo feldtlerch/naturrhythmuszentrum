@@ -177,7 +177,7 @@ fn kernel_certificate_full_boxes() -> TestResult {
         panic!("quotient must record its product");
     };
     assert_eq!(right, reciprocal.output);
-    assert_eq!(budget.usage().work - before.work, 360);
+    assert_eq!(budget.usage().work - before.work, 126);
     assert_eq!(budget.usage().constructed - before.constructed, 2);
     assert_eq!(budget.usage().exported - before.exported, 2);
     Ok(())
@@ -231,10 +231,13 @@ fn kernel_certificate_dyadic_boundaries() -> TestResult {
 }
 
 /// Construct one fixed fixture for each law on the supplied cumulative ledger.
-fn evaluated(kind: u8, budget: &mut KernelBudget) -> Result<KernelEvaluation<f64>, KernelError> {
+fn evaluated<P: Binary>(
+    kind: u8,
+    budget: &mut KernelBudget,
+) -> Result<KernelEvaluation<P>, KernelError> {
     let context = ArithmeticContext::new()?;
-    let two = point(2.0)?;
-    let three = point(3.0)?;
+    let two = point(P::ONE + P::ONE)?;
+    let three = point(P::ONE + P::ONE + P::ONE)?;
     match kind {
         0 => KernelEvaluation::rational(1, 10, LiteralLimits::new(32, 32, 128), &context, budget),
         1 => KernelEvaluation::sum(two, three, &context, budget),
@@ -249,36 +252,101 @@ fn evaluated(kind: u8, budget: &mut KernelBudget) -> Result<KernelEvaluation<f64
 /// ´test:integration:kernel-certificate-work-boundaries´
 #[test]
 fn kernel_certificate_work_boundaries() -> TestResult {
-    for (kind, total) in [(0, 234), (1, 75), (2, 77), (3, 61), (4, 60)] {
+    boundaries::<f32>(24)?;
+    boundaries::<f64>(53)?;
+    child_limits()
+}
+
+/// Compare independent mathematical field inventories on both native formats.
+fn boundaries<P: Binary>(precision: u64) -> TestResult {
+    for (kind, coordinates) in [(0, 2), (1, 4), (2, 4), (3, 2), (4, 2)] {
+        let local = 1 + precision + coordinates;
+        let child = if kind == 0 { 2 + 4 + precision + 3 } else { 0 };
+        let total = 17 + local + child;
+        for (limit, spent) in [
+            (17, 17),
+            (16 + local, 18),
+            (total - 1, if kind == 0 { 17 + local + 6 } else { 18 }),
+        ] {
+            let mut short = KernelBudget::new(limit);
+            short.charge(17)?;
+            assert_eq!(
+                evaluated::<P>(kind, &mut short).err(),
+                Some(KernelError::WorkLimit)
+            );
+            assert_eq!(short.usage().work, spent);
+            assert_eq!(short.usage().constructed, 0);
+        }
         let mut budget = KernelBudget::new(total);
         budget.charge(17)?;
-        let value = evaluated(kind, &mut budget)?;
+        let value = evaluated::<P>(kind, &mut budget)?;
         assert_eq!(budget.usage().work, total);
         assert_eq!(budget.usage().constructed, 1);
         assert_eq!(budget.usage().exported, 0);
-        let mut refused = KernelBudget::new(total - 1);
-        refused.charge(17)?;
-        let Err(fault) = evaluated(kind, &mut refused) else {
-            panic!("one-below construction Work must refuse");
-        };
-        assert_eq!(fault, KernelError::WorkLimit);
-        assert!(refused.usage().work >= 17);
-        assert_eq!(refused.usage().constructed, 0);
-        assert_eq!(refused.usage().exported, 0);
-        let mut export = KernelBudget::new(145);
+        let price = 3 + coordinates;
+        let mut export = KernelBudget::new(17 + 2 * price);
         export.charge(17)?;
-        assert!(replay(value.export(&mut export)?));
-        assert_eq!(export.usage().work, 145);
-        assert_eq!(export.usage().exported, 1);
-        let mut export = KernelBudget::new(144);
-        export.charge(17)?;
-        let Err(fault) = value.export(&mut export) else {
-            panic!("one-below export Work must refuse");
-        };
-        assert_eq!(fault, KernelError::WorkLimit);
-        assert_eq!(export.usage().work, 17);
-        assert_eq!(export.usage().exported, 0);
+        let record = value.export(&mut export)?;
+        assert!(replay(record));
+        assert_eq!(export.usage().work, 17 + price);
+        assert_eq!(value.export(&mut export)?, record);
+        assert_eq!(export.usage().exported, 2);
+        for (remaining, prefix) in [(0, 0), (price - 1, 1)] {
+            let mut short = KernelBudget::new(17 + remaining);
+            short.charge(17)?;
+            assert_eq!(value.export(&mut short), Err(KernelError::WorkLimit));
+            assert_eq!(short.usage().work, 17 + prefix);
+            assert_eq!(short.usage().exported, 0);
+        }
     }
+    Ok(())
+}
+
+/// Intake, decode and explicit policy have independent refusal ownership.
+fn child_limits() -> TestResult {
+    let context = ArithmeticContext::new()?;
+    for (digits, policy, remaining, spent, parent) in [
+        (3, 62, 0, 0, true),
+        (3, 62, 4, 1, true),
+        (3, 62, 61, 6, true),
+        (3, 61, 4, 1, false),
+        (2, 62, 4, 1, false),
+        (2, 62, 62, 5, false),
+    ] {
+        let mut budget = KernelBudget::new(56 + remaining);
+        let result = KernelEvaluation::<f64>::rational(
+            1,
+            10,
+            LiteralLimits::new(digits, 0, policy),
+            &context,
+            &mut budget,
+        );
+        let expected = if parent {
+            KernelError::WorkLimit
+        } else {
+            KernelError::Arithmetic(nrz_scalar::ArithmeticFailure::ResourceLimit)
+        };
+        assert_eq!(result.err(), Some(expected));
+        assert_eq!(budget.usage().work, 56 + spent);
+        assert_eq!(budget.usage().constructed, 0);
+    }
+    let mut budget = KernelBudget::new(56 + 135);
+    let extreme = KernelEvaluation::<f64>::rational(
+        i64::MIN,
+        u64::MAX,
+        LiteralLimits::new(39, 0, 135),
+        &context,
+        &mut budget,
+    )?;
+    assert_eq!(budget.usage().work, 191);
+    assert!(replay(extreme.export(&mut KernelBudget::new(5))?));
+    let mut overflow = KernelBudget::new(u64::MAX);
+    overflow.charge(u64::MAX - 1)?;
+    assert_eq!(
+        evaluated::<f64>(1, &mut overflow).err(),
+        Some(KernelError::WorkLimit)
+    );
+    assert_eq!(overflow.usage().work, u64::MAX);
     Ok(())
 }
 
@@ -291,14 +359,14 @@ fn kernel_certificate_refusal_ledger() -> TestResult {
     for (kind, spent, expected) in [
         (
             0,
-            21,
+            73,
             KernelError::Arithmetic(nrz_scalar::ArithmeticFailure::ZeroInDivisor),
         ),
-        (1, 18, KernelError::PositiveRoot),
-        (2, 18, KernelError::ZeroDenominator),
+        (1, 73, KernelError::PositiveRoot),
+        (2, 73, KernelError::ZeroDenominator),
         (
             3,
-            143,
+            79,
             KernelError::Arithmetic(nrz_scalar::ArithmeticFailure::ResourceLimit),
         ),
     ] {
@@ -341,7 +409,7 @@ fn kernel_certificate_refusal_ledger() -> TestResult {
 #[test]
 fn kernel_certificate_quotient_boundary() -> TestResult {
     let context = ArithmeticContext::new()?;
-    for (limit, accepted) in [(377, true), (376, false)] {
+    for (limit, accepted) in [(143, true), (142, false)] {
         let mut budget = KernelBudget::new(limit);
         budget.charge(17)?;
         let reciprocal = KernelEvaluation::reciprocal(point(3.0_f64)?, &context, &mut budget)?;
@@ -351,14 +419,14 @@ fn kernel_certificate_quotient_boundary() -> TestResult {
         let result = product.export(&mut budget);
         if accepted {
             assert!(replay(result?));
-            assert_eq!(budget.usage().work, 377);
+            assert_eq!(budget.usage().work, 143);
             assert_eq!(budget.usage().exported, 2);
         } else {
             let Err(fault) = result else {
                 panic!("one-below quotient Work must refuse the final export");
             };
             assert_eq!(fault, KernelError::WorkLimit);
-            assert_eq!(budget.usage().work, 249);
+            assert_eq!(budget.usage().work, 137);
             assert_eq!(budget.usage().exported, 1);
         }
         assert_eq!(budget.usage().constructed, 2);

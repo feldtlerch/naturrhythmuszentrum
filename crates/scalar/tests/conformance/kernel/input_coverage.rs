@@ -65,7 +65,7 @@ fn quotient(mapped: bool, budget: &mut KernelBudget) -> Result<KernelCertificate
 /// ´test:integration:kernel-family-schedule-baseline´
 #[test]
 fn kernel_family_schedule_baseline() -> TestResult {
-    boundary(false, [749, 748], 4, 621)
+    boundary(false, [273, 272], 4, 267)
 }
 
 /// Two exact coefficients and their product and sum add four executed records before the quotient.
@@ -73,7 +73,7 @@ fn kernel_family_schedule_baseline() -> TestResult {
 /// ´test:integration:kernel-affine-schedule-baseline´
 #[test]
 fn kernel_affine_schedule_baseline() -> TestResult {
-    boundary(true, [1813, 1812], 8, 1685)
+    boundary(true, [650, 649], 8, 644)
 }
 
 /// Each fresh ledger preserves spent Work when the final complete record cannot be exported.

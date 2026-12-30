@@ -37,14 +37,14 @@ fn prepared(operation: Unary, warm: bool) -> TestResult<(QuantityContext, Heap, 
 #[test]
 fn quantity_powers_work_boundaries() -> TestResult {
     for (operation, warm, required, refused, scalar) in [
-        (Unary::Power(2), false, 11_111, 10_983, (1_309, 1_181)),
-        (Unary::Power(2), true, 8_120, 7_992, (1_309, 1_181)),
-        (Unary::Power(-1), false, 10_612, 10_484, (1_261, 1_133)),
-        (Unary::Power(-1), true, 7_597, 7_469, (1_261, 1_133)),
-        (Unary::Power(0), false, 10_162, 10_034, (1_260, 1_132)),
-        (Unary::Power(0), true, 7_146, 7_018, (1_260, 1_132)),
-        (Unary::Root, false, 10_169, 10_041, (1_258, 1_130)),
-        (Unary::Root, true, 7_180, 7_052, (1_258, 1_130)),
+        (Unary::Power(2), false, 10_258, 10_252, (456, 450)),
+        (Unary::Power(2), true, 7_267, 7_261, (456, 450)),
+        (Unary::Power(-1), false, 9_795, 9_789, (444, 438)),
+        (Unary::Power(-1), true, 6_780, 6_774, (444, 438)),
+        (Unary::Power(0), false, 9_345, 9_339, (443, 437)),
+        (Unary::Power(0), true, 6_329, 6_323, (443, 437)),
+        (Unary::Root, false, 9_355, 9_349, (444, 438)),
+        (Unary::Root, true, 6_366, 6_360, (444, 438)),
     ] {
         for admitted in [false, true] {
             work_case(operation, warm, (required, refused), scalar, admitted)?;
@@ -103,10 +103,10 @@ fn work_case(
 #[test]
 fn quantity_powers_provenance_boundaries() -> TestResult {
     for (operation, required, work) in [
-        (Unary::Power(2), 2_129, 11_111),
-        (Unary::Power(-1), 2_129, 10_612),
-        (Unary::Power(0), 2_129, 10_162),
-        (Unary::Root, 2_129, 10_169),
+        (Unary::Power(2), 2_129, 10_258),
+        (Unary::Power(-1), 2_129, 9_795),
+        (Unary::Power(0), 2_129, 9_345),
+        (Unary::Root, 2_129, 9_355),
     ] {
         for admitted in [false, true] {
             let (context, mut heap, input) = prepared(operation, false)?;
@@ -143,9 +143,9 @@ fn quantity_powers_provenance_boundaries() -> TestResult {
 #[test]
 fn quantity_powers_domain_work_boundaries() -> TestResult {
     for (operation, required, spent, scalar) in [
-        (Unary::Power(-1), 9_899, 9_895, (548, 544)),
-        (Unary::Power(0), 9_450, 9_446, (548, 544)),
-        (Unary::Root, 9_455, 9_454, (544, 543)),
+        (Unary::Power(-1), 9_598, 9_543, (247, 192)),
+        (Unary::Power(0), 9_149, 9_094, (247, 192)),
+        (Unary::Root, 9_158, 9_103, (247, 192)),
     ] {
         for admitted in [false, true] {
             let (context, [_, area, _]) = fixture(ExponentPolicy::Rational)?;
