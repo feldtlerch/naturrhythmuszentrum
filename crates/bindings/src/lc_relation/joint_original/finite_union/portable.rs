@@ -78,6 +78,125 @@ impl<'a> LcJointVerdictRequest<'a> {
     }
 }
 
+/// Proof used to establish a portable conclusion.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LcJointPortableRoute {
+    /// Closed finite window.
+    Window,
+    /// Finite prefix and growing tail.
+    GrowthRay,
+    /// Fundamental window and relative recurrence.
+    RelativePeriod,
+}
+
+/// Time domain of the checked statement.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LcJointPortableScope {
+    /// Closed finite window.
+    Window,
+    /// Entire future ray from the reference.
+    Ray,
+}
+
+/// Evidence supplied by the checked family.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LcJointPortableAssurance {
+    /// Coverage by the complete outer image.
+    OuterFull,
+    /// Coverage with original witnesses.
+    PhysicalFull,
+    /// An exclusion from the complete outer image.
+    OuterGap,
+}
+
+/// Authenticated coverage or exclusion in the receiving frame.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
+pub enum LcJointPortableConclusion {
+    /// Outer coverage throughout the closed window.
+    WindowOuterFull,
+    /// Physical coverage throughout the closed window.
+    WindowPhysicalFull,
+    /// A phase excluded at a checked window face.
+    WindowGap,
+    /// Outer coverage from the reference through the growing tail.
+    GrowthRayOuterFull,
+    /// Physical coverage from the reference through the growing tail.
+    GrowthRayPhysicalFull,
+    /// Outer coverage repeated over the future ray.
+    RelativePeriodOuterFull,
+    /// Physical coverage repeated over the future ray.
+    RelativePeriodPhysicalFull,
+    /// Arbitrarily late exclusions, with original feasibility open.
+    RelativePeriodRecurringGap,
+}
+
+impl LcJointPortableConclusion {
+    /// Checked proof strategy.
+    #[must_use]
+    pub const fn route(self) -> LcJointPortableRoute {
+        match self {
+            Self::WindowOuterFull | Self::WindowPhysicalFull | Self::WindowGap => {
+                LcJointPortableRoute::Window
+            }
+            Self::GrowthRayOuterFull | Self::GrowthRayPhysicalFull => {
+                LcJointPortableRoute::GrowthRay
+            }
+            Self::RelativePeriodOuterFull
+            | Self::RelativePeriodPhysicalFull
+            | Self::RelativePeriodRecurringGap => LcJointPortableRoute::RelativePeriod,
+        }
+    }
+
+    /// Time domain over which coverage or the gap law was checked.
+    #[must_use]
+    pub const fn scope(self) -> LcJointPortableScope {
+        match self.route() {
+            LcJointPortableRoute::Window => LcJointPortableScope::Window,
+            LcJointPortableRoute::GrowthRay | LcJointPortableRoute::RelativePeriod => {
+                LcJointPortableScope::Ray
+            }
+        }
+    }
+
+    /// Strength of coverage or exclusion, independent of the proof strategy.
+    #[must_use]
+    pub const fn assurance(self) -> LcJointPortableAssurance {
+        match self {
+            Self::WindowOuterFull | Self::GrowthRayOuterFull | Self::RelativePeriodOuterFull => {
+                LcJointPortableAssurance::OuterFull
+            }
+            Self::WindowPhysicalFull
+            | Self::GrowthRayPhysicalFull
+            | Self::RelativePeriodPhysicalFull => LcJointPortableAssurance::PhysicalFull,
+            Self::WindowGap | Self::RelativePeriodRecurringGap => {
+                LcJointPortableAssurance::OuterGap
+            }
+        }
+    }
+
+    /// Classify the independent request after its exact claim has passed.
+    const fn authenticated(request: LcJointVerdictRequest<'_>) -> Self {
+        use LcJointUnionScope::{Outer, Physical};
+        use LcJointVerdictRequest::{GrowthRay, RelativePeriod, Window};
+
+        match request {
+            Window(_, LcJointWindowClaim::Full(Outer)) => Self::WindowOuterFull,
+            Window(_, LcJointWindowClaim::Full(Physical)) => Self::WindowPhysicalFull,
+            Window(_, LcJointWindowClaim::Gap(_)) => Self::WindowGap,
+            GrowthRay(_, Outer) => Self::GrowthRayOuterFull,
+            GrowthRay(_, Physical) => Self::GrowthRayPhysicalFull,
+            RelativePeriod(_, LcJointRelativeClaim::Full(Outer)) => Self::RelativePeriodOuterFull,
+            RelativePeriod(_, LcJointRelativeClaim::Full(Physical)) => {
+                Self::RelativePeriodPhysicalFull
+            }
+            RelativePeriod(_, LcJointRelativeClaim::RecurringGap(_)) => {
+                Self::RelativePeriodRecurringGap
+            }
+        }
+    }
+}
+
 /// Checked portable evidence tied to one receiving inventory and original clock.
 ///
 /// A recurring gap implies an infinite eventual physical horizon if the original
@@ -86,11 +205,19 @@ impl<'a> LcJointVerdictRequest<'a> {
 pub struct LcJointPortableVerdict<'a> {
     /// Physical authority retained independently of the transport.
     frame: Coordinate<'a>,
+    /// Conclusion authenticated alongside the graph receipt.
+    conclusion: LcJointPortableConclusion,
     /// Graph-owned canonical judgment.
     receipt: FutureUnionVerdictReceipt,
 }
 
 impl<'a> LcJointPortableVerdict<'a> {
+    /// Read the checked claim in constant time without decoding the export.
+    #[must_use]
+    pub const fn conclusion(&self) -> LcJointPortableConclusion {
+        self.conclusion
+    }
+
     /// Authenticated complete inventory.
     #[must_use]
     pub const fn inventory(&self) -> &'a LcJointFiniteUnion {
@@ -208,6 +335,10 @@ impl LcJointFiniteUnion {
                 }
             },
         )?;
-        Ok(LcJointPortableVerdict { frame, receipt })
+        Ok(LcJointPortableVerdict {
+            frame,
+            receipt,
+            conclusion: LcJointPortableConclusion::authenticated(request),
+        })
     }
 }

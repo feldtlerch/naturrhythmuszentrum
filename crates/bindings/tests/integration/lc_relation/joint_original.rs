@@ -3603,6 +3603,113 @@ fn portable_attempt(
     Ok((result, budget.usage().work))
 }
 
+/// Receiving proposals determine the typed conclusion only after canonical agreement.
+/// ´test:integration:portable-conclusions´
+#[test]
+fn portable_conclusions() -> TestResult {
+    use nrz_bindings::{
+        LcJointPortableAssurance as Assurance, LcJointPortableConclusion as Conclusion,
+        LcJointPortableRoute as Route, LcJointPortableScope as Scope,
+    };
+
+    let growth = UnionGrowthProposal {
+        window: verdict_window(true)?,
+        tail_leaf: 0,
+    };
+    let law = periodic_exclusion()?;
+    let gap = UnionGapSelector::Singleton(0);
+    let outer = LcJointUnionScope::Outer;
+    let physical = LcJointUnionScope::Physical;
+    let window = |scope| Portable::Window(&growth.window, LcJointWindowClaim::Full(scope));
+    let cases = [
+        (
+            window(outer),
+            Conclusion::WindowOuterFull,
+            Route::Window,
+            Scope::Window,
+            Assurance::OuterFull,
+        ),
+        (
+            window(physical),
+            Conclusion::WindowPhysicalFull,
+            Route::Window,
+            Scope::Window,
+            Assurance::PhysicalFull,
+        ),
+        (
+            Portable::GrowthRay(&growth, outer),
+            Conclusion::GrowthRayOuterFull,
+            Route::GrowthRay,
+            Scope::Ray,
+            Assurance::OuterFull,
+        ),
+        (
+            Portable::GrowthRay(&growth, physical),
+            Conclusion::GrowthRayPhysicalFull,
+            Route::GrowthRay,
+            Scope::Ray,
+            Assurance::PhysicalFull,
+        ),
+        (
+            Portable::Window(&law.fundamental, LcJointWindowClaim::Gap(gap)),
+            Conclusion::WindowGap,
+            Route::Window,
+            Scope::Window,
+            Assurance::OuterGap,
+        ),
+        (
+            Portable::RelativePeriod(&law, LcJointRelativeClaim::RecurringGap(gap)),
+            Conclusion::RelativePeriodRecurringGap,
+            Route::RelativePeriod,
+            Scope::Ray,
+            Assurance::OuterGap,
+        ),
+    ];
+    for (request, expected, route, scope, assurance) in cases {
+        let growing = assurance != Assurance::OuterGap;
+        let lifts = if growing { 2 } else { 0 };
+        let (mut owner, inventory) = verdict_fixture(growing, lifts)?;
+        let verdict = inventory.construct_verdict(&mut owner, request, &mut union_ledger()?)?;
+        let wire = verdict.export(&owner, &mut union_ledger()?)?;
+        let (mut receiver, local) = verdict_fixture(growing, lifts)?;
+        let mismatch = match request {
+            Portable::Window(_, LcJointWindowClaim::Full(LcJointUnionScope::Outer)) => {
+                window(physical)
+            }
+            Portable::Window(_, LcJointWindowClaim::Full(LcJointUnionScope::Physical)) => {
+                window(outer)
+            }
+            Portable::GrowthRay(_, _) => window(physical),
+            Portable::Window(_, LcJointWindowClaim::Gap(_)) => {
+                Portable::RelativePeriod(&law, LcJointRelativeClaim::RecurringGap(gap))
+            }
+            Portable::RelativePeriod(..) => {
+                Portable::Window(&law.fundamental, LcJointWindowClaim::Gap(gap))
+            }
+        };
+        let before = receiver.store().counts();
+        assert!(
+            local
+                .replay_verdict(&mut receiver, mismatch, &wire, &mut union_ledger()?)
+                .is_err()
+        );
+        assert_eq!(receiver.store().counts(), before);
+        // Fresh physical growth replay exceeds the ordinary fixture's 100 million Work.
+        let mut budget = Budget::new(Limits {
+            work: 110_000_000,
+            ..Limits::blind_cubic()
+        })?;
+        let replay = local.replay_verdict(&mut receiver, request, &wire, &mut budget)?;
+        for conclusion in [verdict.conclusion(), replay.conclusion()] {
+            assert_eq!(conclusion, expected);
+            assert_eq!(conclusion.route(), route);
+            assert_eq!(conclusion.scope(), scope);
+            assert_eq!(conclusion.assurance(), assurance);
+        }
+    }
+    Ok(())
+}
+
 /// Portable admission across three independently reconstructed inventory requests.
 /// ´test:integration:lc-joint-original-portable-admission´
 #[test]
@@ -3622,20 +3729,20 @@ fn portable_admission() -> TestResult {
         ),
     ];
     // Construct, authenticated export and fresh-store replay, each including prior spend.
-    assert_eq!(size_of::<nrz_bindings::LcJointPortableVerdict<'_>>(), 768);
+    assert_eq!(size_of::<nrz_bindings::LcJointPortableVerdict<'_>>(), 776);
     let pins = [
         [
-            (44_478_084, 690_283, 2_350_100),
+            (44_478_084, 690_291, 2_350_100),
             (151_726, 839_093, 151_626),
-            (72_476_082, 690_283, 2_350_100),
+            (72_476_082, 690_291, 2_350_100),
         ],
         [
-            (72_302_718, 690_299, 2_350_100),
+            (72_302_718, 690_307, 2_350_100),
             (151_734, 839_117, 151_634),
-            (100_300_716, 690_299, 2_350_100),
+            (100_300_716, 690_307, 2_350_100),
         ],
         [
-            (65_137_378, 481_549, 2_163_248),
+            (65_137_378, 481_557, 2_163_248),
             (88_762, 567_395, 88_662),
             (94_633_829, 497_614, 2_163_248),
         ],
