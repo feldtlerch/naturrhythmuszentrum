@@ -131,16 +131,16 @@ impl Heap {
         operand: &PhasorOperand<P>,
         budget: &mut Budget,
     ) -> Result<FrozenAxisPhaseInput<P>, DecisionSnapshotError> {
+        budget.work(1, AT)?;
         let bytes =
             u64::try_from(size_of::<FrozenAxisPhaseInput<P>>() + size_of::<PhasorInput<P>>())
                 .map_err(|_| HeapError::Capacity)?;
         budget.check(BudgetKind::StagedPayloadBytes, bytes, AT)?;
         budget.check(BudgetKind::OutputBytes, bytes, AT)?;
-        budget.work(bytes, AT)?;
         declaration
             .authenticate(operand.whole().adapter().representation(), budget)
             .map_err(|cause| DecisionSnapshotError::Association(Box::new(cause)))?;
-        charge_phasor_scan(operand, budget)?;
+        charge_phasor_scan(self.limits.group_extent, operand, budget)?;
         let (coordinates, coverage) = operand
             .axis_coordinates(self, budget)
             .map_err(|cause| DecisionSnapshotError::Phasor(Box::new(cause)))?;
@@ -167,7 +167,7 @@ impl Heap {
     ) -> Result<(), DecisionSnapshotError> {
         decision_inputs::check(self, frozen.scope, &frozen.operands, budget)?;
         if let Some(source) = &frozen.phasor {
-            charge_phasor_scan(&source.operand, budget)?;
+            charge_phasor_scan(self.limits.group_extent, &source.operand, budget)?;
             for copy in std::iter::once(source.operand.whole()).chain(source.operand.copies()) {
                 self.validate_reading(copy)
                     .map_err(|cause| DecisionSnapshotError::Phasor(Box::new(cause.into())))?;
@@ -177,85 +177,96 @@ impl Heap {
     }
 }
 
-/// Prepay bounded provenance accessors and immutable general-reading scans.
+/// Admit the selected closure once per capture or independent validation.
 fn charge_phasor_scan<P: Scalar>(
+    limit: u64,
     operand: &PhasorOperand<P>,
     budget: &mut Budget,
 ) -> Result<(), DecisionSnapshotError> {
-    budget.work(160, AT)?;
     let group = &operand.whole().group;
+    if group.complete_extent > limit {
+        return Err(HeapError::Capacity.into());
+    }
+    let mut work = 0_u64;
     for group in std::iter::once(group).chain(group.antecedents.iter().map(|source| &source.group))
     {
-        group_scan(group, budget)?;
+        group_scan(group, &mut work)?;
     }
+    let before = budget.usage().work;
+    let paid = budget.with_work_phase("matrix.axis_phase", "phasor inventory", |ledger| {
+        ledger.work(work, AT)
+    });
+    tracing::event!(name: "nrz.layout", target: "nrz::work", tracing::Level::TRACE,
+        family = "matrix.axis_phase", operation = "phasor inventory",
+        tariff_revision = 1_u64, phase = "measure", action = "group-header",
+        count = group.antecedents.len() + 1, unit = "groups",
+        interval_start = before, interval_end = budget.usage().work,
+        outcome = if paid.is_ok() { "accepted" } else { "refused" },
+        complete = true, loss = false);
+    paid?;
     Ok(())
 }
 
-/// Validation scans companions and may search every target's original reading; prepay that bound.
-fn group_scan(
-    group: &crate::binding::live::Group,
-    budget: &mut Budget,
-) -> Result<(), DecisionSnapshotError> {
-    let mut largest = 1;
-    let mut targets = 0_u64;
-    let mut entries = count(group.coverage.entries().len())?
-        .checked_add(count(group.states.len())?)
-        .and_then(|size| size.checked_add(count(group.native.len()).ok()?))
-        .ok_or(HeapError::Capacity)?;
+/// Add logical slots without exposing a partial debit on overflow.
+fn add(work: &mut u64, slots: usize) -> Result<(), HeapError> {
+    *work = work.checked_add(count(slots)?).ok_or(HeapError::Capacity)?;
+    Ok(())
+}
+
+/// Count each group occurrence, including repeated sources. Admission bounds comparison effort.
+fn group_scan(group: &crate::binding::live::Group, work: &mut u64) -> Result<(), HeapError> {
+    add(work, 1)?;
+    add(work, group.coverage.entries().len())?;
+    add(work, group.coverage.readings().len())?;
+    add(work, group.companions.len())?;
+    add(work, group.native.len())?;
+    add(work, group.copies.len())?;
     for adapter in group.coverage.readings() {
-        budget.work(1, AT)?;
-        largest = largest.max(reading_cost(adapter.reading())?);
+        reading_cost(adapter.reading(), work)?;
     }
     for companion in &group.companions {
-        budget.work(1, AT)?;
-        entries = entries
-            .checked_add(count(companion.entries().len())?)
-            .ok_or(HeapError::Capacity)?;
+        add(work, companion.entries().len())?;
+        add(work, companion.targets().len())?;
         for target in companion.targets() {
-            budget.work(1, AT)?;
-            targets = targets.checked_add(1).ok_or(HeapError::Capacity)?;
-            largest = largest.max(reading_cost(target.reading())?);
+            reading_cost(target.reading(), work)?;
         }
     }
     for copy in &group.copies {
-        budget.work(1, AT)?;
-        entries = entries
-            .checked_add(count(copy.entries().len())?)
-            .and_then(|size| size.checked_add(count(copy.parameters().len()).ok()?))
-            .ok_or(HeapError::Capacity)?;
+        add(work, copy.entries().len())?;
+        add(work, copy.parameters().len())?;
     }
-    let comparisons = count(group.coverage.readings().len())?
-        .checked_add(1)
-        .and_then(|size| size.checked_mul(targets))
-        .and_then(|size| size.checked_mul(largest))
-        .and_then(|size| size.checked_mul(2))
-        .ok_or(HeapError::Capacity)?;
-    let work = entries
-        .checked_add(comparisons)
-        .and_then(|size| size.checked_add(1))
-        .and_then(|size| size.checked_mul(5))
-        .ok_or(HeapError::Capacity)?;
-    budget.work(work, AT)?;
     Ok(())
 }
 
-/// Match the existing exact reading-identity accounting units without traversing numerical values.
-fn reading_cost(reading: &nrz_bindings::readings::PhysicalReading) -> Result<u64, HeapError> {
-    [
+/// Count logical reading identity slots without traversing numerical values.
+fn reading_cost(
+    reading: &nrz_bindings::readings::PhysicalReading,
+    work: &mut u64,
+) -> Result<(), HeapError> {
+    for slots in [
         reading.entries().len(),
         reading.family().entries().len(),
         reading.family().original_entries().len(),
         reading.selection().indices().len(),
         reading.map().coefficients().len(),
         reading.map().offsets().len(),
-    ]
-    .into_iter()
-    .try_fold(1_u64, |sum, value| {
-        sum.checked_add(count(value)?).ok_or(HeapError::Capacity)
-    })
+    ] {
+        add(work, slots)?;
+    }
+    Ok(())
 }
 
 /// Native counts never truncate into a smaller declared allowance.
 fn count(value: usize) -> Result<u64, HeapError> {
     u64::try_from(value).map_err(|_| HeapError::Capacity)
+}
+
+/// A count beyond the ledger range refuses before any prefix can be charged.
+/// ´test:unit:axis-phase-inventory-overflow´
+#[cfg(test)]
+#[test]
+fn axis_phase_inventory_overflow() {
+    let mut total = u64::MAX - 1;
+    assert!(matches!(add(&mut total, 2), Err(HeapError::Capacity)));
+    assert_eq!(total, u64::MAX - 1);
 }

@@ -108,6 +108,8 @@ impl<P: Scalar + 'static> BlockCase<P> {
 /// ´test:integration:lc-axis-phase-phasor-provenance-locality´
 #[test]
 fn lc_axis_phase_phasor_provenance_locality() -> TestResult {
+    inventory::<f32>()?;
+    inventory::<f64>()?;
     let mut baseline = None;
     let mut usages = Vec::new();
     for unrelated in [0, 8] {
@@ -140,7 +142,7 @@ fn lc_axis_phase_phasor_provenance_locality() -> TestResult {
         } else {
             baseline = Some(exact);
         }
-        for (limit, accepted) in [(exact, true), (39524, false)] {
+        for (limit, accepted) in [(exact, true), (exact - 1, false)] {
             let mut budget = Budget::new(nrz_bindings::Limits {
                 work: limit,
                 ..nrz_bindings::Limits::default()
@@ -165,7 +167,86 @@ fn lc_axis_phase_phasor_provenance_locality() -> TestResult {
     }
     assert_eq!(usages[1].work() - usages[0].work(), 8 * 3);
     assert_eq!(usages[1].records() - usages[0].records(), 8 * 2);
-    assert_eq!(baseline, Some(39525));
+    assert_eq!(baseline, Some(474));
+    Ok(())
+}
+
+/// One source, eight cells, two blocks and eight projections, two radii per cell,
+/// two discrepancies and six identity lengths per block or scalar projection.
+fn inventory<P: Scalar + 'static>() -> TestResult {
+    use nrz_bindings::{Limits, readings::algebra::Location};
+    let case = BlockCase::<P>::new(1000, -75, "0.25", true)?;
+    let heap = &case.physical.heap;
+    let freeze = |budget: &mut Budget| {
+        heap.freeze_phasor_axis_phase_input(&case.declaration, &case.operand, budget)
+    };
+    let frozen = freeze(&mut ledger()?)?;
+    let seen = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let mut observed = ledger()?;
+    crate::observer_dispatch::with_observer(
+        InventoryObserver(std::sync::Arc::clone(&seen)),
+        || {
+            tracing::callsite::rebuild_interest_cache();
+            heap.check_axis_phase_input(&frozen, &mut observed)
+        },
+    )?;
+    assert!(seen.load(std::sync::atomic::Ordering::Relaxed));
+    let bytes = frozen.retained_payload_bytes();
+    for (stage, output) in [(bytes - 1, bytes), (bytes, bytes - 1)] {
+        let mut budget = Budget::new(Limits {
+            work: 1,
+            staged_payload_bytes: stage,
+            output_bytes: output,
+            ..Limits::default()
+        })?;
+        let Err(DecisionSnapshotError::Resources(fault)) = freeze(&mut budget) else {
+            return Err("expected snapshot byte refusal".into());
+        };
+        let expected = if stage < bytes {
+            BudgetKind::StagedPayloadBytes
+        } else {
+            BudgetKind::OutputBytes
+        };
+        assert!(matches!(fault.kind, FaultKind::Exhausted { budget, .. } if budget == expected));
+        assert_eq!(budget.usage().work, 1);
+    }
+    let block = 4 + 4 + 1 + 4 + 4 + 4;
+    let projection = 1 + 4 + 1 + 1 + 1 + 1;
+    let identity = 2 * block + (8 + 16) * projection;
+    let remainder = 1 + (8 + 10) + (16 + 16) + 16 + 2 * (1 + 2 + 2) + identity;
+    assert_eq!(observed.usage().work, remainder + 1);
+    let mut child = ledger()?;
+    case.declaration
+        .authenticate(case.operand.whole().adapter().representation(), &mut child)?;
+    let prefix = 1 + child.usage().work;
+    for (limit, spent) in [
+        (0, 0),
+        (1, 1),
+        (prefix + remainder - 1, prefix),
+        (prefix + remainder, prefix + remainder),
+    ] {
+        let mut budget = Budget::new(Limits {
+            work: limit,
+            ..Limits::default()
+        })?;
+        assert!(freeze(&mut budget).is_err());
+        assert_eq!(budget.usage().work, spent);
+    }
+    for available in [0, 1, remainder, remainder + 1] {
+        let mut budget = Budget::new(Limits {
+            work: 17 + available,
+            ..Limits::default()
+        })?;
+        budget.work(17, Location::new("earlier axis work"))?;
+        let result = heap.check_axis_phase_input(&frozen, &mut budget);
+        assert_eq!(result.is_ok(), available > remainder);
+        let spent = if result.is_ok() {
+            available
+        } else {
+            available.min(1)
+        };
+        assert_eq!(budget.usage().work, 17 + spent);
+    }
     Ok(())
 }
 
@@ -445,4 +526,61 @@ fn independent<P: Scalar + 'static>() -> TestResult {
             .is_ok()
     );
     Ok(())
+}
+
+/// Inspect the selected group traversal without recording its multiplicity.
+struct InventoryObserver(std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+impl tracing::Subscriber for InventoryObserver {
+    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+        true
+    }
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
+    fn event(&self, event: &tracing::Event<'_>) {
+        if event.metadata().name() == "nrz.layout" {
+            let mut fields = InventoryFields::default();
+            event.record(&mut fields);
+            if fields.operation {
+                assert!(fields.family && fields.groups);
+                assert_eq!(fields.complete, Some(true));
+                assert_eq!(fields.loss, Some(false));
+                self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+    }
+}
+
+/// Check the identity, unit and integrity of the observed visit.
+#[derive(Default)]
+struct InventoryFields {
+    family: bool,
+    operation: bool,
+    groups: bool,
+    complete: Option<bool>,
+    loss: Option<bool>,
+}
+
+impl tracing::field::Visit for InventoryFields {
+    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+        match field.name() {
+            "family" => self.family = value == "matrix.axis_phase",
+            "operation" => self.operation = value == "phasor inventory",
+            "unit" => self.groups = value == "groups",
+            _ => {}
+        }
+    }
+    fn record_bool(&mut self, field: &tracing::field::Field, value: bool) {
+        match field.name() {
+            "complete" => self.complete = Some(value),
+            "loss" => self.loss = Some(value),
+            _ => {}
+        }
+    }
+    fn record_debug(&mut self, _: &tracing::field::Field, _: &dyn std::fmt::Debug) {}
 }
