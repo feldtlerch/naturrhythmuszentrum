@@ -242,6 +242,8 @@ fn inventory<'a>(bytes: &'a [u8], budget: &mut Budget) -> Result<&'a [u8], Fault
 impl Cas {
     /// Construct a checked portable verdict from local authenticated evidence.
     ///
+    /// Include concurrent caller-owned result storage in publication admission via `wrapper_output_bytes`.
+    ///
     /// # Errors
     /// Refuses inconsistent requests, invalid evidence and resource exhaustion.
     pub fn construct_lc_future_union_verdict(
@@ -249,11 +251,19 @@ impl Cas {
         receipt: &Receipt,
         expected: &ExpectedUnionRequest,
         request: UnionVerdictRequest<'_>,
+        wrapper_output_bytes: u64,
         budget: &mut Budget,
     ) -> Result<FutureUnionVerdictReceipt, Fault> {
         observe("construct portable verdict", budget, |budget, visited| {
             let verdict = self.transaction(budget, |cas, budget| {
-                cas.publish_verdict(receipt, expected, request, None, budget)
+                cas.publish_verdict(
+                    receipt,
+                    expected,
+                    request,
+                    None,
+                    wrapper_output_bytes,
+                    budget,
+                )
             })?;
             *visited = 1;
             Ok(verdict)
@@ -290,6 +300,7 @@ impl Cas {
     }
 
     /// Replay the inventory and compare canonical evidence in the receiving store.
+    /// Reserve `wrapper_output_bytes` alongside the published judgment.
     /// Physical requests supply receiving-store checked Lifts in reached leaf order.
     ///
     /// # Errors
@@ -299,6 +310,7 @@ impl Cas {
         expected: &ExpectedUnionRequest,
         request: UnionVerdictRequest<'_>,
         wire: &[u8],
+        wrapper_output_bytes: u64,
         budget: &mut Budget,
     ) -> Result<FutureUnionVerdictReceipt, Fault> {
         observe("replay portable verdict", budget, |budget, visited| {
@@ -307,7 +319,14 @@ impl Cas {
             *visited = 1;
             self.transaction(budget, |cas, budget| {
                 let receipt = cas.check_lc_future_union(expected, child, budget)?;
-                cas.publish_verdict(&receipt, expected, request, Some(wire), budget)
+                cas.publish_verdict(
+                    &receipt,
+                    expected,
+                    request,
+                    Some(wire),
+                    wrapper_output_bytes,
+                    budget,
+                )
             })
         })
     }
@@ -319,6 +338,7 @@ impl Cas {
         expected: &ExpectedUnionRequest,
         request: UnionVerdictRequest<'_>,
         candidate: Option<&[u8]>,
+        wrapper_output_bytes: u64,
         budget: &mut Budget,
     ) -> Result<FutureUnionVerdictReceipt, Fault> {
         budget.work(1, AT)?;
@@ -355,6 +375,7 @@ impl Cas {
                                     &wire,
                                     receipt.judgment(),
                                     request.lifts(),
+                                    wrapper_output_bytes,
                                     budget,
                                 )
                             })?;

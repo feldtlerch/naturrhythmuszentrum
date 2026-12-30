@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Complete finite outer inventory from retained plain-timing branch proofs.
 
+mod portable;
 mod verdict;
+pub use portable::{LcJointPortableVerdict, LcJointVerdictRequest};
 pub use verdict::{
     LcJointGrowthVerdict, LcJointRelativeClaim, LcJointRelativeOutcome, LcJointRelativeVerdict,
     LcJointUnionScope, LcJointWindowClaim, LcJointWindowVerdict,

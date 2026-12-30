@@ -50,11 +50,11 @@ pub enum LcJointRelativeOutcome<'a> {
 
 /// Original inventory and coherent elapsed-time authority.
 #[derive(Debug)]
-struct Coordinate<'a> {
+pub(super) struct Coordinate<'a> {
     /// Borrowed allocation and authenticated graph context.
-    inventory: &'a LcJointFiniteUnion,
+    pub(super) inventory: &'a LcJointFiniteUnion,
     /// Checked duration difference for this original.
-    descriptor: Descriptor,
+    pub(super) descriptor: Descriptor,
 }
 
 /// Closed finite coverage or exclusion for one authenticated source.
@@ -241,13 +241,13 @@ fn relative_bytes(value: &CheckedRelativeRay) -> u64 {
 
 impl LcJointFiniteUnion {
     /// Authenticate before inspecting the requested assurance and retain all scratch across replay.
-    fn verify<'a, T>(
+    pub(super) fn verify<'a, T>(
         &'a self,
         original: &mut LcJointOriginal,
         operation: &'static str,
         physical: bool,
         budget: &mut Budget,
-        extent: impl FnOnce(&T) -> u64,
+        extent: Option<fn(&T) -> u64>,
         check: impl FnOnce(&mut nrz_cas::Cas, &[Handle], &mut Budget) -> Result<T, Fault>,
     ) -> Result<(Coordinate<'a>, T), LcJointOriginalError> {
         let mut visited = 0_u64;
@@ -279,13 +279,15 @@ impl LcJointFiniteUnion {
                     Ok(value)
                 },
             )?;
-            budget.check(
-                BudgetKind::OutputBytes,
-                (size_of::<Coordinate<'_>>() as u64)
-                    .saturating_add(2_048)
-                    .saturating_add(extent(&evidence)),
-                AT,
-            )?;
+            if let Some(extent) = extent {
+                budget.check(
+                    BudgetKind::OutputBytes,
+                    (size_of::<Coordinate<'_>>() as u64)
+                        .saturating_add(2_048)
+                        .saturating_add(extent(&evidence)),
+                    AT,
+                )?;
+            }
             Ok((
                 Coordinate {
                     inventory: self,
@@ -294,21 +296,7 @@ impl LcJointFiniteUnion {
                 evidence,
             ))
         })();
-        tracing::event!(
-            name: "nrz.layout",
-            target: "nrz::work",
-            tracing::Level::TRACE,
-            family = "bindings.lc-joint-finite-union",
-            operation = operation,
-            tariff_revision = 1_u64,
-            phase = "check",
-            action = "record-visit",
-            count = visited,
-            unit = "records",
-            outcome = if result.is_ok() { "completed" } else { "refused" },
-            complete = true,
-            loss = false
-        );
+        observe(operation, visited, result.is_ok());
         result
     }
 
@@ -328,7 +316,7 @@ impl LcJointFiniteUnion {
             "check union window",
             matches!(claim, LcJointWindowClaim::Full(LcJointUnionScope::Physical)),
             budget,
-            window_bytes,
+            Some(window_bytes),
             |cas, lifts, ledger| {
                 let requested = match claim {
                     LcJointWindowClaim::Full(LcJointUnionScope::Outer) => {
@@ -367,7 +355,7 @@ impl LcJointFiniteUnion {
             "check union growth ray",
             matches!(claim, LcJointUnionScope::Physical),
             budget,
-            growth_bytes,
+            Some(growth_bytes),
             |cas, lifts, ledger| {
                 let requested = match claim {
                     LcJointUnionScope::Outer => UnionGrowthClaim::OuterFullRay,
@@ -404,7 +392,7 @@ impl LcJointFiniteUnion {
                 LcJointRelativeClaim::Full(LcJointUnionScope::Physical)
             ),
             budget,
-            relative_bytes,
+            Some(relative_bytes),
             |cas, lifts, ledger| {
                 let requested = match claim {
                     LcJointRelativeClaim::Full(LcJointUnionScope::Outer) => {
@@ -428,4 +416,23 @@ impl LcJointFiniteUnion {
         )?;
         Ok(LcJointRelativeVerdict { frame, evidence })
     }
+}
+
+/// Report the inspected prefix once, including refusal.
+pub(super) fn observe(operation: &'static str, visited: u64, completed: bool) {
+    tracing::event!(
+        name: "nrz.layout",
+        target: "nrz::work",
+        tracing::Level::TRACE,
+        family = "bindings.lc-joint-finite-union",
+        operation = operation,
+        tariff_revision = 1_u64,
+        phase = "check",
+        action = "record-visit",
+        count = visited,
+        unit = "records",
+        outcome = if completed { "completed" } else { "refused" },
+        complete = true,
+        loss = false
+    );
 }

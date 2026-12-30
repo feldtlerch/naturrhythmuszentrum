@@ -86,6 +86,7 @@ impl Cas {
         wire: &[u8],
         inventory: &Handle,
         lifts: &[Handle],
+        wrapper_output_bytes: u64,
         budget: &mut Budget,
     ) -> Result<Handle, Fault> {
         let count = lifts.len().checked_add(2).ok_or_else(invalid)?;
@@ -96,7 +97,8 @@ impl Cas {
             + 2;
         budget.check(
             BudgetKind::OutputBytes,
-            self.lc_future_union_output_bytes(bytes),
+            self.lc_future_union_output_bytes(bytes)
+                .saturating_add(wrapper_output_bytes),
             AT,
         )?;
         self.judgment_reservation(self.state.judgment_bytes, budget, AT)?;

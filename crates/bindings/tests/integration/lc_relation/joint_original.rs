@@ -3030,7 +3030,9 @@ impl tracing::Subscriber for FiniteLayoutObserver {
         let mut fields = FiniteFields(std::collections::BTreeMap::new());
         event.record(&mut fields);
         if fields.0.get("operation").is_some_and(|value| {
-            value.contains("construct finite union") || value.contains("check union ")
+            value.contains("construct finite union")
+                || value.contains("check union ")
+                || value.ends_with(" union verdict")
         }) && let Ok(mut seen) = self.0.lock()
         {
             seen.push(fields.0);
@@ -3120,12 +3122,22 @@ fn verdict_fixture(
     growing: bool,
     lifts: usize,
 ) -> TestResult<(LcJointOriginal, LcJointFiniteUnion)> {
+    verdict_with_identity(growing, lifts, "verdict epoch", "6")
+}
+
+/// Keep the numerical width and the source identity independently variable.
+fn verdict_with_identity(
+    growing: bool,
+    lifts: usize,
+    epoch: &str,
+    phase: &str,
+) -> TestResult<(LcJointOriginal, LcJointFiniteUnion)> {
     let source = if growing {
         let first_observation = 0;
         let second_observation = 1;
         let rows = vec![
             input(Q::Rate, Some(number("1")?), Some(number("5")?))?,
-            input(Q::InitialPhase, Some(number("0")?), Some(number("6")?))?,
+            input(Q::InitialPhase, Some(number("0")?), Some(number(phase)?))?,
             input(Q::Time(0), Some(number("0")?), Some(number("0")?))?,
             input(Q::Time(1), Some(number("0")?), Some(number("0")?))?,
             input(
@@ -3139,7 +3151,7 @@ fn verdict_fixture(
                 Some(number("1")?),
             )?,
         ];
-        let relation = LcRelation::new("verdict epoch".into(), 2, rows, &mut joint_ledger()?)?;
+        let relation = LcRelation::new(epoch.into(), 2, rows, &mut joint_ledger()?)?;
         LcSampleTimes::new(
             relation,
             vec![Rational::zero(), Rational::zero()],
@@ -3545,5 +3557,266 @@ fn assert_verdict_layout(observer: &FiniteLayoutObserver, operation: &str) -> Te
             && fields.contains_key("tariff_revision")));
     }
     drop(seen);
+    Ok(())
+}
+
+use nrz_bindings::LcJointVerdictRequest as Portable;
+
+/// One attempt uses a fresh receiving graph so admitted judgments never subsidize retry.
+fn portable_attempt(
+    request: Portable<'_>,
+    route: usize,
+    wire: &[u8],
+    limits: Limits,
+) -> TestResult<(Result<(), LcJointOriginalError>, u64)> {
+    let growing = !matches!(request, Portable::RelativePeriod(..));
+    let (mut original, inventory) = verdict_fixture(growing, if growing { 2 } else { 0 })?;
+    let mut budget = Budget::new(limits)?;
+    budget.work(17, Location::new("prior portable work"))?;
+    let before = original.store().counts();
+    let result = match route {
+        0 => inventory
+            .construct_verdict(&mut original, request, &mut budget)
+            .map(drop),
+        1 => inventory
+            .construct_verdict(&mut original, request, &mut union_ledger()?)?
+            .export(&original, &mut budget)
+            .map(|bytes| assert_eq!(bytes, wire)),
+        _ => inventory
+            .replay_verdict(&mut original, request, wire, &mut budget)
+            .map(|receipt| {
+                assert!(std::ptr::eq(receipt.inventory(), &raw const inventory));
+                assert_eq!(receipt.coordinate(), LcHorizonCoordinate::ActualTime);
+                assert_eq!(
+                    receipt.source().relation().epoch(),
+                    if growing {
+                        "verdict epoch"
+                    } else {
+                        "union epoch"
+                    }
+                );
+            }),
+    };
+    if result.is_err() && route != 1 {
+        assert_eq!(original.store().counts(), before);
+    }
+    Ok((result, budget.usage().work))
+}
+
+/// Portable admission across three independently reconstructed inventory requests.
+/// ´test:integration:lc-joint-original-portable-admission´
+#[test]
+fn portable_admission() -> TestResult {
+    let growth = UnionGrowthProposal {
+        window: verdict_window(true)?,
+        tail_leaf: 0,
+    };
+    let law = periodic_exclusion()?;
+    let physical = LcJointUnionScope::Physical;
+    let requests = [
+        Portable::Window(&growth.window, LcJointWindowClaim::Full(physical)),
+        Portable::GrowthRay(&growth, physical),
+        Portable::RelativePeriod(
+            &law,
+            LcJointRelativeClaim::RecurringGap(UnionGapSelector::Singleton(0)),
+        ),
+    ];
+    // Construct, authenticated export and fresh-store replay, each including prior spend.
+    assert_eq!(size_of::<nrz_bindings::LcJointPortableVerdict<'_>>(), 768);
+    let pins = [
+        [
+            (44_478_084, 690_283, 2_350_100),
+            (151_726, 839_093, 151_626),
+            (72_476_082, 690_283, 2_350_100),
+        ],
+        [
+            (72_302_718, 690_299, 2_350_100),
+            (151_734, 839_117, 151_634),
+            (100_300_716, 690_299, 2_350_100),
+        ],
+        [
+            (65_137_378, 481_549, 2_163_248),
+            (88_762, 567_395, 88_662),
+            (94_633_829, 497_614, 2_163_248),
+        ],
+    ];
+    for (index, request) in requests.into_iter().enumerate() {
+        let (mut owner, inventory) = verdict_fixture(index != 2, if index == 2 { 0 } else { 2 })?;
+        let receipt = inventory.construct_verdict(&mut owner, request, &mut union_ledger()?)?;
+        assert_eq!(receipt.descriptor(), &Q::NaturalTime.descriptor()?);
+        assert_eq!(receipt.descriptor().role(), Role::Difference);
+        let wire = receipt.export(&owner, &mut union_ledger()?)?;
+        for (route, (work, output_bytes, staged_payload_bytes)) in
+            pins[index].into_iter().enumerate()
+        {
+            let exact = Limits {
+                work,
+                output_bytes,
+                staged_payload_bytes,
+                ..Limits::blind_cubic()
+            };
+            let attempt = |limits| portable_attempt(request, route, &wire, limits);
+            let (result, spent) = attempt(exact.clone())?;
+            result?;
+            assert_eq!(spent, work);
+            let observer = FiniteLayoutObserver::default();
+            crate::observer_dispatch::with_observer(observer.clone(), || -> TestResult {
+                let (checked, usage) = attempt(exact.clone())?;
+                checked?;
+                assert_eq!(usage, spent);
+                for kind in [
+                    BudgetKind::Work,
+                    BudgetKind::OutputBytes,
+                    BudgetKind::StagedPayloadBytes,
+                ] {
+                    let mut below = exact.clone();
+                    match kind {
+                        BudgetKind::Work => below.work -= 1,
+                        BudgetKind::OutputBytes => below.output_bytes -= 1,
+                        _ => below.staged_payload_bytes -= 1,
+                    }
+                    let (refusal, prefix) = attempt(below)?;
+                    assert_eq!(
+                        exhaustion(&refusal.expect_err("one below portable admission")),
+                        Some(kind)
+                    );
+                    assert!(prefix > 17);
+                }
+                Ok(())
+            })?;
+            assert_verdict_layout(
+                &observer,
+                [
+                    "construct union verdict",
+                    "export union verdict",
+                    "replay union verdict",
+                ][route],
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// Use the same allocation with a different declaration in the receiving graph.
+fn portable_identity_refusals(
+    source: &LcSampleTimes,
+    inventory: &LcJointFiniteUnion,
+    request: Portable<'_>,
+    wire: &[u8],
+) -> TestResult {
+    for stale_version in [true, false] {
+        let mut declaration = self::request(source)?;
+        declaration.reference = rational("2")?;
+        declaration.turn_domains = &[[0, 0], [0, 1]];
+        if stale_version {
+            declaration.source_versions = &[1, 2, 3, 4, 5, 7];
+        } else {
+            declaration.turn_domains = &[[0, 0], [0, 2]];
+        }
+        let mut changed = LcJointOriginal::new(declaration, &mut union_ledger()?)?;
+        let prior = changed.store().counts();
+        assert!(
+            inventory
+                .check_owner(&changed, &mut union_ledger()?)
+                .is_err()
+        );
+        assert!(
+            inventory
+                .replay_verdict(&mut changed, request, wire, &mut union_ledger()?)
+                .is_err()
+        );
+        assert_eq!(changed.store().counts(), prior);
+    }
+    Ok(())
+}
+
+/// Foreign stores cannot authorize local export. Late canonical mismatch rolls back.
+/// ´test:integration:lc-joint-original-portable-refusals´
+#[test]
+fn portable_refusals() -> TestResult {
+    let (mut owner, inventory) = verdict_fixture(true, 2)?;
+    let (mut receiver, local) = verdict_fixture(true, 2)?;
+    let proposal = verdict_window(true)?;
+    let physical = LcJointWindowClaim::Full(LcJointUnionScope::Physical);
+    let request = Portable::Window(&proposal, physical);
+    let receipt = inventory.construct_verdict(&mut owner, request, &mut union_ledger()?)?;
+    assert!(receipt.export(&receiver, &mut union_ledger()?).is_err());
+    let wire = receipt.export(&owner, &mut union_ledger()?)?;
+    assert!(wire.starts_with(b"NRZLFUV1"));
+    assert!(
+        inventory
+            .replay_verdict(&mut receiver, request, &wire, &mut union_ledger()?)
+            .is_err()
+    );
+    for (epoch, phase) in [("later epoch", "6"), ("verdict epoch", "59/10")] {
+        let (mut changed, other) = verdict_with_identity(true, 2, epoch, phase)?;
+        let prior = changed.store().counts();
+        assert!(
+            other
+                .replay_verdict(&mut changed, request, &wire, &mut union_ledger()?)
+                .is_err()
+        );
+        assert_eq!(changed.store().counts(), prior);
+    }
+    portable_identity_refusals(receipt.source(), &inventory, request, &wire)?;
+    let (mut partial, missing) = verdict_fixture(true, 1)?;
+    let prefix = partial.store().counts();
+    assert!(matches!(
+        missing.replay_verdict(&mut partial, request, &wire, &mut union_ledger()?),
+        Err(LcJointOriginalError::Mismatch)
+    ));
+    assert_eq!(partial.store().counts(), prefix);
+    let before = receiver.store().counts();
+    let prior = local.certificate(&receiver, &mut union_ledger()?)?;
+    let mut reversed = wire.clone();
+    // Two distinct five-byte Lift references finish the counted dependency frame.
+    let proof = 16 + usize::try_from(u64::from_le_bytes(wire[8..16].try_into()?))?;
+    let end = proof + 4 + usize::try_from(u32::from_le_bytes(wire[proof..proof + 4].try_into()?))?;
+    let (left, right) = reversed[..end].split_at_mut(end - 5);
+    left[end - 10..].swap_with_slice(right);
+    assert_ne!(wire, reversed);
+    let mut late = wire.clone();
+    *late.last_mut().ok_or("missing conclusion")? ^= 1;
+    let mut trailing = wire.clone();
+    trailing.push(0);
+    let mut substituted = wire.clone();
+    substituted[16] ^= 1;
+    for bytes in [
+        &wire[..7],
+        &wire[..wire.len() - 1],
+        &substituted,
+        &reversed,
+        &trailing,
+        &late,
+    ] {
+        let mut budget = union_ledger()?;
+        assert!(
+            local
+                .replay_verdict(&mut receiver, request, bytes, &mut budget)
+                .is_err()
+        );
+        assert!(budget.usage().work > 0);
+        assert_eq!(receiver.store().counts(), before);
+    }
+    let mut changed = verdict_window(true)?;
+    changed.max_copies += 1;
+    for other in [
+        Portable::Window(&changed, physical),
+        Portable::Window(
+            &proposal,
+            LcJointWindowClaim::Full(LcJointUnionScope::Outer),
+        ),
+    ] {
+        assert!(
+            local
+                .replay_verdict(&mut receiver, other, &wire, &mut union_ledger()?)
+                .is_err()
+        );
+        assert_eq!(receiver.store().counts(), before);
+    }
+    assert_eq!(local.certificate(&receiver, &mut union_ledger()?)?, prior);
+    let retry = local.replay_verdict(&mut receiver, request, &wire, &mut union_ledger()?)?;
+    assert_eq!(retry.export(&receiver, &mut union_ledger()?)?, wire);
+    assert_eq!(receipt.export(&owner, &mut union_ledger()?)?, wire);
     Ok(())
 }

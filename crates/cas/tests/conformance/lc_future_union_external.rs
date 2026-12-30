@@ -1927,6 +1927,7 @@ fn external_clipped_union_constructs_and_replays() -> TestResult {
         &receipt,
         &built.expected,
         physical(&built.lifts),
+        0,
         &mut budget()?,
     )?;
     let physical_ray = UnionVerdictRequest::GrowthRay(
@@ -1939,6 +1940,7 @@ fn external_clipped_union_constructs_and_replays() -> TestResult {
         &receipt,
         &built.expected,
         physical_ray,
+        0,
         &mut budget()?,
     )?;
     let lifted_bytes = sender.export_lc_future_union_verdict(&lifted, &mut budget()?)?;
@@ -1951,6 +1953,7 @@ fn external_clipped_union_constructs_and_replays() -> TestResult {
             },
         ),
         &lifted_bytes,
+        0,
         &mut budget()?,
     )?;
     let physical_bytes = sender.export_lc_future_union_verdict(&physical_parent, &mut budget()?)?;
@@ -1963,6 +1966,7 @@ fn external_clipped_union_constructs_and_replays() -> TestResult {
                     &independent.expected,
                     physical(wrong),
                     &physical_bytes,
+                    0,
                     &mut budget()?
                 )
                 .is_err()
@@ -1976,6 +1980,7 @@ fn external_clipped_union_constructs_and_replays() -> TestResult {
                 &independent.expected,
                 physical(&independent.lifts),
                 &changed,
+                0,
                 &mut budget()?
             )
             .is_err()
@@ -1984,6 +1989,7 @@ fn external_clipped_union_constructs_and_replays() -> TestResult {
         &independent.expected,
         physical(&independent.lifts),
         &physical_bytes,
+        0,
         &mut budget()?,
     )?;
     assert_eq!(
@@ -2679,10 +2685,15 @@ fn fixed_rate_union_gap_recurs() -> TestResult {
             witness: nrz_cas::enclosure::UnionGapSelector::Singleton(0),
         },
     );
-    let gap =
-        cas.construct_lc_future_union_verdict(&receipt, &built.expected, finite, &mut budget()?)?;
+    let gap = cas.construct_lc_future_union_verdict(
+        &receipt,
+        &built.expected,
+        finite,
+        0,
+        &mut budget()?,
+    )?;
     let bytes = cas.export_lc_future_union_verdict(&gap, &mut budget()?)?;
-    cas.check_lc_future_union_verdict(&built.expected, finite, &bytes, &mut budget()?)?;
+    cas.check_lc_future_union_verdict(&built.expected, finite, &bytes, 0, &mut budget()?)?;
     portable_controls(
         &mut cas,
         &receipt,
@@ -2853,7 +2864,7 @@ fn portable_boundary(
         store.retained_judgment_bytes(),
     );
     let ok = if operation == 2 {
-        match store.check_lc_future_union_verdict(&built.expected, request, bytes, &mut ledger) {
+        match store.check_lc_future_union_verdict(&built.expected, request, bytes, 0, &mut ledger) {
             Ok(verified) => {
                 assert_eq!(
                     store.export_lc_future_union_verdict(&verified, &mut budget()?)?,
@@ -2872,13 +2883,14 @@ fn portable_boundary(
                 store.retained_judgment_bytes(),
             );
             store
-                .construct_lc_future_union_verdict(&child, &built.expected, request, &mut ledger)
+                .construct_lc_future_union_verdict(&child, &built.expected, request, 0, &mut ledger)
                 .is_ok()
         } else {
             let parent = store.construct_lc_future_union_verdict(
                 &child,
                 &built.expected,
                 request,
+                0,
                 &mut budget()?,
             )?;
             prefix = (
@@ -2910,8 +2922,13 @@ fn portable_controls(
     built: &PreparedUnion,
     request: UnionVerdictRequest<'_>,
 ) -> TestResult {
-    let parent =
-        cas.construct_lc_future_union_verdict(receipt, &built.expected, request, &mut budget()?)?;
+    let parent = cas.construct_lc_future_union_verdict(
+        receipt,
+        &built.expected,
+        request,
+        0,
+        &mut budget()?,
+    )?;
     let wire = observed_verdict(cas, receipt, &built.expected, request, &parent)?;
     let mut fresh = Cas::new(Limits::blind_cubic())?;
     let other = prepare_union_with_selectors(
@@ -2927,7 +2944,7 @@ fn portable_controls(
     );
     assert!(
         fresh
-            .check_lc_future_union_verdict(&built.expected, request, &wire, &mut budget()?)
+            .check_lc_future_union_verdict(&built.expected, request, &wire, 0, &mut budget()?)
             .is_err()
     );
     let prefix = (
@@ -2951,7 +2968,13 @@ fn portable_controls(
         altered[offset] ^= 1;
         assert!(
             fresh
-                .check_lc_future_union_verdict(&other.expected, request, &altered, &mut budget()?)
+                .check_lc_future_union_verdict(
+                    &other.expected,
+                    request,
+                    &altered,
+                    0,
+                    &mut budget()?
+                )
                 .is_err()
         );
         assert_eq!(
@@ -2967,12 +2990,12 @@ fn portable_controls(
     for altered in [&wire[..wire.len() - 1], &trailing] {
         assert!(
             fresh
-                .check_lc_future_union_verdict(&other.expected, request, altered, &mut budget()?)
+                .check_lc_future_union_verdict(&other.expected, request, altered, 0, &mut budget()?)
                 .is_err()
         );
     }
     let accepted =
-        fresh.check_lc_future_union_verdict(&other.expected, request, &wire, &mut budget()?)?;
+        fresh.check_lc_future_union_verdict(&other.expected, request, &wire, 0, &mut budget()?)?;
     assert_eq!(
         fresh.export_lc_future_union_verdict(&accepted, &mut budget()?)?,
         wire
@@ -3034,8 +3057,13 @@ fn observed_verdict(
         Recorder(Arc::clone(&seen)),
         || -> TestResult<Vec<u8>> {
             tracing::callsite::rebuild_interest_cache();
-            let same =
-                cas.construct_lc_future_union_verdict(receipt, expected, request, &mut budget()?)?;
+            let same = cas.construct_lc_future_union_verdict(
+                receipt,
+                expected,
+                request,
+                0,
+                &mut budget()?,
+            )?;
             assert_eq!(parent.judgment(), same.judgment());
             assert_eq!(cas.retained_judgment_count(), prefix);
             let bytes = cas.export_lc_future_union_verdict(parent, &mut budget()?)?;
@@ -3043,7 +3071,7 @@ fn observed_verdict(
                 let mut changed = bytes.clone();
                 changed[offset] ^= 1;
                 let refused = cas
-                    .check_lc_future_union_verdict(expected, request, &changed, &mut budget()?)
+                    .check_lc_future_union_verdict(expected, request, &changed, 0, &mut budget()?)
                     .expect_err("unknown verdict version");
                 assert_eq!(
                     refused.kind,

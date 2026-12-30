@@ -58,9 +58,10 @@ pub use joint_original::{
     LcJointBranchBridge, LcJointBranchBridgeRequest, LcJointBridgeDirection, LcJointFiniteUnion,
     LcJointFiniteUnionBranch, LcJointFiniteUnionRay, LcJointFiniteUnionRequest,
     LcJointGrowthVerdict, LcJointOriginal, LcJointOriginalError, LcJointOriginalRequest,
-    LcJointOriginalSource, LcJointProvedBranchBridge, LcJointProvedUnionBranchBridge,
-    LcJointRelativeClaim, LcJointRelativeOutcome, LcJointRelativeVerdict, LcJointUnionBranchBridge,
-    LcJointUnionBranchRequest, LcJointUnionScope, LcJointWindowClaim, LcJointWindowVerdict,
+    LcJointOriginalSource, LcJointPortableVerdict, LcJointProvedBranchBridge,
+    LcJointProvedUnionBranchBridge, LcJointRelativeClaim, LcJointRelativeOutcome,
+    LcJointRelativeVerdict, LcJointUnionBranchBridge, LcJointUnionBranchRequest, LcJointUnionScope,
+    LcJointVerdictRequest, LcJointWindowClaim, LcJointWindowVerdict,
 };
 mod pairs;
 mod phase;

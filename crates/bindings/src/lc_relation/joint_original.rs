@@ -10,8 +10,9 @@ mod union_bridge;
 
 pub use finite_union::{
     LcJointFiniteUnion, LcJointFiniteUnionBranch, LcJointFiniteUnionRay, LcJointFiniteUnionRequest,
-    LcJointGrowthVerdict, LcJointRelativeClaim, LcJointRelativeOutcome, LcJointRelativeVerdict,
-    LcJointUnionScope, LcJointWindowClaim, LcJointWindowVerdict,
+    LcJointGrowthVerdict, LcJointPortableVerdict, LcJointRelativeClaim, LcJointRelativeOutcome,
+    LcJointRelativeVerdict, LcJointUnionScope, LcJointVerdictRequest, LcJointWindowClaim,
+    LcJointWindowVerdict,
 };
 
 pub use union_bridge::{
