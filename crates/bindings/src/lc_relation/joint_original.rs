@@ -4,14 +4,17 @@
 mod bridge;
 mod finite_union;
 mod graph;
+mod sources;
 mod storage;
+
+pub use sources::{LcJointBoundOriginal, LcJointOwnedVerdict, LcJointSourceBinding};
 mod timing;
 mod union_bridge;
 
 pub use finite_union::{
     LcJointFiniteUnion, LcJointFiniteUnionBranch, LcJointFiniteUnionRay, LcJointFiniteUnionRequest,
     LcJointGrowthVerdict, LcJointPortableAssurance, LcJointPortableConclusion,
-    LcJointPortableRoute, LcJointPortableScope, LcJointPortableVerdict, LcJointRelativeClaim,
+    LcJointPortableDomain, LcJointPortableRoute, LcJointPortableVerdict, LcJointRelativeClaim,
     LcJointRelativeOutcome, LcJointRelativeVerdict, LcJointUnionScope, LcJointVerdictRequest,
     LcJointWindowClaim, LcJointWindowVerdict,
 };

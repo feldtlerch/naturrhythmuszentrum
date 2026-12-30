@@ -55,14 +55,15 @@ pub use joint_elements::{
     LcRootRateEndpoint,
 };
 pub use joint_original::{
-    LcJointBranchBridge, LcJointBranchBridgeRequest, LcJointBridgeDirection, LcJointFiniteUnion,
-    LcJointFiniteUnionBranch, LcJointFiniteUnionRay, LcJointFiniteUnionRequest,
+    LcJointBoundOriginal, LcJointBranchBridge, LcJointBranchBridgeRequest, LcJointBridgeDirection,
+    LcJointFiniteUnion, LcJointFiniteUnionBranch, LcJointFiniteUnionRay, LcJointFiniteUnionRequest,
     LcJointGrowthVerdict, LcJointOriginal, LcJointOriginalError, LcJointOriginalRequest,
-    LcJointOriginalSource, LcJointPortableAssurance, LcJointPortableConclusion,
-    LcJointPortableRoute, LcJointPortableScope, LcJointPortableVerdict, LcJointProvedBranchBridge,
-    LcJointProvedUnionBranchBridge, LcJointRelativeClaim, LcJointRelativeOutcome,
-    LcJointRelativeVerdict, LcJointUnionBranchBridge, LcJointUnionBranchRequest, LcJointUnionScope,
-    LcJointVerdictRequest, LcJointWindowClaim, LcJointWindowVerdict,
+    LcJointOriginalSource, LcJointOwnedVerdict, LcJointPortableAssurance,
+    LcJointPortableConclusion, LcJointPortableDomain, LcJointPortableRoute, LcJointPortableVerdict,
+    LcJointProvedBranchBridge, LcJointProvedUnionBranchBridge, LcJointRelativeClaim,
+    LcJointRelativeOutcome, LcJointRelativeVerdict, LcJointSourceBinding, LcJointUnionBranchBridge,
+    LcJointUnionBranchRequest, LcJointUnionScope, LcJointVerdictRequest, LcJointWindowClaim,
+    LcJointWindowVerdict,
 };
 mod pairs;
 mod phase;

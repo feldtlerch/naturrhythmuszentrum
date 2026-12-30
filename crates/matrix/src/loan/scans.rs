@@ -488,8 +488,11 @@ impl Heap {
         for (index, &(slot, key)) in group.debits.iter().enumerate() {
             let record = self.loans.debits.get(slot).and_then(Option::as_ref);
             let expired_payload = retiring && !protected.contains(&(slot, key));
-            let published_release = matches!(group.state, GeneralState::Published(_))
-                && GeneralHeaderDebit::released_after_publication(index, group.channels.len());
+            let published_release =
+                matches!(
+                    group.state,
+                    GeneralState::Published(_) | GeneralState::Historical(_)
+                ) && GeneralHeaderDebit::released_after_publication(index, group.channels.len());
             if (expired_payload || published_release)
                 && record.is_none_or(|record| record.key != key)
             {
@@ -797,7 +800,9 @@ impl Heap {
         }
         let eligible = match &group.state {
             GeneralState::Retiring => true,
-            GeneralState::Published(owner) => Rc::strong_count(owner) == 1,
+            GeneralState::Published(owner) | GeneralState::Historical(owner) => {
+                Rc::strong_count(owner) == 1
+            }
             GeneralState::Out(_) | GeneralState::Reserved => false,
         };
         if !eligible {
@@ -806,7 +811,7 @@ impl Heap {
         let identity = group.identity;
         self.authenticate_general_reservations(identity)?;
         self.authenticate_general_debits(identity, matches!(group.state, GeneralState::Retiring))?;
-        if let GeneralState::Published(owner) = &group.state {
+        if let GeneralState::Published(owner) | GeneralState::Historical(owner) = &group.state {
             let bundle = owner.payload.get().ok_or(LoanError::WrongLoan)?;
             let channels_match = bundle.channels.len() == group.channels.len()
                 && bundle
@@ -827,7 +832,10 @@ impl Heap {
                 )?;
             }
         }
-        let published = matches!(group.state, GeneralState::Published(_));
+        let published = matches!(
+            group.state,
+            GeneralState::Published(_) | GeneralState::Historical(_)
+        );
         let revision = self.loans.next_revision()?;
         let entry = self.loans.groups[slot].take().ok_or(LoanError::WrongLoan)?;
         let super::registry::GroupEntry::General(mut group) = entry else {

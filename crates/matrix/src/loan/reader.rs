@@ -234,17 +234,21 @@ impl GeneralBundlePin {
             .with_work_phase(super::FAMILY, "contraction ancestry", |budget| {
                 charge(budget, 1)?;
                 let allowance = parents.clone().try_fold(0_usize, |sum, parent| {
+                    charge(budget, 1)?;
                     let (_, nodes, edges) = parent?;
                     sum.checked_add(1)
                         .and_then(|v| v.checked_add(nodes))
                         .and_then(|v| v.checked_add(edges))
                         .ok_or(LoanError::CountOverflow)
                 })?;
-                charge(budget, allowance)?;
                 let mut remaining = allowance;
                 let mut count = 0;
                 for parent in parents {
-                    let (record, _, _) = parent?;
+                    let (record, nodes, edges) = parent?;
+                    charge(
+                        budget,
+                        nodes.checked_add(edges).ok_or(LoanError::CountOverflow)?,
+                    )?;
                     enqueue_current(
                         record,
                         account.identity,
@@ -443,7 +447,7 @@ impl GeneralTileReader<'_> {
     }
 
     /// Load one qualified component after the format-specific public boundary checks.
-    fn read_component<P: Scalar + 'static>(
+    pub(in crate::loan) fn read_component<P: Scalar + 'static>(
         &self,
         ordinal: usize,
         cell: usize,

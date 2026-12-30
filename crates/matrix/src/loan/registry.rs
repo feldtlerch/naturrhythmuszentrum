@@ -1430,6 +1430,8 @@ pub(super) enum GeneralState {
     Out(Weak<GeneralLiveness>),
     /// Exactly one immutable owner is retained by the registry root.
     Published(Rc<GeneralBundleOwner>),
+    /// Original retained edge after explicit source withdrawal, until the last pin drains.
+    Historical(Rc<GeneralBundleOwner>),
     /// Payload is gone while terminal delivery remains due.
     Retiring,
 }

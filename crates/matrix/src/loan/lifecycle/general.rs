@@ -59,7 +59,7 @@ pub struct OwnedGeneralLoan {
     /// Detached demand and readiness words of a masked sine/cosine member.
     pub(super) sincos: Option<crate::loan::retained_sincos::payload::Detached>,
     /// Every consuming lifecycle operation moves this core unchanged.
-    pub(super) core: Box<GeneralCore>,
+    pub(in crate::loan) core: Box<GeneralCore>,
 }
 /// One original channel's separate mutable slab, flags, layout and prospective mask.
 #[derive(Debug)]
@@ -81,9 +81,9 @@ pub(super) struct GeneralLoanChannel {
 }
 /// Destruction drops numerical and external use owners before the final liveness witness.
 #[derive(Debug)]
-pub(super) struct GeneralCore {
+pub(in crate::loan) struct GeneralCore {
     /// Exact compact request and adopted declaration identity.
-    pub(super) identity: GeneralIdentity,
+    pub(in crate::loan) identity: GeneralIdentity,
     /// Original semantic membership moves into publication unchanged.
     pub(super) declaration: GeneralTileDeclaration,
     /// Binding-store covers prepared against the exact channel occupations before lending.
@@ -97,7 +97,7 @@ pub(super) struct GeneralCore {
     /// Exact pinned external target coverage, computed once during admission.
     pub(super) external_coverage: Vec<bool>,
     /// Ordered published ancestors retained until publication or cancellation.
-    pub(super) external: Vec<GeneralExternalUse>,
+    pub(in crate::loan) external: Vec<GeneralExternalUse>,
     /// Ordered exact target-use/channel correspondence retained through publication.
     pub(super) selections: Vec<ExternalPinSelection>,
     /// Fully reserved publication destination for moved channel owners.
@@ -1155,7 +1155,7 @@ impl OwnedGeneralLoan {
     }
 
     /// Share one checked selected-component setter across the two native formats.
-    fn write<P: Scalar + 'static>(
+    pub(in crate::loan) fn write<P: Scalar + 'static>(
         &mut self,
         ordinal: usize,
         cell: usize,

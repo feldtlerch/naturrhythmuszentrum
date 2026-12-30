@@ -8,6 +8,7 @@ mod capacitance;
 pub use aliases::{LcAliasProjection, LcNumericalAlias};
 pub use capacitance::LcCapacitanceProjection;
 mod finite_union;
+pub use finite_union::sufficient_start;
 pub use finite_union::{
     LcFiniteUnionAssurance, LcJointFiniteUnionProjection, LcNumericalFiniteUnionBranch,
 };

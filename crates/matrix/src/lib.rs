@@ -83,6 +83,7 @@ pub use lc_relation::{
     LcForwardProjection, LcHorizonProjection, LcJointFiniteUnionProjection, LcNumericalAlias,
     LcNumericalArc, LcNumericalFiniteUnionBranch, LcNumericalQuantity, LcNumericalTail,
     LcNumericalTime, LcPairsProjection, LcProjectionError, LcQuiescentProjection, LcTimeProjection,
+    sufficient_start,
 };
 pub use quantity::{
     CountArray, CountError, CountHistory, CountQuantity, DifferenceRole, DynamicRole,

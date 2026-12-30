@@ -4,8 +4,8 @@
 mod portable;
 mod verdict;
 pub use portable::{
-    LcJointPortableAssurance, LcJointPortableConclusion, LcJointPortableRoute,
-    LcJointPortableScope, LcJointPortableVerdict, LcJointVerdictRequest,
+    LcJointPortableAssurance, LcJointPortableConclusion, LcJointPortableDomain,
+    LcJointPortableRoute, LcJointPortableVerdict, LcJointVerdictRequest,
 };
 pub use verdict::{
     LcJointGrowthVerdict, LcJointRelativeClaim, LcJointRelativeOutcome, LcJointRelativeVerdict,

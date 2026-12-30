@@ -3603,13 +3603,108 @@ fn portable_attempt(
     Ok((result, budget.usage().work))
 }
 
-/// Receiving proposals determine the typed conclusion only after canonical agreement.
-/// ´test:integration:portable-conclusions´
+/// Check every projection independently of the available proof fixtures.
+/// ´test:integration:lc-joint-original-portable-domains´
 #[test]
-fn portable_conclusions() -> TestResult {
+fn portable_domains() {
     use nrz_bindings::{
         LcJointPortableAssurance as Assurance, LcJointPortableConclusion as Conclusion,
-        LcJointPortableRoute as Route, LcJointPortableScope as Scope,
+        LcJointPortableDomain as Domain, LcJointPortableRoute as Route,
+    };
+
+    for (claim, route, domain, assurance) in [
+        (
+            Conclusion::WindowOuterFull,
+            Route::Window,
+            Domain::Window,
+            Assurance::OuterFull,
+        ),
+        (
+            Conclusion::WindowPhysicalFull,
+            Route::Window,
+            Domain::Window,
+            Assurance::PhysicalFull,
+        ),
+        (
+            Conclusion::WindowGap,
+            Route::Window,
+            Domain::Window,
+            Assurance::OuterGap,
+        ),
+        (
+            Conclusion::GrowthRayOuterFull,
+            Route::GrowthRay,
+            Domain::Ray,
+            Assurance::OuterFull,
+        ),
+        (
+            Conclusion::GrowthRayPhysicalFull,
+            Route::GrowthRay,
+            Domain::Ray,
+            Assurance::PhysicalFull,
+        ),
+        (
+            Conclusion::RelativePeriodOuterFull,
+            Route::RelativePeriod,
+            Domain::Ray,
+            Assurance::OuterFull,
+        ),
+        (
+            Conclusion::RelativePeriodPhysicalFull,
+            Route::RelativePeriod,
+            Domain::Ray,
+            Assurance::PhysicalFull,
+        ),
+        (
+            Conclusion::RelativePeriodRecurringGap,
+            Route::RelativePeriod,
+            Domain::Ray,
+            Assurance::OuterGap,
+        ),
+    ] {
+        assert_eq!(claim.route(), route);
+        assert_eq!(claim.domain(), domain);
+        assert_eq!(claim.assurance(), assurance);
+    }
+}
+
+/// Preserve independently valid proposals while changing the receiving claim.
+fn opposite<'a>(
+    request: Portable<'a>,
+    growth: &'a UnionGrowthProposal,
+    law: &'a UnionRelativePeriodProposal,
+    gap: UnionGapSelector,
+) -> Portable<'a> {
+    let window = |scope| Portable::Window(&growth.window, LcJointWindowClaim::Full(scope));
+    match request {
+        Portable::Window(_, LcJointWindowClaim::Full(LcJointUnionScope::Outer)) => {
+            window(LcJointUnionScope::Physical)
+        }
+        Portable::Window(_, LcJointWindowClaim::Full(LcJointUnionScope::Physical)) => {
+            window(LcJointUnionScope::Outer)
+        }
+        Portable::GrowthRay(_, LcJointUnionScope::Outer) => {
+            Portable::GrowthRay(growth, LcJointUnionScope::Physical)
+        }
+        Portable::GrowthRay(_, LcJointUnionScope::Physical) => {
+            Portable::GrowthRay(growth, LcJointUnionScope::Outer)
+        }
+        Portable::Window(_, LcJointWindowClaim::Gap(_)) => {
+            Portable::RelativePeriod(law, LcJointRelativeClaim::RecurringGap(gap))
+        }
+        Portable::RelativePeriod(..) => {
+            Portable::Window(&law.fundamental, LcJointWindowClaim::Gap(gap))
+        }
+    }
+}
+
+/// Receiving proposals determine the typed conclusion only after canonical agreement.
+/// ´test:integration:lc-joint-original-portable-conclusions´
+#[test]
+fn lc_joint_original_portable_conclusions() -> TestResult {
+    use nrz_bindings::{
+        LcJointPortableAssurance as Assurance, LcJointPortableConclusion as Conclusion,
+        LcJointPortableDomain as Domain, LcJointPortableRoute as Route,
     };
 
     let growth = UnionGrowthProposal {
@@ -3626,84 +3721,81 @@ fn portable_conclusions() -> TestResult {
             window(outer),
             Conclusion::WindowOuterFull,
             Route::Window,
-            Scope::Window,
+            Domain::Window,
             Assurance::OuterFull,
         ),
         (
             window(physical),
             Conclusion::WindowPhysicalFull,
             Route::Window,
-            Scope::Window,
+            Domain::Window,
             Assurance::PhysicalFull,
         ),
         (
             Portable::GrowthRay(&growth, outer),
             Conclusion::GrowthRayOuterFull,
             Route::GrowthRay,
-            Scope::Ray,
+            Domain::Ray,
             Assurance::OuterFull,
         ),
         (
             Portable::GrowthRay(&growth, physical),
             Conclusion::GrowthRayPhysicalFull,
             Route::GrowthRay,
-            Scope::Ray,
+            Domain::Ray,
             Assurance::PhysicalFull,
         ),
         (
             Portable::Window(&law.fundamental, LcJointWindowClaim::Gap(gap)),
             Conclusion::WindowGap,
             Route::Window,
-            Scope::Window,
+            Domain::Window,
             Assurance::OuterGap,
         ),
         (
             Portable::RelativePeriod(&law, LcJointRelativeClaim::RecurringGap(gap)),
             Conclusion::RelativePeriodRecurringGap,
             Route::RelativePeriod,
-            Scope::Ray,
+            Domain::Ray,
             Assurance::OuterGap,
         ),
     ];
-    for (request, expected, route, scope, assurance) in cases {
+    for (request, expected, route, domain, assurance) in cases {
         let growing = assurance != Assurance::OuterGap;
         let lifts = if growing { 2 } else { 0 };
         let (mut owner, inventory) = verdict_fixture(growing, lifts)?;
         let verdict = inventory.construct_verdict(&mut owner, request, &mut union_ledger()?)?;
         let wire = verdict.export(&owner, &mut union_ledger()?)?;
         let (mut receiver, local) = verdict_fixture(growing, lifts)?;
-        let mismatch = match request {
-            Portable::Window(_, LcJointWindowClaim::Full(LcJointUnionScope::Outer)) => {
-                window(physical)
-            }
-            Portable::Window(_, LcJointWindowClaim::Full(LcJointUnionScope::Physical)) => {
-                window(outer)
-            }
-            Portable::GrowthRay(_, _) => window(physical),
-            Portable::Window(_, LcJointWindowClaim::Gap(_)) => {
-                Portable::RelativePeriod(&law, LcJointRelativeClaim::RecurringGap(gap))
-            }
-            Portable::RelativePeriod(..) => {
-                Portable::Window(&law.fundamental, LcJointWindowClaim::Gap(gap))
-            }
-        };
+        let mismatch = opposite(request, &growth, &law, gap);
         let before = receiver.store().counts();
-        assert!(
-            local
-                .replay_verdict(&mut receiver, mismatch, &wire, &mut union_ledger()?)
-                .is_err()
-        );
-        assert_eq!(receiver.store().counts(), before);
-        // Fresh physical growth replay exceeds the ordinary fixture's 100 million Work.
-        let mut budget = Budget::new(Limits {
-            work: 110_000_000,
-            ..Limits::blind_cubic()
-        })?;
+        // Fresh physical growth replay exceeds the ordinary fixture limit.
+        let replay_budget = || {
+            Budget::new(Limits {
+                work: 110_000_000,
+                ..Limits::blind_cubic()
+            })
+        };
+        let mut reject = |wrong| -> TestResult {
+            assert_invalid_verdict(&local.replay_verdict(
+                &mut receiver,
+                wrong,
+                &wire,
+                &mut replay_budget()?,
+            ));
+            assert_eq!(receiver.store().counts(), before);
+            Ok(())
+        };
+        reject(mismatch)?;
+        if matches!(request, Portable::GrowthRay(..)) {
+            reject(window(physical))?;
+        }
+        let mut budget = replay_budget()?;
         let replay = local.replay_verdict(&mut receiver, request, &wire, &mut budget)?;
         for conclusion in [verdict.conclusion(), replay.conclusion()] {
             assert_eq!(conclusion, expected);
             assert_eq!(conclusion.route(), route);
-            assert_eq!(conclusion.scope(), scope);
+            assert_eq!(conclusion.domain(), domain);
             assert_eq!(conclusion.assurance(), assurance);
         }
     }
@@ -3925,5 +4017,83 @@ fn portable_refusals() -> TestResult {
     let retry = local.replay_verdict(&mut receiver, request, &wire, &mut union_ledger()?)?;
     assert_eq!(retry.export(&receiver, &mut union_ledger()?)?, wire);
     assert_eq!(receipt.export(&owner, &mut union_ledger()?)?, wire);
+    Ok(())
+}
+
+/// Every input must keep its declared kind, position and receiving authority.
+/// ´test:integration:lc-joint-original-source-bindings´
+#[test]
+fn lc_joint_original_source_bindings() -> TestResult {
+    use nrz_bindings::{BindingSymbols, LcJointSourceBinding, ManagedSymbol};
+
+    let source = fixture()?;
+    let make = || -> TestResult<Vec<LcJointSourceBinding>> {
+        let mut bindings = Vec::new();
+        for input in source.relation().inputs() {
+            let pair = BindingSymbols::declare(
+                input.descriptor(),
+                [1, 1],
+                [false, false],
+                &mut joint_ledger()?,
+            )?;
+            bindings.push(LcJointSourceBinding {
+                role: input.quantity(),
+                symbol: ManagedSymbol::Quantity(pair.value().clone()),
+                entry: 0,
+            });
+        }
+        Ok(bindings)
+    };
+    let admit = |bindings| -> TestResult<_> {
+        Ok(LcJointOriginal::new_with_sources(
+            request(&source)?,
+            bindings,
+            &mut union_ledger()?,
+        )?)
+    };
+    for index in 0..6 {
+        let mut bindings = make()?;
+        match index {
+            0 => {
+                bindings.pop();
+            }
+            1 => bindings[3].symbol = bindings[2].symbol.clone(),
+            2 => bindings[0].entry = 1,
+            3 => bindings[0].role = Q::InitialPhase,
+            4 => bindings[0].symbol = bindings[1].symbol.clone(),
+            _ => {
+                let symbols = BindingSymbols::declare(
+                    source.relation().inputs()[0].descriptor(),
+                    [1, 1],
+                    [true, true],
+                    &mut joint_ledger()?,
+                )?;
+                bindings[0].symbol =
+                    ManagedSymbol::Quantity(symbols.error().ok_or("missing error")?.clone());
+            }
+        }
+        let Err(error) = admit(bindings) else {
+            return Err("unqualified declaration admitted".into());
+        };
+        assert!(matches!(
+            error.downcast_ref::<LcJointOriginalError>(),
+            Some(LcJointOriginalError::Mismatch)
+        ));
+    }
+    let mut owner = admit(make()?)?;
+    let (other, inventory) = verdict_fixture(true, 2)?;
+    *owner.original_mut() = other;
+    let proposal = UnionGrowthProposal {
+        window: verdict_window(true)?,
+        tail_leaf: 0,
+    };
+    assert!(matches!(
+        owner.into_verdict(
+            inventory,
+            Portable::GrowthRay(&proposal, LcJointUnionScope::Outer),
+            &mut union_ledger()?,
+        ),
+        Err(LcJointOriginalError::Mismatch)
+    ));
     Ok(())
 }

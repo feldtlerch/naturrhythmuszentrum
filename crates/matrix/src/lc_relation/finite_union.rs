@@ -315,3 +315,18 @@ fn affine<P: Scalar + 'static>(
     budget.work(2, AT)?;
     Ok(base.add(coefficient.mul(pi.pi().enclosure(), context)?, context)?)
 }
+
+/// Convert the authenticated rational reference on the same ledger as publication.
+/// # Errors
+/// Refuses non-growing evidence or exhausted literal and arithmetic resources.
+pub fn sufficient_start<P: nrz_scalar::Scalar>(
+    evidence: &nrz_bindings::LcJointOwnedVerdict,
+    literals: nrz_scalar::LiteralLimits,
+    context: &nrz_scalar::ArithmeticContext,
+    budget: &mut nrz_bindings::Budget,
+) -> Result<nrz_scalar::Enclosure<P>, super::LcProjectionError> {
+    if evidence.conclusion().route() != nrz_bindings::LcJointPortableRoute::GrowthRay {
+        return Err(super::LcProjectionError::Domain);
+    }
+    super::lower::decode(evidence.reference(), literals, context, budget)
+}

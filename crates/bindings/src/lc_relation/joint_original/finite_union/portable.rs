@@ -91,7 +91,7 @@ pub enum LcJointPortableRoute {
 
 /// Time domain of the checked statement.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum LcJointPortableScope {
+pub enum LcJointPortableDomain {
     /// Closed finite window.
     Window,
     /// Entire future ray from the reference.
@@ -150,11 +150,11 @@ impl LcJointPortableConclusion {
 
     /// Time domain over which coverage or the gap law was checked.
     #[must_use]
-    pub const fn scope(self) -> LcJointPortableScope {
+    pub const fn domain(self) -> LcJointPortableDomain {
         match self.route() {
-            LcJointPortableRoute::Window => LcJointPortableScope::Window,
+            LcJointPortableRoute::Window => LcJointPortableDomain::Window,
             LcJointPortableRoute::GrowthRay | LcJointPortableRoute::RelativePeriod => {
-                LcJointPortableScope::Ray
+                LcJointPortableDomain::Ray
             }
         }
     }
@@ -294,7 +294,7 @@ impl LcJointFiniteUnion {
         self.publish(original, request, Some(wire), budget)
     }
 
-    /// Admit the fixed descriptor backing before entering the publishing transaction.
+    /// Admit the fixed descriptor backing inside the publishing transaction.
     fn publish(
         &self,
         original: &mut LcJointOriginal,

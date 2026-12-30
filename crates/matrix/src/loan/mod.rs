@@ -11,7 +11,12 @@ mod error;
 #[cfg(test)]
 pub(crate) mod fault;
 pub(crate) mod graph;
+mod horizon_union;
 mod inventory;
+pub use horizon_union::{
+    HorizonAdmission, HorizonHandback, HorizonLoan, HorizonOutcome, HorizonPin, HorizonPublication,
+    HorizonReader, HorizonStatus, LcHorizonUnionRequest,
+};
 mod lc_origin;
 pub use lc_origin::pending::execution::{
     LcApplicationEvaluated, LcApplicationEvaluationFailure, LcApplicationFailed,
