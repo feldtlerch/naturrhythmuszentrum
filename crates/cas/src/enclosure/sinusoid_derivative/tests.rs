@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Independent endpoints, including reconstruction in another graph.
+use super::BudgetKind;
 use super::{Mode, Order, Question};
 use crate::model::Operator;
 use crate::testing::common::{TestResult, default_budget};
@@ -106,8 +107,56 @@ fn replay_controls(
         policy.work = work;
         policy.witness_bytes = witness_bytes;
         let mut budget = super::Budget::new(policy)?;
-        cas.replay_sinusoid_derivative(q, bytes, &mut budget)?;
-        Ok(budget.usage().work)
+        let retained = cas.replay_sinusoid_derivative(q, bytes, &mut budget)?;
+        let spent = budget.usage().work;
+        let mut reader = ledger()?;
+        let view = cas.sinusoid_derivative_claim(&retained, q, &mut reader)?;
+        assert_eq!(view.question().target, q.target);
+        let (work, witness, staged) = match order {
+            Order::First => (125_683, 28_040, 37_856),
+            Order::Second => (136_344, 50_130, 46_816),
+        };
+        let mut exact = limits.clone();
+        exact.work = work;
+        exact.witness_bytes = witness;
+        exact.staged_payload_bytes = staged;
+        for kind in [BudgetKind::WitnessBytes, BudgetKind::StagedPayloadBytes] {
+            let mut below = exact.clone();
+            if kind == BudgetKind::WitnessBytes {
+                below.witness_bytes -= 1;
+            } else {
+                below.staged_payload_bytes -= 1;
+            }
+            let mut short = super::Budget::new(below)?;
+            short.work(17, super::AT)?;
+            assert!(
+                cas.sinusoid_derivative_claim(&retained, q, &mut short)
+                    .is_err()
+            );
+        }
+        let mut funded = super::Budget::new(exact.clone())?;
+        funded.work(17, super::AT)?;
+        cas.sinusoid_derivative_claim(&retained, q, &mut funded)?;
+        exact.work -= 1;
+        let mut short = super::Budget::new(exact)?;
+        short.work(17, super::AT)?;
+        assert!(
+            cas.sinusoid_derivative_claim(&retained, q, &mut short)
+                .is_err()
+        );
+        let changed = Question {
+            level: q.time,
+            ..*q
+        };
+        assert!(
+            cas.sinusoid_derivative_claim(&retained, &changed, &mut ledger()?)
+                .is_err()
+        );
+        assert!(
+            cas.sinusoid_derivative_claim(q.context, q, &mut ledger()?)
+                .is_err()
+        );
+        Ok(spent)
     };
     let n = u64::try_from(bytes.len())?;
     match trial {
@@ -398,8 +447,67 @@ fn sinusoid_derivative_symbolic() -> TestResult {
         let bytes = sender_store.prove_sinusoid_derivative(&q, &mut ledger)?;
         let (mut store, receiver) = symbolic(order)?;
         let expected = receiver.request(order);
-        store.replay_sinusoid_derivative(&expected, &bytes, &mut ledger)?;
+        let mut stale = None;
+        let aborted: Result<(), _> = store.transaction(&mut ledger, |cas, budget| {
+            stale = Some(cas.replay_sinusoid_derivative(&expected, &bytes, budget)?);
+            Err(super::invalid())
+        });
+        assert!(aborted.is_err());
+        let stale = stale.ok_or_else(super::invalid)?;
+        let retained = store.replay_sinusoid_derivative(&expected, &bytes, &mut ledger)?;
+        assert!(
+            store
+                .sinusoid_derivative_claim(&stale, &expected, &mut ledger)
+                .is_err()
+        );
+        let foreign = sender_store.replay_sinusoid_derivative(&q, &bytes, &mut ledger)?;
+        assert!(
+            store
+                .sinusoid_derivative_claim(&foreign, &expected, &mut ledger)
+                .is_err()
+        );
+        let changed = Question {
+            context: expected.time,
+            ..expected
+        };
+        assert!(
+            store
+                .sinusoid_derivative_claim(&retained, &changed, &mut ledger)
+                .is_err()
+        );
         forged(&mut store, &expected, &receiver.sums[2], &bytes)?;
+        let edge = store
+            .state
+            .graph
+            .edge_indices()
+            .next_back()
+            .ok_or_else(super::invalid)?;
+        let (source, target) = store
+            .state
+            .graph
+            .edge_endpoints(edge)
+            .ok_or_else(super::invalid)?;
+        store.state.graph[edge] = crate::graph::Edge::InContext;
+        assert!(
+            store
+                .sinusoid_derivative_claim(&retained, &expected, &mut ledger)
+                .is_err()
+        );
+        assert!(
+            store
+                .replay_sinusoid_derivative(&expected, &bytes, &mut ledger)
+                .is_err()
+        );
+        store.state.graph.remove_edge(edge);
+        store
+            .state
+            .graph
+            .add_edge(target, source, crate::graph::Edge::CheckedEvidence);
+        assert!(
+            store
+                .sinusoid_derivative_claim(&retained, &expected, &mut ledger)
+                .is_err()
+        );
     }
     Ok(())
 }
@@ -551,7 +659,6 @@ fn probe(
 
 /// Check both sides of each measured admission boundary in independent stores.
 fn boundaries(order: Order, action: Action<'_>, pins: [u64; 4]) -> TestResult {
-    use crate::budget::BudgetKind;
     let [work, output, staged, retained] = pins;
     for prior in [0, 17] {
         let total = prior + work;
@@ -624,12 +731,12 @@ fn sinusoid_derivative_boundaries() -> TestResult {
             Order::First => [
                 [41_810_435, 28_040, 669_777, 343_094],
                 [550_009, 28_226, 697_817, 382_749],
-                [549_846, 28_226, 698_073, 375],
+                [549_851, 28_226, 698_073, 375],
             ],
             Order::Second => [
                 [90_237_005, 50_130, 884_508, 572_802],
                 [681_062, 50_316, 788_147, 702_509],
-                [679_899, 50_316, 788_403, 375],
+                [679_904, 50_316, 788_403, 375],
             ],
         };
         boundaries(order, Action::Generate, generation)?;

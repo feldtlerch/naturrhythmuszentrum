@@ -202,7 +202,7 @@ impl Descriptor {
         self.measure.conversion_to(&other.measure, self.role)
     }
 
-    /// Check a proposed map from normalized charge or flux-linkage coordinates back to this descriptor.
+    /// Check a proposed map from normalized waveform coordinates back to this descriptor.
     ///
     /// The two exact positive measure scales determine the map's orientation and factor.
     /// No capacitor, inductor or derivative equation is inferred here.
@@ -213,9 +213,10 @@ impl Descriptor {
         normalized: &Self,
         restoration: &Conversion,
     ) -> Result<(), UnitError> {
-        let charge = Kind::electric_charge()?;
-        let linkage = Kind::magnetic_flux_linkage()?;
-        if self.kind != charge && self.kind != linkage {
+        if !crate::Registry::waveform_entries()?
+            .iter()
+            .any(|(_, kind, _)| kind == &self.kind)
+        {
             return Err(UnitError::KindMismatch);
         }
         if self.role != Role::Difference || normalized.role != Role::Difference {

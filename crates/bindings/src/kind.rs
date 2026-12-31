@@ -179,6 +179,86 @@ pub enum Kind {
 }
 
 impl Kind {
+    /// Physical difference kind for voltage first time derivative.
+    /// # Errors
+    /// Refuses exhausted dimension arithmetic.
+    pub fn voltage_per_time() -> Result<Self, UnitError> {
+        Ok(Self::Named(
+            "voltage_per_time".into(),
+            Box::new(Dimension::integers([2, 1, -4, -1, 0, 0, 0])?),
+        ))
+    }
+
+    /// Physical difference kind for voltage second time derivative.
+    /// # Errors
+    /// Refuses exhausted dimension arithmetic.
+    pub fn voltage_per_time_squared() -> Result<Self, UnitError> {
+        Ok(Self::Named(
+            "voltage_per_time_squared".into(),
+            Box::new(Dimension::integers([2, 1, -5, -1, 0, 0, 0])?),
+        ))
+    }
+
+    /// Physical difference kind for current first time derivative.
+    /// # Errors
+    /// Refuses exhausted dimension arithmetic.
+    pub fn current_per_time() -> Result<Self, UnitError> {
+        Ok(Self::Named(
+            "current_per_time".into(),
+            Box::new(Dimension::integers([0, 0, -1, 1, 0, 0, 0])?),
+        ))
+    }
+
+    /// Physical difference kind for current second time derivative.
+    /// # Errors
+    /// Refuses exhausted dimension arithmetic.
+    pub fn current_per_time_squared() -> Result<Self, UnitError> {
+        Ok(Self::Named(
+            "current_per_time_squared".into(),
+            Box::new(Dimension::integers([0, 0, -2, 1, 0, 0, 0])?),
+        ))
+    }
+
+    /// Physical difference kind for electric charge first time derivative.
+    /// # Errors
+    /// Refuses exhausted dimension arithmetic.
+    pub fn electric_charge_per_time() -> Result<Self, UnitError> {
+        Ok(Self::Named(
+            "electric_charge_per_time".into(),
+            Box::new(Dimension::integers([0, 0, 0, 1, 0, 0, 0])?),
+        ))
+    }
+
+    /// Physical difference kind for electric charge second time derivative.
+    /// # Errors
+    /// Refuses exhausted dimension arithmetic.
+    pub fn electric_charge_per_time_squared() -> Result<Self, UnitError> {
+        Ok(Self::Named(
+            "electric_charge_per_time_squared".into(),
+            Box::new(Dimension::integers([0, 0, -1, 1, 0, 0, 0])?),
+        ))
+    }
+
+    /// Physical difference kind for magnetic flux linkage first time derivative.
+    /// # Errors
+    /// Refuses exhausted dimension arithmetic.
+    pub fn magnetic_flux_linkage_per_time() -> Result<Self, UnitError> {
+        Ok(Self::Named(
+            "magnetic_flux_linkage_per_time".into(),
+            Box::new(Dimension::integers([2, 1, -3, -1, 0, 0, 0])?),
+        ))
+    }
+
+    /// Physical difference kind for magnetic flux linkage second time derivative.
+    /// # Errors
+    /// Refuses exhausted dimension arithmetic.
+    pub fn magnetic_flux_linkage_per_time_squared() -> Result<Self, UnitError> {
+        Ok(Self::Named(
+            "magnetic_flux_linkage_per_time_squared".into(),
+            Box::new(Dimension::integers([2, 1, -4, -1, 0, 0, 0])?),
+        ))
+    }
+
     /// Electric charge, a signed continuous difference with SI dimension A*s.
     /// # Errors
     /// Refuses exhausted exact dimension arithmetic.
@@ -204,7 +284,22 @@ impl Kind {
     /// Once bound in a registry, a conflicting dimension declaration returns `ConflictingKind`.
     #[must_use]
     pub fn is_waveform_kind(&self) -> bool {
-        matches!(self, Self::Named(name, _) if name == "electric_charge" || name == "magnetic_flux_linkage")
+        let Self::Named(name, _) = self else {
+            return false;
+        };
+        matches!(
+            name.as_str(),
+            "voltage_per_time"
+                | "voltage_per_time_squared"
+                | "current_per_time"
+                | "current_per_time_squared"
+                | "electric_charge_per_time"
+                | "electric_charge_per_time_squared"
+                | "magnetic_flux_linkage_per_time"
+                | "magnetic_flux_linkage_per_time_squared"
+                | "electric_charge"
+                | "magnetic_flux_linkage"
+        )
     }
 
     /// Angular frequency, distinct from cyclic frequency and derivative rate at equal dimension.

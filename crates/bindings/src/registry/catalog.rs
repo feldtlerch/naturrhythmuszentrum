@@ -3,7 +3,7 @@
 //!
 //! # Catalog vocabulary
 //!
-//! `Registry::register_waveform_measures` installs coherent C and Wb differences into an existing registry without declaring an LC relation. `Registry::with_angle_frequency` explicitly installs `rad`, `degree`, `turn`, `Hz`, `rad/s` and `s^-1`. Degrees have exact scale `pi/180` and turns `2*pi`; all six are differences with zero offset. `Kind::frequency`, `Kind::angular_frequency` and `Kind::rate` declare three distinct meanings at the same inverse-time dimension. The empty registry remains empty, and `register_measure` only registers a checked descriptor: a reporting key such as `turn` cannot create a physical relation.
+//! `Registry::register_waveform_measures` installs coherent C and Wb differences and the eight first and second time-derivative measures for voltage, current, charge and flux linkage into an existing registry without declaring an LC relation. `Registry::with_angle_frequency` explicitly installs `rad`, `degree`, `turn`, `Hz`, `rad/s` and `s^-1`. Degrees have exact scale `pi/180` and turns `2*pi`; all six are differences with zero offset. `Kind::frequency`, `Kind::angular_frequency` and `Kind::rate` declare three distinct meanings at the same inverse-time dimension. The empty registry remains empty, and `register_measure` only registers a checked descriptor: a reporting key such as `turn` cannot create a physical relation.
 
 use nrz_cas::{ExactConstant, Rational};
 
@@ -12,9 +12,50 @@ use crate::exact::{budget, ratio};
 use crate::{Descriptor, ExponentPolicy, Kind, Measure, Role, Scale, UnitError};
 
 impl Registry {
+    /// Canonical waveform names, physical dimensions and coherent coordinates.
+    pub(crate) fn waveform_entries() -> Result<[(&'static str, Kind, Measure); 10], UnitError> {
+        Ok([
+            ("C", Kind::electric_charge()?, Measure::coulomb()),
+            ("Wb", Kind::magnetic_flux_linkage()?, Measure::weber()),
+            ("V/s", Kind::voltage_per_time()?, Measure::coherent()),
+            (
+                "V/s^2",
+                Kind::voltage_per_time_squared()?,
+                Measure::coherent(),
+            ),
+            ("A/s", Kind::current_per_time()?, Measure::coherent()),
+            (
+                "A/s^2",
+                Kind::current_per_time_squared()?,
+                Measure::coherent(),
+            ),
+            (
+                "C/s",
+                Kind::electric_charge_per_time()?,
+                Measure::coherent(),
+            ),
+            (
+                "C/s^2",
+                Kind::electric_charge_per_time_squared()?,
+                Measure::coherent(),
+            ),
+            (
+                "Wb/s",
+                Kind::magnetic_flux_linkage_per_time()?,
+                Measure::coherent(),
+            ),
+            (
+                "Wb/s^2",
+                Kind::magnetic_flux_linkage_per_time_squared()?,
+                Measure::coherent(),
+            ),
+        ])
+    }
+
     /// Register coherent electric charge and magnetic flux linkage measures.
     ///
-    /// Keys are `C` and `Wb`. This catalog adds no constitutive or derivative rule.
+    /// Keys include `C`, `Wb` and the first and second time derivatives
+    /// of voltage, current, charge and flux linkage. This catalog adds no constitutive or derivative rule.
     /// # Errors
     /// Refuses descriptor or registry admission failures.
     pub fn with_waveform(policy: ExponentPolicy) -> Result<Self, UnitError> {
@@ -25,33 +66,30 @@ impl Registry {
 
     /// Add coherent electric charge and magnetic flux linkage to this registry.
     ///
-    /// Keys are `C` and `Wb`. This adds no constitutive or derivative rule.
+    /// Keys include `C`, `Wb` and the first and second time derivatives
+    /// of voltage, current, charge and flux linkage. This adds no constitutive or derivative rule.
     /// On error the registry is unchanged.
     /// # Errors
     /// Refuses descriptor or registry admission failures.
     pub fn register_waveform_measures(&mut self) -> Result<(), UnitError> {
-        let charge = Descriptor::new(
-            Kind::electric_charge()?,
-            Measure::coulomb(),
-            Role::Difference,
-        )?;
-        let linkage = Descriptor::new(
-            Kind::magnetic_flux_linkage()?,
-            Measure::weber(),
-            Role::Difference,
-        )?;
-        if self.measures.contains_key("C") || self.measures.contains_key("Wb") {
-            return Err(UnitError::DuplicateRule);
-        }
-        limits::Size::measure_entry("C", &charge, self.limits.entry_bytes)?;
-        limits::Size::measure_entry("Wb", &linkage, self.limits.entry_bytes)?;
-        self.preflight(&[charge.kind(), linkage.kind()], 2)?;
+        let entries = Self::waveform_entries()?;
+        let kinds = entries.each_ref().map(|(_, kind, _)| kind);
+        self.preflight(&kinds, entries.len())?;
         let mut names = self.names.clone();
-        Self::bind(&mut names, charge.kind(), self.policy)?;
-        Self::bind(&mut names, linkage.kind(), self.policy)?;
+        let mut pending = Vec::new();
+        for (key, kind, measure) in entries {
+            if self.measures.contains_key(key) {
+                return Err(UnitError::DuplicateRule);
+            }
+            Self::bind(&mut names, &kind, self.policy)?;
+            let descriptor = Descriptor::new(kind, measure, Role::Difference)?;
+            limits::Size::measure_entry(key, &descriptor, self.limits.entry_bytes)?;
+            pending.push((key, descriptor));
+        }
         self.names = names;
-        self.measures.insert("C".into(), charge);
-        self.measures.insert("Wb".into(), linkage);
+        for (key, descriptor) in pending {
+            self.measures.insert(key.into(), descriptor);
+        }
         Ok(())
     }
 

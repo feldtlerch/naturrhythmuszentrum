@@ -34,6 +34,54 @@ fn waveform_catalog_descriptors() -> TestResult {
         .quotient(&current)?;
     for (key, kind, measure, dimension) in [
         (
+            "V/s",
+            Kind::voltage_per_time()?,
+            Measure::coherent(),
+            volt.quotient(&time)?,
+        ),
+        (
+            "V/s^2",
+            Kind::voltage_per_time_squared()?,
+            Measure::coherent(),
+            volt.quotient(&time)?.quotient(&time)?,
+        ),
+        (
+            "A/s",
+            Kind::current_per_time()?,
+            Measure::coherent(),
+            current.quotient(&time)?,
+        ),
+        (
+            "A/s^2",
+            Kind::current_per_time_squared()?,
+            Measure::coherent(),
+            current.quotient(&time)?.quotient(&time)?,
+        ),
+        (
+            "C/s",
+            Kind::electric_charge_per_time()?,
+            Measure::coherent(),
+            time.product(&current)?.quotient(&time)?,
+        ),
+        (
+            "C/s^2",
+            Kind::electric_charge_per_time_squared()?,
+            Measure::coherent(),
+            time.product(&current)?.quotient(&time)?.quotient(&time)?,
+        ),
+        (
+            "Wb/s",
+            Kind::magnetic_flux_linkage_per_time()?,
+            Measure::coherent(),
+            volt.product(&time)?.quotient(&time)?,
+        ),
+        (
+            "Wb/s^2",
+            Kind::magnetic_flux_linkage_per_time_squared()?,
+            Measure::coherent(),
+            volt.product(&time)?.quotient(&time)?.quotient(&time)?,
+        ),
+        (
             "C",
             Kind::electric_charge()?,
             Measure::coulomb(),
@@ -88,6 +136,14 @@ fn waveform_registration_refusal_is_atomic() -> TestResult {
         Err(UnitError::DuplicateRule)
     );
     assert!(registry.measure("C").is_none());
+    let mut late = Registry::new(ExponentPolicy::Rational);
+    late.register_measure("Wb/s^2", &linkage)?;
+    assert_eq!(
+        late.register_waveform_measures(),
+        Err(UnitError::DuplicateRule)
+    );
+    assert!(late.measure("V/s").is_none());
+    assert!(late.measure("C").is_none());
     assert_eq!(registry.measure("Wb"), Some(&linkage));
     Ok(())
 }
@@ -96,8 +152,31 @@ fn waveform_registration_refusal_is_atomic() -> TestResult {
 /// ´test:integration:waveform-restoration-maps´
 #[test]
 fn waveform_restoration_checks_scale_sign_and_kind() -> TestResult {
+    let forged = Descriptor::new(
+        Kind::Named(
+            "electric_charge".into(),
+            Box::new(Dimension::base(BaseDimension::Length)),
+        ),
+        Measure::coulomb(),
+        Role::Difference,
+    )?;
+    assert_eq!(
+        forged.check_waveform_restoration(&forged, &forged.conversion_to(&forged)?),
+        Err(UnitError::KindMismatch)
+    );
     let registry = Registry::with_waveform(ExponentPolicy::Rational)?;
-    for (key, scaled_name) in [("C", "mC"), ("Wb", "mWb")] {
+    for (key, scaled_name) in [
+        ("C", "mC"),
+        ("Wb", "mWb"),
+        ("V/s", "mV/s"),
+        ("V/s^2", "mV/s^2"),
+        ("A/s", "mA/s"),
+        ("A/s^2", "mA/s^2"),
+        ("C/s", "mC/s"),
+        ("C/s^2", "mC/s^2"),
+        ("Wb/s", "mWb/s"),
+        ("Wb/s^2", "mWb/s^2"),
+    ] {
         let coherent = registry.measure(key).ok_or("missing waveform measure")?;
         let scaled = Descriptor::new(
             coherent.kind().clone(),

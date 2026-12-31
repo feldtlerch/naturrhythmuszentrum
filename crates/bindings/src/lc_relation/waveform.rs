@@ -55,6 +55,22 @@ pub enum LcWaveformRole {
     ChargeSample,
     /// Signed magnetic flux linkage sample.
     FluxSample,
+    /// Signed voltage derivative of order 1.
+    VoltageDerivative,
+    /// Signed voltage derivative of order 2.
+    VoltageSecondDerivative,
+    /// Signed current derivative of order 1.
+    CurrentDerivative,
+    /// Signed current derivative of order 2.
+    CurrentSecondDerivative,
+    /// Signed electric charge derivative of order 1.
+    ChargeDerivative,
+    /// Signed electric charge derivative of order 2.
+    ChargeSecondDerivative,
+    /// Signed magnetic flux linkage derivative of order 1.
+    FluxDerivative,
+    /// Signed magnetic flux linkage derivative of order 2.
+    FluxSecondDerivative,
     /// A queried voltage level.
     VoltageLevel,
     /// A queried current level.
@@ -69,6 +85,46 @@ impl LcWaveformRole {
     /// Coherent descriptor for this physical tag.
     pub(crate) fn descriptor(self) -> Result<Descriptor, AdmissionError> {
         let descriptor = match self {
+            Self::VoltageDerivative => Descriptor::new(
+                Kind::voltage_per_time()?,
+                Measure::coherent(),
+                Role::Difference,
+            )?,
+            Self::VoltageSecondDerivative => Descriptor::new(
+                Kind::voltage_per_time_squared()?,
+                Measure::coherent(),
+                Role::Difference,
+            )?,
+            Self::CurrentDerivative => Descriptor::new(
+                Kind::current_per_time()?,
+                Measure::coherent(),
+                Role::Difference,
+            )?,
+            Self::CurrentSecondDerivative => Descriptor::new(
+                Kind::current_per_time_squared()?,
+                Measure::coherent(),
+                Role::Difference,
+            )?,
+            Self::ChargeDerivative => Descriptor::new(
+                Kind::electric_charge_per_time()?,
+                Measure::coherent(),
+                Role::Difference,
+            )?,
+            Self::ChargeSecondDerivative => Descriptor::new(
+                Kind::electric_charge_per_time_squared()?,
+                Measure::coherent(),
+                Role::Difference,
+            )?,
+            Self::FluxDerivative => Descriptor::new(
+                Kind::magnetic_flux_linkage_per_time()?,
+                Measure::coherent(),
+                Role::Difference,
+            )?,
+            Self::FluxSecondDerivative => Descriptor::new(
+                Kind::magnetic_flux_linkage_per_time_squared()?,
+                Measure::coherent(),
+                Role::Difference,
+            )?,
             Self::Inductance => LcQuantity::Inductance.descriptor()?,
             Self::Capacitance => LcQuantity::Capacitance.descriptor()?,
             Self::Rate => LcQuantity::Rate.descriptor()?,
@@ -108,7 +164,15 @@ impl LcWaveformRole {
             Self::VoltageAmplitude => Some(LcQuantity::VoltageAmplitude),
             Self::CurrentAmplitude => Some(LcQuantity::CurrentAmplitude),
             Self::InitialAngle => Some(LcQuantity::InitialPhase),
-            Self::InitialVoltage
+            Self::VoltageDerivative
+            | Self::VoltageSecondDerivative
+            | Self::CurrentDerivative
+            | Self::CurrentSecondDerivative
+            | Self::ChargeDerivative
+            | Self::ChargeSecondDerivative
+            | Self::FluxDerivative
+            | Self::FluxSecondDerivative
+            | Self::InitialVoltage
             | Self::InitialCurrent
             | Self::ElementRatio
             | Self::VoltageSample
@@ -131,11 +195,11 @@ pub struct LcWaveformPosition {
     /// Physical tag, distinct from equal-dimensional tags.
     role: LcWaveformRole,
     /// Original LC instance index.
-    instance: usize,
+    pub(crate) instance: usize,
     /// Original sample index, if this is a sampled coordinate.
-    sample: Option<usize>,
+    pub(crate) sample: Option<usize>,
     /// Original query index, if this is a requested coordinate.
-    query: Option<usize>,
+    pub(crate) query: Option<usize>,
     /// Selected source index, if directly supplied.
     source: Option<usize>,
     /// Original physical descriptor and input measure.

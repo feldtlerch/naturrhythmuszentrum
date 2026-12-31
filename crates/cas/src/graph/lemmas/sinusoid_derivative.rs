@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Retention of the canonical checked question and its portable proof closure.
-use super::{AnonymousLemma, Cas, Edge, LogicalId, Undo, Vertex, VertexKind, size};
+use super::{AnonymousLemma, Cas, Edge, EdgeIndex, LogicalId, Undo, Vertex, VertexKind, size};
 use crate::budget::{Budget, BudgetKind};
 use crate::graph::{Handle, StoredKey};
 use crate::{Fault, Location};
@@ -14,11 +14,49 @@ const AT: Location = Location::new("sinusoid derivative retention");
 pub(crate) struct Lemma {
     /// Kind-qualified closure shared with the graph index.
     pub(super) key: Arc<[u8]>,
+    /// Original checked domain.
+    context: Handle,
+    /// Citation from the domain to this judgment.
+    citation: EdgeIndex<u32>,
     /// Complete payload, including the shared allocation once.
     pub(super) bytes: u64,
 }
 
 impl Cas {
+    /// Authenticate the local checked judgment before exposing its canonical wire.
+    pub(crate) fn sinusoid_derivative_wire(
+        &self,
+        handle: &Handle,
+        context: &Handle,
+        budget: &mut Budget,
+    ) -> Result<&[u8], Fault> {
+        let invalid = || Fault::invalid(crate::InvalidCode::EndpointMismatch, AT);
+        let id = self.checked(handle, budget)?;
+        let Vertex::AnonymousLemma(node) = self.state.node(id, budget)? else {
+            return Err(invalid());
+        };
+        let AnonymousLemma::SinusoidDerivative(node) = node.as_ref() else {
+            return Err(invalid());
+        };
+        budget.work(5, AT)?;
+        let source = self
+            .state
+            .index(self.checked(&node.context, budget)?, budget)?;
+        let target = self.state.index(id, budget)?;
+        if &node.context != context
+            || self.state.graph.edge_endpoints(node.citation) != Some((source, target))
+            || !matches!(
+                self.state.graph.edge_weight(node.citation),
+                Some(Edge::CheckedEvidence)
+            )
+        {
+            return Err(invalid());
+        }
+        node.key
+            .strip_prefix(&[VertexKind::AnonymousLemma.tag(), 14])
+            .ok_or_else(invalid)
+    }
+
     /// Admit only after complete expected-endpoint replay.
     pub(crate) fn retain_sinusoid_derivative(
         &mut self,
@@ -56,7 +94,9 @@ impl Cas {
                 self.state.judgment_bytes,
                 AT,
             )?;
-            return Ok(self.handle(id));
+            let handle = self.handle(id);
+            self.sinusoid_derivative_wire(&handle, context, budget)?;
+            return Ok(handle);
         }
         super::lc_joint::preflight(self, 1, bytes, budget, AT)?;
         let stored_key: StoredKey = Arc::clone(&key).into();
@@ -83,9 +123,12 @@ impl Cas {
             key: Some(Arc::clone(&key).into()),
             policy: None,
         })?;
+        let citation = EdgeIndex::new(self.state.graph.edge_count() + 1);
         let index = self.state.graph.add_node(Vertex::AnonymousLemma(Box::new(
             AnonymousLemma::SinusoidDerivative(Lemma {
                 key: Arc::clone(&key),
+                context: context.clone(),
+                citation,
                 bytes,
             }),
         )));

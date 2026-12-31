@@ -72,7 +72,47 @@ const fn invalid() -> Fault {
     Fault::invalid(InvalidCode::EndpointMismatch, AT)
 }
 
+/// Independently expected endpoints authenticated against retained evidence.
+#[derive(Debug)]
+pub struct CheckedClaim<'a>(&'a Question<'a>);
+
+impl<'a> CheckedClaim<'a> {
+    /// Complete checked question in the caller's store.
+    #[must_use]
+    pub const fn question(&self) -> &'a Question<'a> {
+        self.0
+    }
+}
+
 impl Cas {
+    /// Authenticate an existing judgment against an independent local request.
+    /// # Errors
+    /// Refuses stale citations, different endpoints and insufficient resources.
+    pub fn sinusoid_derivative_claim<'a>(
+        &self,
+        handle: &Handle,
+        expected: &'a Question<'a>,
+        budget: &mut Budget,
+    ) -> Result<CheckedClaim<'a>, Fault> {
+        budget.with_work_phase("sinusoid derivative", "claim", |budget| {
+            budget.work(1, AT)?;
+            budget.check(BudgetKind::ProofNodes, size(expected.modes.len(), AT)?, AT)?;
+            let wire = self.sinusoid_derivative_wire(handle, expected.context, budget)?;
+            budget.check(BudgetKind::WitnessBytes, size(wire.len(), AT)?, AT)?;
+            let prefix = wire::question(self, expected, budget)?;
+            budget.check(
+                BudgetKind::StagedPayloadBytes,
+                size(prefix.capacity(), AT)?,
+                AT,
+            )?;
+            budget.work(size(prefix.len(), AT)?, AT)?;
+            if !wire.starts_with(&prefix) {
+                return Err(invalid());
+            }
+            Ok(CheckedClaim(expected))
+        })
+    }
+
     /// Produce and check an ordered analytic derivative certificate.
     /// # Errors
     /// Refuses unproved coefficients, wrong endpoints and exhausted resources.
