@@ -620,6 +620,10 @@ Classify reached cover, dependency, face, inventory, window and public-bridge ch
 
 Completed: Endpoint comparisons and time-piece slots now use symbolic Work under (`dec:nrz:work-observation-future-union-face-replay-tariffs`), with measured admission boundaries and storage controls recorded under (`req:nrz:work-observation-future-union-face-replay-evidence`); synthetic allocator-failure injection remains unexercised.
 
+**Step (Migrate the future-union growth verdict to symbolic Work)** · `step:nrz:backlog-work-future-union-growth-verdict`
+
+Implement the ordered output check and endpoint charge in (`dec:nrz:work-observation-future-union-growth-verdict-tariff`) and reconcile the scoped and portable controls under (`req:nrz:work-observation-future-union-growth-verdict-evidence`). Keep the installed debit until the measured replacement passes review under (`rule:nrz:reviewed-figure-changes`). This proceeds in parallel with LC closing without adding a prerequisite.
+
 **Step (Establish the checker memo migration envelope)** · `step:nrz:backlog-work-checker-memo-envelope`
 
 Establish one of the two envelope paths in (`dec:nrz:work-observation-checker-memo-envelope`) for the physical checker and declaration memo, and supply the evidence in (`req:nrz:work-observation-checker-memo-evidence`). Retain the four installed charges and all admission figures until a reviewed tariff replaces them. This proceeds in parallel with LC closing without adding a prerequisite.
