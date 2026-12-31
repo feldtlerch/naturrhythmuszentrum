@@ -577,9 +577,10 @@ fn lc_affine_timing_clock_phase_resource_boundaries() -> TestResult {
     let receipt =
         cas.construct_lc_affine_timing_clock_phase(&original, &mut construction_budget)?;
     let construction = construction_budget.usage().work;
+    let tariff = 82;
     assert_eq!(
         construction,
-        proposal + verification + scope_work + encoding + predicates + storage
+        proposal + verification + scope_work + encoding + predicates + tariff
     );
     let certificate = receipt.certificate(&cas, &mut wide()?)?;
     let mut receiver = Cas::new(limits())?;
@@ -600,8 +601,9 @@ fn lc_affine_timing_clock_phase_resource_boundaries() -> TestResult {
     let receive_verify = receive_pass.usage().work - receive_scope - decoding;
     drop(geometry::predicates(&original, &mut receive_pass)?);
     let receive_predicates = receive_pass.usage().work - receive_scope - decoding - receive_verify;
-    let receive_storage = replay - receive_pass.usage().work;
-    assert_eq!(receive_storage, storage + 256);
+    let replay_tariff = replay - receive_pass.usage().work;
+    assert_eq!(replay_tariff, tariff + bytes.len() as u64 + 256);
+    assert_eq!(storage, 4_187_188);
     assert_eq!(
         [receive_scope, receive_verify, receive_predicates],
         [scope_work, verification, predicates]
@@ -621,7 +623,7 @@ fn lc_affine_timing_clock_phase_resource_boundaries() -> TestResult {
             scope_work,
             encoding,
             predicates,
-            storage,
+            tariff,
             construction,
             decoding,
             replay,
@@ -634,12 +636,12 @@ fn lc_affine_timing_clock_phase_resource_boundaries() -> TestResult {
             1_581,
             17_381,
             379_317_900,
-            4_187_188,
-            747_000_708,
+            82,
+            742_813_602,
             67_355,
-            569_110_414,
-            3_755,
-            742_798_313
+            564_930_449,
+            3_325,
+            742_797_965
         ]
     );
     let default =

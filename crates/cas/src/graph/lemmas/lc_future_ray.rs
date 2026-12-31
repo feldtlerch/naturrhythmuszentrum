@@ -175,7 +175,7 @@ impl Cas {
         budget.work(1, AT)?;
         let context_id = self.checked(context, budget)?;
         self.state.context(context_id, budget)?;
-        let (request, proposal) = receipt.checked_parts(self, budget)?;
+        let (request, proposal) = receipt.publication_parts(self, budget)?;
         let claim = lc_future_ray::claim_key(self, context, request, proposal, budget)?;
         let key_bytes = claim.len().saturating_add(2);
         let shell = size_of::<AnonymousLemma>() as u64
@@ -189,7 +189,6 @@ impl Cas {
             shell.saturating_add(key_bytes as u64),
             AT,
         )?;
-        budget.work(shell.saturating_add(1), AT)?;
         let mut key = Vec::new();
         key.try_reserve_exact(key_bytes)
             .map_err(|_| Fault::allocation(AT))?;
@@ -273,6 +272,10 @@ impl Cas {
         self.state.payload = self.state.payload.saturating_add(bytes);
         self.state.judgment_bytes = self.state.judgment_bytes.saturating_add(bytes);
         self.state.judgment_count += 1;
+        tracing::event!(name:"nrz.layout",target:"nrz::work",tracing::Level::TRACE,
+            family="cas.enclosure",operation="ray publication",tariff_revision=1_u64,
+            phase="receipt",action="storage",count=shell,unit="bytes",
+            outcome="completed",complete=true,loss=false);
         Ok(CheckedFutureRay {
             handle: self.handle(id),
             owner: Arc::clone(&self.memo_owner),
@@ -359,7 +362,7 @@ mod tests {
         let begin = PiAffine::rational(crate::Rational::from_ratio(10, 1, &mut budget()?)?);
         let mut measured = budget()?;
         let tail = check_outer_growth_tail(&cas, &request, &checked, &begin, &pi, &mut measured)?;
-        assert_eq!(measured.usage().work, 13_457);
+        assert_eq!(measured.usage().work, 13_164);
         assert_eq!(tail.begin(), &begin);
         assert_eq!(tail.child().handle(), checked.handle());
         crate::enclosure::lc_future_union::growth::check_tail_after_root(
@@ -379,7 +382,7 @@ mod tests {
                 == crate::FaultKind::Invalid(crate::InvalidCode::UnsupportedCertificate))
         );
         let mut one_below = Budget::new(Limits {
-            work: 13_456,
+            work: 13_163,
             ..Limits::blind_cubic()
         })?;
         assert!(matches!(
@@ -388,8 +391,8 @@ mod tests {
                 .kind,
             crate::FaultKind::Exhausted {
                 budget: BudgetKind::Work,
-                limit: 13_456,
-                needed: 13_457,
+                limit: 13_163,
+                needed: 13_164,
                 ..
             }
         ));
@@ -438,19 +441,23 @@ mod tests {
         );
         let mut foreign = Cas::new(Limits::blind_cubic())?;
         let foreign_context = make_context(&mut foreign)?;
+        let mut rejected_context = budget()?;
         assert_eq!(
-            cas.retain_checked_future_ray(receipt.clone(), &foreign_context, &mut budget()?)
+            cas.retain_checked_future_ray(receipt.clone(), &foreign_context, &mut rejected_context)
                 .expect_err("foreign context")
                 .kind,
             crate::FaultKind::Invalid(InvalidCode::ForeignHandle)
         );
+        assert_eq!(rejected_context.usage().work, 1);
+        let mut rejected_receipt = budget()?;
         assert_eq!(
             foreign
-                .retain_checked_future_ray(receipt, &foreign_context, &mut budget()?)
+                .retain_checked_future_ray(receipt, &foreign_context, &mut rejected_receipt)
                 .expect_err("foreign receipt")
                 .kind,
             crate::FaultKind::Invalid(InvalidCode::ForeignHandle)
         );
+        assert_eq!(rejected_receipt.usage().work, 64);
         assert!(
             foreign
                 .checked_future_ray(&checked, &mut budget()?)
@@ -480,7 +487,7 @@ mod tests {
         let checked = cas.retain_checked_future_ray(receipt, &context, &mut measured)?;
         let work = measured.usage().work;
         let bytes = cas.lc_future_fibre_map_prior_bytes();
-        assert_eq!(work, 10_760);
+        assert_eq!(work, 8_919);
         assert_eq!(bytes, 12_448);
         let separately_checked = cas.construct_lc_future_ray(&request, &mut budget()?)?;
         let hit = cas.retain_checked_future_ray(separately_checked, &context, &mut budget()?)?;
@@ -491,7 +498,7 @@ mod tests {
         let work_request = future_ray_test_request(&work_case)?;
         let work_receipt = work_case.construct_lc_future_ray(&work_request, &mut budget()?)?;
         let mut one_below_work = Budget::new(Limits {
-            work: 10_759,
+            work: 8_918,
             ..Limits::blind_cubic()
         })?;
         let fault = work_case
@@ -502,8 +509,8 @@ mod tests {
                 fault.kind,
                 crate::FaultKind::Exhausted {
                     budget: BudgetKind::Work,
-                    limit: 10_759,
-                    needed: 10_760,
+                    limit: 8_918,
+                    needed: 8_919,
                     ..
                 }
             ),

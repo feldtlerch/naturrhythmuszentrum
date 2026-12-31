@@ -547,7 +547,7 @@ fn work_boundary() -> TestResult {
     measured.work(17, Location::new("prior work"))?;
     LcJointOriginal::new(request(&source)?, &mut measured)?;
     let exact = measured.usage().work;
-    assert_eq!(exact, 2_588_998);
+    assert_eq!(exact, 2_552_016);
     let exact_limits = Limits {
         work: exact,
         ..Limits::default()
@@ -691,7 +691,7 @@ fn check_boundaries() -> TestResult {
         assert_eq!(
             (exact, staged, output),
             if expected {
-                (4_599, 10_924, 10_924)
+                (4_175, 10_924, 10_924)
             } else {
                 (96, 0, 0)
             }
@@ -1014,7 +1014,7 @@ fn branch_bridge_boundaries() -> TestResult {
     };
     let (result, exact_work) = branch_attempt(wide.clone())?;
     result?;
-    assert_eq!(exact_work, 7_043_189);
+    assert_eq!(exact_work, 6_959_852);
     let (result, spent) = branch_attempt(Limits {
         work: exact_work,
         ..wide
@@ -1267,8 +1267,8 @@ fn proved_branch_boundaries() -> TestResult {
         let (result, work) = prove_attempt(direction, wide.clone())?;
         result?;
         let (expected_work, expected_staged, expected_output) = match direction {
-            LcJointBridgeDirection::Forward => (4_494_116, 143_140, 141_703),
-            LcJointBridgeDirection::Lifting => (5_054_762, 146_468, 155_581),
+            LcJointBridgeDirection::Forward => (4_459_926, 143_140, 141_703),
+            LcJointBridgeDirection::Lifting => (5_020_572, 146_468, 155_581),
         };
         assert_eq!(work, expected_work);
         prove_attempt(
@@ -2135,7 +2135,7 @@ fn complete_root_prepare_boundaries() -> TestResult {
     );
     let staged = complete_byte_pin(BudgetKind::StagedPayloadBytes, complete_prepare_attempt)?;
     let output = complete_byte_pin(BudgetKind::OutputBytes, complete_prepare_attempt)?;
-    assert_eq!((work, staged, output), (13_779_847, 165_072, 95_547));
+    assert_eq!((work, staged, output), (13_637_736, 165_072, 95_547));
     Ok(())
 }
 
@@ -2175,8 +2175,8 @@ fn complete_root_proof_boundaries() -> TestResult {
         assert_eq!(
             (work, staged, output),
             match direction {
-                LcJointBridgeDirection::Forward => (1_298_368, 151_852, 175_661),
-                LcJointBridgeDirection::Lifting => (1_594_979, 135_440, 173_557),
+                LcJointBridgeDirection::Forward => (1_297_957, 151_852, 175_661),
+                LcJointBridgeDirection::Lifting => (1_594_568, 135_440, 173_557),
             }
         );
     }
@@ -2833,7 +2833,7 @@ fn finite_union_boundaries() -> TestResult {
     );
     let staged = complete_byte_pin(BudgetKind::StagedPayloadBytes, finite_union_attempt)?;
     let output = complete_byte_pin(BudgetKind::OutputBytes, finite_union_attempt)?;
-    assert_eq!((work, staged, output), (32_804_795, 1_688_652, 553_874));
+    assert_eq!((work, staged, output), (32_649_588, 1_688_652, 553_874));
     Ok(())
 }
 
@@ -2861,7 +2861,7 @@ fn finite_union_lifting_boundaries() -> TestResult {
     );
     let staged = complete_byte_pin(BudgetKind::StagedPayloadBytes, finite_union_lifting_attempt)?;
     let output = complete_byte_pin(BudgetKind::OutputBytes, finite_union_lifting_attempt)?;
-    assert_eq!((work, staged, output), (32_865_108, 1_819_158, 718_800));
+    assert_eq!((work, staged, output), (32_709_901, 1_819_158, 718_800));
     Ok(())
 }
 
@@ -3350,9 +3350,9 @@ fn verdict_admission() -> TestResult {
             Ok((result, budget.usage().work))
         };
         let (work, output_bytes, staged_payload_bytes, operation) = match index {
-            0 => (43_354_824, 23_765, 2_016_913, "check union window"),
-            1 => (71_179_410, 23_765, 2_016_913, "check union growth ray"),
-            _ => (64_515_640, 32_630, 1_897_455, "check union relative period"),
+            0 => (43_229_370, 23_765, 2_016_913, "check union window"),
+            1 => (70_928_502, 23_765, 2_016_913, "check union growth ray"),
+            _ => (64_208_600, 32_630, 1_897_455, "check union relative period"),
         };
         let exact = Limits {
             work,
@@ -3824,19 +3824,19 @@ fn portable_admission() -> TestResult {
     assert_eq!(size_of::<nrz_bindings::LcJointPortableVerdict<'_>>(), 776);
     let pins = [
         [
-            (44_478_084, 690_291, 2_350_100),
+            (44_352_630, 690_291, 2_350_100),
             (151_726, 839_093, 151_626),
-            (72_476_082, 690_291, 2_350_100),
+            (72_225_174, 690_291, 2_350_100),
         ],
         [
-            (72_302_718, 690_307, 2_350_100),
+            (72_051_810, 690_307, 2_350_100),
             (151_734, 839_117, 151_634),
-            (100_300_716, 690_307, 2_350_100),
+            (99_924_354, 690_307, 2_350_100),
         ],
         [
-            (65_137_378, 481_557, 2_163_248),
+            (64_830_338, 481_557, 2_163_248),
             (88_762, 567_395, 88_662),
-            (94_633_829, 497_614, 2_163_248),
+            (94_173_269, 497_614, 2_163_248),
         ],
     ];
     for (index, request) in requests.into_iter().enumerate() {

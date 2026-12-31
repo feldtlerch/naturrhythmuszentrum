@@ -326,7 +326,7 @@ All 40 direct sites (17 in bindings and 23 in matrix) use the boundaries in (`se
 
 **Step (Implement fibre receipt symbolic Work)** · `step:nrz:backlog-work-fibre-receipts-pilot`
 
-Implement (`sec:nrz:work-observation-fibre-receipts`): migrate the 34 receipt/future sites and ten ABI-derived debits while preserving 44 affine child sites, explicit method composition and concrete storage. Supply bounded intake, independent envelopes, mirrored observations and reconciled complete caller controls. Add no prerequisite to LC closing under (`dec:nrz:backlog-work-observation-order`).
+Completed: (`sec:nrz:work-observation-fibre-receipts`) now governs all 34 receipt and future-ray sites. Supplied mathematical inputs replace ten layout-based debits. All 44 affine child sites retain their own charges. Entry and remainder controls, independent geometric fixtures, forwarding, rollback and bounded observation checks cover the receipt boundaries. Caller totals include source replay and retained rechecks. Concrete storage admission and LC closing remain independent under (`dec:nrz:backlog-work-observation-order`).
 
 **Step (Implement policy matching symbolic Work)** · `step:nrz:backlog-work-policy-matching-pilot`
 

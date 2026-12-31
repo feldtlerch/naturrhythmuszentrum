@@ -5178,7 +5178,7 @@ mod tests {
         )?;
         let work = measured.usage().work;
         let storage = cas.lc_future_fibre_map_bytes(result.judgment(), &mut budget()?)?;
-        assert_eq!(work, 519_931);
+        assert_eq!(work, 519_630);
         assert_eq!(storage, 20_757);
         assert_eq!(before_storage, 12_614);
         // Keep the logical tariff fixed while the same checked record has
@@ -5338,8 +5338,8 @@ mod tests {
             crate::FaultKind::Exhausted {
                 reason: crate::error::Exhaustion::Limit,
                 budget: BudgetKind::Work,
-                limit: 519_930,
-                needed: 519_931,
+                limit: 519_629,
+                needed: 519_630,
             }
         ));
         assert!(short.usage().work > 0);
@@ -5678,7 +5678,7 @@ mod tests {
             &bytes,
             &mut replay_budget,
         )?;
-        assert_eq!(replay_budget.usage().work, 537_075);
+        assert_eq!(replay_budget.usage().work, 536_774);
         assert_eq!(
             imported.claim(&cas, &mut budget()?)?.1.direction(),
             relation::Conclusion::Forward
@@ -5783,7 +5783,7 @@ mod tests {
         };
         let before = cas.lc_future_fibre_map_prior_bytes();
         let mut short_replay = Budget::new(Limits {
-            work: 537_074,
+            work: 536_773,
             ..Limits::blind_cubic()
         })?;
         let fault = cas
@@ -5801,8 +5801,8 @@ mod tests {
                 fault.kind,
                 crate::FaultKind::Exhausted {
                     budget: BudgetKind::Work,
-                    limit: 537_074,
-                    needed: 537_075,
+                    limit: 536_773,
+                    needed: 536_774,
                     ..
                 }
             ),
@@ -9264,10 +9264,10 @@ mod tests {
             &isomorphism_bytes,
             &mut replay_budget,
         )?;
-        assert_eq!(replay_budget.usage().work, 1_520_294);
+        assert_eq!(replay_budget.usage().work, 1_519_993);
         assert_eq!(imported_isomorphism.judgment(), isomorphism.judgment());
         let mut short_replay = Budget::new(Limits {
-            work: 1_520_293,
+            work: 1_519_992,
             ..Limits::blind_cubic()
         })?;
         let fault = cas
@@ -9287,8 +9287,8 @@ mod tests {
                 fault.kind,
                 crate::FaultKind::Exhausted {
                     budget: BudgetKind::Work,
-                    limit: 1_520_293,
-                    needed: 1_520_294,
+                    limit: 1_519_992,
+                    needed: 1_519_993,
                     ..
                 }
             ),

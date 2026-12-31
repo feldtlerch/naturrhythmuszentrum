@@ -5,6 +5,7 @@ use super::{
     AT, FutureRayProposal, FutureRayRequest, FutureRaySource, REPLAY_AT, SCHEMA, check, claim, wire,
 };
 use crate::budget::{Budget, BudgetKind};
+use crate::enclosure::lc_affine_fibre::charge::{self, Measure};
 use crate::enclosure::lc_affine_fibre::{self, PiAffine};
 use crate::{Cas, Fault, InvalidCode, Rational};
 use std::borrow::Cow;
@@ -18,6 +19,7 @@ impl FutureRayCertificate {
     /// # Errors
     /// Refuses exhausted resources.
     pub fn from_bytes(bytes: &[u8], b: &mut Budget) -> Result<Self, Fault> {
+        b.work(1, AT)?;
         b.check(BudgetKind::WitnessBytes, bytes.len() as u64, AT)?;
         b.check(BudgetKind::StagedPayloadBytes, bytes.len() as u64, AT)?;
         b.work(bytes.len() as u64, AT)?;
@@ -25,6 +27,7 @@ impl FutureRayCertificate {
         copy.try_reserve_exact(bytes.len())
             .map_err(|_| Fault::allocation(AT))?;
         copy.extend_from_slice(bytes);
+        charge::mirror("copy", "bytes", bytes.len() as u64);
         Ok(Self(copy))
     }
     /// Export charged bytes.
@@ -61,7 +64,7 @@ pub(super) enum SourceReceipt {
 fn copy_points<'a>(
     vertices: impl Iterator<Item = &'a [PiAffine]>,
     count: usize,
-    b: &mut Budget,
+    b: &Budget,
 ) -> Result<claim::SourcePoints, Fault> {
     let mut bytes = count
         .checked_mul(std::mem::size_of::<Vec<PiAffine>>())
@@ -69,7 +72,6 @@ fn copy_points<'a>(
         .ok_or_else(|| Fault::capacity(BudgetKind::StagedPayloadBytes, AT))?;
     b.check(BudgetKind::StagedVertices, count as u64, AT)?;
     b.check(BudgetKind::StagedPayloadBytes, bytes, AT)?;
-    b.work(bytes, AT)?;
     let mut result = Vec::new();
     result
         .try_reserve_exact(count)
@@ -88,13 +90,14 @@ fn copy_points<'a>(
             .checked_add(point_bytes)
             .ok_or_else(|| Fault::capacity(BudgetKind::StagedPayloadBytes, AT))?;
         b.check(BudgetKind::StagedPayloadBytes, bytes, AT)?;
-        b.work(point_bytes, AT)?;
         let mut copy = Vec::new();
         copy.try_reserve_exact(point.len())
             .map_err(|_| Fault::allocation(AT))?;
         copy.extend_from_slice(point);
         result.push(copy);
     }
+    charge::mirror("storage", "bytes", bytes);
+    charge::mirror("copy", "points", result.len() as u64);
     Ok(result)
 }
 
@@ -174,7 +177,7 @@ pub(super) fn sources(
     request: &FutureRayRequest,
     b: &mut Budget,
 ) -> Result<(Vec<SourceReceipt>, Vec<claim::SourcePoints>), Fault> {
-    b.work(1, AT)?;
+    charge::mirror("visit", "branches", request.branches.len() as u64);
     let mut receipts = Vec::new();
     let mut points = Vec::new();
     receipts
@@ -332,24 +335,25 @@ pub(super) fn retain(
     receipts: Vec<SourceReceipt>,
     points: Vec<claim::SourcePoints>,
     bytes: &[u8],
-    b: &mut Budget,
+    b: &Budget,
 ) -> Result<FutureRayReceipt, Fault> {
     let storage = storage_inventory(request, &proposal, &receipts, &points, bytes.len()).total();
     b.check(BudgetKind::OutputBytes, storage, AT)?;
     b.check(BudgetKind::StagedPayloadBytes, storage, AT)?;
-    b.work(storage, AT)?;
     let mut wire = Vec::new();
     wire.try_reserve_exact(bytes.len())
         .map_err(|_| Fault::allocation(AT))?;
     wire.extend_from_slice(bytes);
-    Ok(FutureRayReceipt {
+    let receipt = FutureRayReceipt {
         original: request.clone(),
         proposal,
         sources: receipts,
         points,
         wire,
         owner: Arc::clone(&cas.memo_owner),
-    })
+    };
+    charge::mirror("storage", "bytes", storage);
+    Ok(receipt)
 }
 
 impl Cas {
@@ -361,6 +365,7 @@ impl Cas {
         request: &FutureRayRequest,
         b: &mut Budget,
     ) -> Result<FutureRayReceipt, Fault> {
+        request.admit(0, b)?;
         let (receipts, points) = sources(self, request, b)?;
         let proposal = claim::propose(request, &points, b)?;
         check::verify(request, &points, &proposal, b)?;
@@ -377,6 +382,7 @@ impl Cas {
         certificate: &FutureRayCertificate,
         b: &mut Budget,
     ) -> Result<FutureRayReceipt, Fault> {
+        request.admit(certificate.0.len(), b)?;
         let scope = wire::scope(request, b)?;
         let proposal = wire::decode(&certificate.0, &scope, b).map_err(replay_fault)?;
         let (receipts, points) = sources(self, request, b).map_err(replay_fault)?;
@@ -399,7 +405,25 @@ impl FutureRayReceipt {
         cas: &Cas,
         budget: &mut Budget,
     ) -> Result<(&'a FutureRayRequest, &'a FutureRayProposal), Fault> {
-        budget.work(1 + self.sources.len() as u64, AT)?;
+        budget.work(1, AT)?;
+        Measure::header(budget, self.sources.len())?;
+        budget.work(self.sources.len() as u64, AT)?;
+        self.authenticated_parts(cas)
+    }
+    /// Publication already paid for this owner inventory.
+    pub(crate) fn publication_parts<'a>(
+        &'a self,
+        cas: &Cas,
+        budget: &mut Budget,
+    ) -> Result<(&'a FutureRayRequest, &'a FutureRayProposal), Fault> {
+        self.original.remainder(0, budget)?;
+        self.authenticated_parts(cas)
+    }
+    /// Check all retained owners after admission.
+    fn authenticated_parts<'a>(
+        &'a self,
+        cas: &Cas,
+    ) -> Result<(&'a FutureRayRequest, &'a FutureRayProposal), Fault> {
         if !Arc::ptr_eq(&self.owner, &cas.memo_owner)
             || self.sources.iter().any(|source| !match source {
                 SourceReceipt::Timing(receipt) => receipt.same_owner(cas),
@@ -409,6 +433,7 @@ impl FutureRayReceipt {
         {
             return Err(Fault::invalid(InvalidCode::ForeignHandle, AT));
         }
+        charge::mirror("compare", "owners", self.sources.len() as u64);
         Ok((&self.original, &self.proposal))
     }
     /// Direct allocation residence for one retained clone of this checked ray.
@@ -470,6 +495,7 @@ impl FutureRayReceipt {
         cas: &Cas,
         b: &mut Budget,
     ) -> Result<&'a FutureRayProposal, Fault> {
+        self.original.admit(0, b)?;
         if !Arc::ptr_eq(&self.owner, &cas.memo_owner) {
             return Err(Fault::invalid(InvalidCode::ForeignHandle, AT));
         }
@@ -492,11 +518,12 @@ impl FutureRayReceipt {
         current: &FutureRayRequest,
         b: &mut Budget,
     ) -> Result<Cow<'a, Self>, Fault> {
+        let equal = current.same_charged(&self.original, b)?;
         if !Arc::ptr_eq(&self.owner, &cas.memo_owner) {
             return Err(Fault::invalid(InvalidCode::ForeignHandle, AT));
         }
-        if current.same_charged(&self.original, b)? {
-            check::verify(current, &self.points, &self.proposal, b)?;
+        if equal {
+            self.proposal(cas, b)?;
             return Ok(Cow::Borrowed(self));
         }
         let fresh = cas.construct_lc_future_ray(current, b)?;
@@ -513,6 +540,10 @@ impl FutureRayReceipt {
         b: &mut Budget,
     ) -> Result<FutureRayWitness, Fault> {
         self.proposal(cas, b)?;
+        b.work(1, AT)?;
+        let mut m = Measure::default();
+        m.rational(lambda)?;
+        m.pay(b)?;
         if lambda.is_negative()
             || lambda.compare(&Rational::one(), b)? == std::cmp::Ordering::Greater
         {
@@ -568,11 +599,55 @@ impl FutureRayReceipt {
 }
 
 impl FutureRayRequest {
+    /// Check both comparison inventories before traversing either.
+    fn headers(&self, b: &Budget) -> Result<(), Fault> {
+        Measure::header(b, self.branches.len())?;
+        b.check(BudgetKind::NameBytes, self.epoch.len() as u64, AT)
+    }
+    /// Price only supplied reference data and branch scalar and source fields.
+    fn measure(&self, m: &mut Measure, b: &Budget) -> Result<(), Fault> {
+        self.headers(b)?;
+        m.add(self.epoch.len() as u64)?;
+        m.add(self.branches.len() as u64)?;
+        m.rational(&self.reference)?;
+        m.rational(&self.safe_reference.base)?;
+        m.rational(&self.safe_reference.pi)?;
+        for branch in &self.branches {
+            branch.source.measure(m, b, false)?;
+        }
+        Ok(())
+    }
+    /// Enter construction or specialized replay.
+    pub(super) fn admit(&self, wire: usize, b: &mut Budget) -> Result<(), Fault> {
+        b.work(1, AT)?;
+        self.remainder(wire, b)
+    }
+    /// Publication pays entry before the context child.
+    fn remainder(&self, wire: usize, b: &mut Budget) -> Result<(), Fault> {
+        charge::witness(b, wire)?;
+        let mut m = Measure::default();
+        m.add(wire as u64)?;
+        self.measure(&mut m, b)?;
+        m.pay(b)
+    }
     /// Compare complete current originals and scope under one caller ledger.
     /// # Errors
     /// Refuses exhausted comparison resources.
     pub fn same_charged(&self, other: &Self, b: &mut Budget) -> Result<bool, Fault> {
-        b.work(4, AT)?;
+        b.work(1, AT)?;
+        self.headers(b)?;
+        other.headers(b)?;
+        let mut m = Measure::default();
+        self.measure(&mut m, b)?;
+        other.measure(&mut m, b)?;
+        m.pay(b)?;
+        let equal = self.same_fields(other, b)?;
+        charge::mirror("compare", "requests", 2);
+        Ok(equal)
+    }
+
+    /// Compare the admitted inputs and any reached witness children.
+    fn same_fields(&self, other: &Self, b: &mut Budget) -> Result<bool, Fault> {
         if self.form != other.form
             || self.reference != other.reference
             || self.safe_reference != other.safe_reference
@@ -582,16 +657,14 @@ impl FutureRayRequest {
         {
             return Ok(false);
         }
-        b.work(self.epoch.len() as u64, AT)?;
         if self.epoch != other.epoch {
             return Ok(false);
         }
         for (left, right) in self.branches.iter().zip(&other.branches) {
-            b.work(2, AT)?;
             if left.id != right.id || left.shift != right.shift {
                 return Ok(false);
             }
-            if !left.source.same_charged(&right.source, b)? {
+            if !left.source.same_prepaid(&right.source, b)? {
                 return Ok(false);
             }
         }
@@ -600,18 +673,35 @@ impl FutureRayRequest {
 }
 
 impl FutureRaySource {
+    /// Select the supplied fibre inventory without reading certificate contents.
+    fn measure(&self, m: &mut Measure, b: &Budget, fibre: bool) -> Result<(), Fault> {
+        match self {
+            Self::Timing(r, _) => r.measure(m, b, fibre),
+            Self::ClockPhase(r, _) => r.measure(m, b, fibre),
+            Self::TimingClockPhase(r, _) => r.measure(m, b, fibre),
+        }
+    }
     /// Compare one original branch source and its portable certificate without
     /// cloning a complete future-ray request around the branch.
     pub(crate) fn same_charged(&self, other: &Self, b: &mut Budget) -> Result<bool, Fault> {
+        b.work(1, AT)?;
+        let mut m = Measure::default();
+        self.measure(&mut m, b, true)?;
+        other.measure(&mut m, b, true)?;
+        m.finish_fibre(b)?;
+        self.same_prepaid(other, b)
+    }
+    /// Only certificate exports remain independent below comparison.
+    fn same_prepaid(&self, other: &Self, b: &mut Budget) -> Result<bool, Fault> {
         Ok(match (self, other) {
             (Self::Timing(a, ac), Self::Timing(z, zc)) => {
-                a.same_charged(z, b)? && ac.to_bytes(b)? == zc.to_bytes(b)?
+                a.same_prepaid(z, b)? && ac.to_bytes(b)? == zc.to_bytes(b)?
             }
             (Self::ClockPhase(a, ac), Self::ClockPhase(z, zc)) => {
-                a.same_charged(z, b)? && ac.to_bytes(b)? == zc.to_bytes(b)?
+                a.same_prepaid(z, b)? && ac.to_bytes(b)? == zc.to_bytes(b)?
             }
             (Self::TimingClockPhase(a, ac), Self::TimingClockPhase(z, zc)) => {
-                a.same_charged(z, b)? && ac.to_bytes(b)? == zc.to_bytes(b)?
+                a.same_prepaid(z, b)? && ac.to_bytes(b)? == zc.to_bytes(b)?
             }
             _ => false,
         })
@@ -623,6 +713,7 @@ impl FutureRayProposal {
     /// # Errors
     /// Refuses exhausted copy resources.
     pub fn copy_charged(&self, b: &mut Budget) -> Result<Self, Fault> {
+        b.work(1, AT)?;
         let bytes = wire::encode(&[], self, b)?;
         b.check(BudgetKind::OutputBytes, bytes.len() as u64, AT)?;
         b.check(

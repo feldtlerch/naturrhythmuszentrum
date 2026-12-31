@@ -6,6 +6,7 @@ use super::{
     claim, wire,
 };
 use crate::budget::{Budget, BudgetKind};
+use crate::enclosure::lc_affine_fibre::charge::{self, Measure};
 use crate::{Cas, Fault, InvalidCode};
 use std::borrow::Cow;
 use std::sync::Arc;
@@ -19,10 +20,15 @@ impl Certificate {
     pub(crate) const fn storage_len(&self) -> u64 {
         self.0.len() as u64
     }
+    /// Borrow the already retained witness under its request owner.
+    pub(crate) fn retained_wire(&self) -> &[u8] {
+        &self.0
+    }
     /// Copy bounded hostile bytes without trusting their mathematical fields.
     /// # Errors
     /// Refuses exhausted caller witness and staging limits.
     pub fn from_bytes(bytes: &[u8], budget: &mut Budget) -> Result<Self, Fault> {
+        budget.work(1, AT)?;
         budget.check(BudgetKind::WitnessBytes, bytes.len() as u64, AT)?;
         budget.check(BudgetKind::StagedPayloadBytes, bytes.len() as u64, AT)?;
         budget.work(bytes.len() as u64, AT)?;
@@ -30,6 +36,7 @@ impl Certificate {
         copy.try_reserve_exact(bytes.len())
             .map_err(|_| Fault::allocation(AT))?;
         copy.extend_from_slice(bytes);
+        charge::mirror("copy", "bytes", bytes.len() as u64);
         Ok(Self(copy))
     }
 
@@ -62,25 +69,39 @@ impl Topology {
     /// Refuses exhausted Work, output/staging bytes or allocation capacity.
     pub fn copy_charged(&self, b: &mut Budget) -> Result<Self, Fault> {
         b.work(1, AT)?;
-        let mut work = size_of::<Self>() as u64;
-        work = work.saturating_add((self.vertices.len() * size_of::<Vertex>()) as u64);
-        work = work.saturating_add((self.edges.len() * size_of::<Edge>()) as u64);
+        Measure::header(b, self.vertices.len())?;
+        Measure::header(b, self.edges.len())?;
+        let mut measure = Measure::default();
+        measure.add(self.vertices.len() as u64)?;
+        measure.add(self.edges.len() as u64)?;
         for vertex in &self.vertices {
-            work = work.saturating_add((vertex.active.len() * size_of::<u32>()) as u64);
+            Measure::header(b, vertex.active.len())?;
+            measure.add(vertex.active.len() as u64)?;
+            measure.point(&vertex.point, b)?;
+        }
+        for edge in &self.edges {
+            Measure::header(b, edge.supports.len())?;
+            measure.add(edge.supports.len() as u64)?;
+        }
+        let mut bytes = size_of::<Self>() as u64;
+        bytes = bytes.saturating_add((self.vertices.len() * size_of::<Vertex>()) as u64);
+        bytes = bytes.saturating_add((self.edges.len() * size_of::<Edge>()) as u64);
+        for vertex in &self.vertices {
+            bytes = bytes.saturating_add((vertex.active.len() * size_of::<u32>()) as u64);
             for point in &vertex.point {
                 for rational in [&point.base, &point.pi] {
                     let (n, d) = rational.component_bits();
-                    work = work.saturating_add((n.saturating_add(7) / 8).max(1));
-                    work = work.saturating_add((d.saturating_add(7) / 8).max(1));
+                    bytes = bytes.saturating_add((n.saturating_add(7) / 8).max(1));
+                    bytes = bytes.saturating_add((d.saturating_add(7) / 8).max(1));
                 }
             }
         }
         for edge in &self.edges {
-            work = work.saturating_add((edge.supports.len() * size_of::<u32>()) as u64);
+            bytes = bytes.saturating_add((edge.supports.len() * size_of::<u32>()) as u64);
         }
-        b.check(BudgetKind::OutputBytes, work, AT)?;
-        b.check(BudgetKind::StagedPayloadBytes, work.saturating_mul(2), AT)?;
-        b.work(work, AT)?;
+        b.check(BudgetKind::OutputBytes, bytes, AT)?;
+        b.check(BudgetKind::StagedPayloadBytes, bytes.saturating_mul(2), AT)?;
+        measure.pay(b)?;
         let mut vertices = Vec::new();
         vertices
             .try_reserve_exact(self.vertices.len())
@@ -111,22 +132,44 @@ impl Topology {
                 supports,
             });
         }
-        Ok(Self {
+        let topology = Self {
             dimension: self.dimension,
             vertices,
             edges,
-        })
+        };
+        charge::mirror("copy", "vertices", self.vertices.len() as u64);
+        charge::mirror("storage", "bytes", bytes);
+        Ok(topology)
     }
 }
 
 impl TimingRequest {
+    /// Pay the request boundary including any supplied witness.
+    pub(super) fn admit(&self, wire: usize, b: &mut Budget) -> Result<(), Fault> {
+        b.work(1, AT)?;
+        charge::witness(b, wire)?;
+        let mut m = Measure::default();
+        m.add(wire as u64)?;
+        self.measure(&mut m, b, true)?;
+        m.finish_fibre(b)
+    }
+
     /// Compare complete canonical originals with traversal and byte comparison charged.
     /// A mismatched source-order/version length within either request returns false.
     /// # Errors
     /// Refuses exhausted caller resources.
     pub fn same_charged(&self, other: &Self, b: &mut Budget) -> Result<bool, Fault> {
-        // Cover the two length checks here and their repeat in Receipt::apply.
-        b.work(4, AT)?;
+        b.work(1, AT)?;
+        self.headers(b)?;
+        other.headers(b)?;
+        let mut m = Measure::default();
+        self.measure(&mut m, b, true)?;
+        other.measure(&mut m, b, true)?;
+        m.finish_fibre(b)?;
+        self.same_prepaid(other, b)
+    }
+    /// Comparison below a paid request boundary retains both codec children.
+    pub(crate) fn same_prepaid(&self, other: &Self, b: &mut Budget) -> Result<bool, Fault> {
         if self.source_order.len() != self.source_versions.len()
             || other.source_order.len() != other.source_versions.len()
             || self.source_order.len() != other.source_order.len()
@@ -136,8 +179,9 @@ impl TimingRequest {
         }
         let left = wire::scope(self, b)?;
         let right = wire::scope(other, b)?;
-        b.work(left.len().max(right.len()) as u64, AT)?;
-        Ok(left == right)
+        let equal = left == right;
+        charge::mirror("compare", "requests", 2);
+        Ok(equal)
     }
 }
 
@@ -199,6 +243,7 @@ impl Receipt {
     /// # Errors
     /// Refuses foreign stores, stale originals or exhausted caller resources.
     pub fn topology<'a>(&'a self, cas: &Cas, b: &mut Budget) -> Result<&'a Topology, Fault> {
+        self.original.admit(0, b)?;
         if !Arc::ptr_eq(&self.owner, &cas.memo_owner) {
             return Err(Fault::invalid(InvalidCode::ForeignHandle, AT));
         }
@@ -225,12 +270,13 @@ impl Receipt {
         current: &TimingRequest,
         b: &mut Budget,
     ) -> Result<(Cow<'a, Topology>, Cow<'a, [SignPredicate]>), Fault> {
+        let unchanged = current.same_charged(&self.original, b)?;
         if !Arc::ptr_eq(&self.owner, &cas.memo_owner) {
             return Err(Fault::invalid(InvalidCode::ForeignHandle, AT));
         }
         // The charged canonical traversal covers complete field comparison when
         // source-vector lengths match; length tests precede deep comparisons.
-        if current.same_charged(&self.original, b)? {
+        if unchanged {
             return Ok((
                 Cow::Borrowed(&self.topology),
                 Cow::Borrowed(&self.original_signs),
@@ -261,6 +307,7 @@ impl Receipt {
         if current.source_versions == self.original.source_versions {
             return Err(claim::invalid());
         }
+        current.admit(0, b)?;
         let live = claim::propose(current, b)?;
         check::verify(current, &live, b)?;
         if live.dimension != self.topology.dimension
@@ -309,6 +356,7 @@ impl Cas {
         request: &TimingRequest,
         b: &mut Budget,
     ) -> Result<Receipt, Fault> {
+        request.admit(0, b)?;
         let proposed = claim::propose(request, b)?;
         check::verify(request, &proposed, b)?;
         let scope = wire::scope(request, b)?;
@@ -325,6 +373,7 @@ impl Cas {
         certificate: &Certificate,
         b: &mut Budget,
     ) -> Result<Receipt, Fault> {
+        expected.admit(certificate.0.len(), b)?;
         let scope = wire::scope(expected, b)?;
         let proposed = wire::decode(&certificate.0, &scope, b)?;
         self.transaction(b, |candidate, b| {
@@ -419,18 +468,19 @@ fn retain(
         .saturating_add(bytes.len() as u64);
     b.check(BudgetKind::OutputBytes, storage, AT)?;
     b.check(BudgetKind::StagedPayloadBytes, storage, AT)?;
-    b.work(storage, AT)?;
     let mut wire = Vec::new();
     wire.try_reserve_exact(bytes.len())
         .map_err(|_| Fault::allocation(AT))?;
     wire.extend_from_slice(bytes);
-    Ok(Receipt {
+    let receipt = Receipt {
         original: request.clone(),
         topology,
         original_signs,
         wire,
         owner: Arc::clone(&cas.memo_owner),
-    })
+    };
+    charge::mirror("storage", "bytes", storage);
+    Ok(receipt)
 }
 
 impl Receipt {
@@ -446,6 +496,7 @@ impl Receipt {
         b: &mut Budget,
     ) -> Result<super::TimingWitness, Fault> {
         self.apply(cas, current, b)?;
+        charge::restore(point, b)?;
         let (rows, pi) = claim::rows(current, b)?;
         for row in &rows {
             if claim::residual(row, point, b)?.sign(&pi, b)? == std::cmp::Ordering::Greater {

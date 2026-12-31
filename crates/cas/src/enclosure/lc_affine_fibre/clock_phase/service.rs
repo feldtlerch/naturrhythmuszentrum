@@ -7,6 +7,7 @@ use super::{
     Signs, TOPOLOGY_AT, check, claim, geometry, wire,
 };
 use crate::budget::{Budget, BudgetKind};
+use crate::enclosure::lc_affine_fibre::charge::{self, Measure};
 use crate::{Cas, Fault, FaultKind, InvalidCode};
 use std::borrow::Cow;
 use std::cmp::Ordering;
@@ -21,10 +22,15 @@ impl ClockPhaseCertificate {
     pub(crate) const fn storage_len(&self) -> u64 {
         self.0.len() as u64
     }
+    /// Borrow the already retained witness under its request owner.
+    pub(crate) fn retained_wire(&self) -> &[u8] {
+        &self.0
+    }
     /// Copy bounded untrusted bytes.
     /// # Errors
     /// Refuses exhausted resources.
     pub fn from_bytes(bytes: &[u8], b: &mut Budget) -> Result<Self, Fault> {
+        b.work(1, AT)?;
         b.check(BudgetKind::WitnessBytes, bytes.len() as u64, AT)?;
         b.check(BudgetKind::StagedPayloadBytes, bytes.len() as u64, AT)?;
         b.work(bytes.len() as u64, AT)?;
@@ -32,6 +38,7 @@ impl ClockPhaseCertificate {
         copy.try_reserve_exact(bytes.len())
             .map_err(|_| Fault::allocation(AT))?;
         copy.extend_from_slice(bytes);
+        charge::mirror("copy", "bytes", bytes.len() as u64);
         Ok(Self(copy))
     }
 
@@ -59,11 +66,31 @@ pub struct ClockPhaseReceipt {
 }
 
 impl ClockPhaseRequest {
+    /// Pay the request boundary including any supplied witness.
+    fn admit(&self, wire: usize, b: &mut Budget) -> Result<(), Fault> {
+        b.work(1, AT)?;
+        charge::witness(b, wire)?;
+        let mut m = Measure::default();
+        m.add(wire as u64)?;
+        self.measure(&mut m, b, true)?;
+        m.finish_fibre(b)
+    }
+
     /// Compare complete canonical originals with charged traversal and byte comparison.
     /// # Errors
     /// Refuses exhausted resources.
     pub fn same_charged(&self, other: &Self, b: &mut Budget) -> Result<bool, Fault> {
-        b.work(4, AT)?;
+        b.work(1, AT)?;
+        self.headers(b)?;
+        other.headers(b)?;
+        let mut m = Measure::default();
+        self.measure(&mut m, b, true)?;
+        other.measure(&mut m, b, true)?;
+        m.finish_fibre(b)?;
+        self.same_prepaid(other, b)
+    }
+    /// Comparison below a paid request boundary retains both codec children.
+    pub(crate) fn same_prepaid(&self, other: &Self, b: &mut Budget) -> Result<bool, Fault> {
         if self.source_order.len() != self.source_versions.len()
             || other.source_order.len() != other.source_versions.len()
             || self.source_order.len() != other.source_order.len()
@@ -72,8 +99,9 @@ impl ClockPhaseRequest {
         }
         let left = wire::scope(self, b)?;
         let right = wire::scope(other, b)?;
-        b.work(left.len().max(right.len()) as u64, AT)?;
-        Ok(left == right)
+        let equal = left == right;
+        charge::mirror("compare", "requests", 2);
+        Ok(equal)
     }
 }
 
@@ -83,28 +111,24 @@ impl ClockPhaseTopology {
     /// Refuses exhausted output, staging, Work or allocation limits.
     pub fn copy_charged(&self, b: &mut Budget) -> Result<Self, Fault> {
         b.work(1, AT)?;
-        let mut bytes = size_of::<Self>() as u64;
+        Measure::header(b, self.vertices.len())?;
+        Measure::header(b, self.edges.len())?;
+        let mut measure = Measure::default();
+        measure.add(self.vertices.len() as u64)?;
+        measure.add(self.edges.len() as u64)?;
         for vertex in &self.vertices {
-            bytes = bytes
-                .saturating_add(size_of_val(vertex) as u64)
-                .saturating_add((vertex.active.len() * size_of::<u32>()) as u64);
-            for value in &vertex.point {
-                for rational in [&value.base, &value.pi] {
-                    let (n, d) = rational.component_bits();
-                    bytes = bytes
-                        .saturating_add((n.saturating_add(7) / 8).max(1))
-                        .saturating_add((d.saturating_add(7) / 8).max(1));
-                }
-            }
+            Measure::header(b, vertex.active.len())?;
+            measure.add(vertex.active.len() as u64)?;
+            measure.point(&vertex.point, b)?;
         }
         for edge in &self.edges {
-            bytes = bytes
-                .saturating_add(size_of_val(edge) as u64)
-                .saturating_add((edge.supports.len() * size_of::<u32>()) as u64);
+            Measure::header(b, edge.supports.len())?;
+            measure.add(edge.supports.len() as u64)?;
         }
+        let bytes = self.copy_bytes();
         b.check(BudgetKind::OutputBytes, bytes, AT)?;
         b.check(BudgetKind::StagedPayloadBytes, bytes.saturating_mul(2), AT)?;
-        b.work(bytes, AT)?;
+        measure.pay(b)?;
         let mut vertices = Vec::new();
         vertices
             .try_reserve_exact(self.vertices.len())
@@ -135,11 +159,37 @@ impl ClockPhaseTopology {
                 supports,
             });
         }
-        Ok(Self {
+        let topology = Self {
             dimension: self.dimension,
             vertices,
             edges,
-        })
+        };
+        charge::mirror("copy", "vertices", self.vertices.len() as u64);
+        charge::mirror("storage", "bytes", bytes);
+        Ok(topology)
+    }
+    /// Direct copy residence stays independently bounded.
+    pub(super) fn copy_bytes(&self) -> u64 {
+        let mut bytes = size_of::<Self>() as u64;
+        for vertex in &self.vertices {
+            bytes = bytes
+                .saturating_add(size_of_val(vertex) as u64)
+                .saturating_add((vertex.active.len() * size_of::<u32>()) as u64);
+            for value in &vertex.point {
+                for rational in [&value.base, &value.pi] {
+                    let (n, d) = rational.component_bits();
+                    bytes = bytes
+                        .saturating_add((n.saturating_add(7) / 8).max(1))
+                        .saturating_add((d.saturating_add(7) / 8).max(1));
+                }
+            }
+        }
+        for edge in &self.edges {
+            bytes = bytes
+                .saturating_add(size_of_val(edge) as u64)
+                .saturating_add((edge.supports.len() * size_of::<u32>()) as u64);
+        }
+        bytes
     }
 }
 
@@ -162,6 +212,7 @@ impl ClockPhaseReceipt {
         cas: &Cas,
         b: &mut Budget,
     ) -> Result<&'a ClockPhaseTopology, Fault> {
+        self.original.admit(0, b)?;
         if !Arc::ptr_eq(&self.owner, &cas.memo_owner) {
             return Err(Fault::invalid(InvalidCode::ForeignHandle, AT));
         }
@@ -192,10 +243,11 @@ impl ClockPhaseReceipt {
         ),
         Fault,
     > {
+        let equal = current.same_charged(&self.original, b)?;
         if !Arc::ptr_eq(&self.owner, &cas.memo_owner) {
             return Err(Fault::invalid(InvalidCode::ForeignHandle, AT));
         }
-        if current.same_charged(&self.original, b)? {
+        if equal {
             return Ok((
                 Cow::Borrowed(&self.topology),
                 Cow::Borrowed(&self.original_signs),
@@ -227,6 +279,7 @@ impl ClockPhaseReceipt {
                 return Err(claim::invalid());
             }
         }
+        current.admit(0, b)?;
         let live = geometry::propose(current, b).map_err(proposal_fault)?;
         check::verify(current, &live, b)?;
         if live.dimension != self.topology.dimension
@@ -281,6 +334,7 @@ impl ClockPhaseReceipt {
         b: &mut Budget,
     ) -> Result<ClockPhaseWitness, Fault> {
         self.apply(cas, current, b)?;
+        charge::restore(point, b)?;
         let (rows, pi) = claim::rows(current, b)?;
         for row in &rows {
             if geometry::residual(row, point, b)?.sign(&pi, b)? == Ordering::Greater {
@@ -328,6 +382,7 @@ impl Cas {
         request: &ClockPhaseRequest,
         b: &mut Budget,
     ) -> Result<ClockPhaseReceipt, Fault> {
+        request.admit(0, b)?;
         let topology = geometry::propose(request, b).map_err(proposal_fault)?;
         check::verify(request, &topology, b)?;
         let scope = wire::scope(request, b)?;
@@ -344,6 +399,7 @@ impl Cas {
         certificate: &ClockPhaseCertificate,
         b: &mut Budget,
     ) -> Result<ClockPhaseReceipt, Fault> {
+        expected.admit(certificate.0.len(), b)?;
         let scope = wire::scope(expected, b)?;
         let topology = wire::decode(&certificate.0, &scope, b)?;
         self.transaction(b, |candidate, b| {
@@ -382,18 +438,19 @@ fn retain(
     let storage = storage_bytes(request, &topology, &original_signs, bytes.len());
     b.check(BudgetKind::OutputBytes, storage, AT)?;
     b.check(BudgetKind::StagedPayloadBytes, storage, AT)?;
-    b.work(storage, AT)?;
     let mut wire = Vec::new();
     wire.try_reserve_exact(bytes.len())
         .map_err(|_| Fault::allocation(AT))?;
     wire.extend_from_slice(bytes);
-    Ok(ClockPhaseReceipt {
+    let receipt = ClockPhaseReceipt {
         original: request.clone(),
         topology,
         original_signs,
         wire,
         owner: Arc::clone(&cas.memo_owner),
-    })
+    };
+    charge::mirror("storage", "bytes", storage);
+    Ok(receipt)
 }
 
 /// Dynamic heap inventory of the cloned original request, without its embedded shell.

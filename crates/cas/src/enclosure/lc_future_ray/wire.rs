@@ -332,18 +332,6 @@ pub(super) fn request_scope(
 }
 /// Bind the exact reference, coordinate, epoch, inventory and original fibre certificates.
 pub(super) fn scope(request: &FutureRayRequest, b: &mut Budget) -> Result<Vec<u8>, Fault> {
-    b.work(1, AT)?;
-    let mut certificates = Vec::new();
-    certificates
-        .try_reserve_exact(request.branches.len())
-        .map_err(|_| Fault::allocation(AT))?;
-    for branch in &request.branches {
-        certificates.push(match &branch.source {
-            FutureRaySource::Timing(_, cert) => (0, cert.to_bytes(b)?),
-            FutureRaySource::ClockPhase(_, cert) => (1, cert.to_bytes(b)?),
-            FutureRaySource::TimingClockPhase(_, cert) => (2, cert.to_bytes(b)?),
-        });
-    }
     let mut out = Encoder::witness(b, AT);
     out.raw(b"NRZLFRS1")?;
     out.byte(match request.form {
@@ -355,12 +343,17 @@ pub(super) fn scope(request: &FutureRayRequest, b: &mut Budget) -> Result<Vec<u8
     out.byte(u8::from(request.narrowed))?;
     out.name(&request.epoch)?;
     out.count(request.branches.len())?;
-    for (branch, (tag, certificate)) in request.branches.iter().zip(certificates) {
+    for branch in &request.branches {
+        let (tag, certificate) = match &branch.source {
+            FutureRaySource::Timing(_, c) => (0, c.retained_wire()),
+            FutureRaySource::ClockPhase(_, c) => (1, c.retained_wire()),
+            FutureRaySource::TimingClockPhase(_, c) => (2, c.retained_wire()),
+        };
         out.unsigned(branch.id)?;
         out.raw(&branch.shift.to_le_bytes())?;
         out.byte(tag)?;
         out.count(certificate.len())?;
-        out.raw(&certificate)?;
+        out.raw(certificate)?;
     }
     Ok(out.finish())
 }

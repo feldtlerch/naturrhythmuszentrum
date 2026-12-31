@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Exact finite affine timing fibres with complete row incidence.
 
+pub(crate) mod charge;
 mod check;
 mod claim;
 mod clock_phase;

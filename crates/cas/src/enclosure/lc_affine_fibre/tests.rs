@@ -177,7 +177,7 @@ fn lc_affine_timing_expected_claim() -> TestResult {
     let cas = Cas::new(Limits::default())?;
     let mut construct_budget = ledger()?;
     let receipt = cas.construct_lc_affine_timing(&original, &mut construct_budget)?;
-    assert_eq!(construct_budget.usage().work, 1_174_129);
+    assert_eq!(construct_budget.usage().work, 1_160_505);
     assert_eq!(receipt.formal_schema().name, "lc-affine-fibre");
     let topology = receipt.topology(&cas, &mut ledger()?)?;
     assert_eq!(topology.dimension, Dimension::Polygon);
@@ -186,7 +186,7 @@ fn lc_affine_timing_expected_claim() -> TestResult {
     let mut copy_budget = ledger()?;
     let copy = topology.copy_charged(&mut copy_budget)?;
     assert_eq!(&copy, topology);
-    assert_eq!(copy_budget.usage().work, 1_537);
+    assert_eq!(copy_budget.usage().work, 57);
     let output_short = Limits {
         output_bytes: 1_535,
         ..Limits::default()
@@ -236,10 +236,10 @@ fn lc_affine_timing_expected_claim() -> TestResult {
     let mut receiver = Cas::new(Limits::default())?;
     let mut replay_budget = ledger()?;
     let replay = receiver.check_lc_affine_timing(&original, &certificate, &mut replay_budget)?;
-    assert_eq!(replay_budget.usage().work, 840_732);
+    assert_eq!(replay_budget.usage().work, 827_829);
     let mut apply_budget = ledger()?;
     receipt.apply(&cas, &original, &mut apply_budget)?;
-    assert_eq!(apply_budget.usage().work, 2_542);
+    assert_eq!(apply_budget.usage().work, 2_237);
     assert_eq!(replay.topology(&receiver, &mut ledger()?)?, topology);
     Ok(())
 }
@@ -287,7 +287,12 @@ fn lc_affine_timing_restoration() -> TestResult {
     let cas = Cas::new(Limits::default())?;
     let mut construct_budget = wide()?;
     let receipt = cas.construct_lc_affine_timing(&original, &mut construct_budget)?;
-    assert_eq!(construct_budget.usage().work, 2_693_249);
+    assert_eq!(construct_budget.usage().work, 2_654_977);
+    let certificate = receipt.certificate(&cas, &mut wide()?)?;
+    let mut receiver = Cas::new(Limits::default())?;
+    let mut replay = wide()?;
+    receiver.check_lc_affine_timing(&original, &certificate, &mut replay)?;
+    assert_eq!(replay.usage().work, 2_059_589);
     let topology = receipt.topology(&cas, &mut wide()?)?;
     for vertex in &topology.vertices {
         let witness = receipt.restore(&cas, &original, &vertex.point, &mut wide()?)?;
@@ -299,6 +304,16 @@ fn lc_affine_timing_restoration() -> TestResult {
         PiAffine::rational(Rational::one()),
         PiAffine::rational(Rational::zero()),
     ];
+    // Two coordinates: one and three zeros, each denominator uses one byte.
+    let price = 1 + 2 + 5;
+    for (work, spent) in [(price, price), (price - 1, 1)] {
+        let mut caller = Budget::new(Limits {
+            work,
+            ..Limits::default()
+        })?;
+        assert_eq!(charge::restore(&point, &mut caller).is_ok(), work == price);
+        assert_eq!(caller.usage().work, spent);
+    }
     let witness = receipt.restore(&cas, &original, &point, &mut wide()?)?;
     for time in &witness.timestamps {
         exact(&time.numerator, 1)?;
@@ -311,13 +326,13 @@ fn lc_affine_timing_restoration() -> TestResult {
     let mut changed_budget = wide()?;
     topology_refusal(receipt.restore(&cas, &changed, &point, &mut changed_budget));
     // This pin distinguishes the topology refusal from a later sign refusal.
-    assert_eq!(changed_budget.usage().work, 1_160_204);
+    assert_eq!(changed_budget.usage().work, 1_159_860);
     let mut apply_budget = wide()?;
     receipt.apply(&cas, &original, &mut apply_budget)?;
-    assert_eq!(apply_budget.usage().work, 3_622);
+    assert_eq!(apply_budget.usage().work, 3_205);
     let mut default_budget = ledger()?;
     receipt.apply(&cas, &original, &mut default_budget)?;
-    assert_eq!(default_budget.usage().work, 3_622);
+    assert_eq!(default_budget.usage().work, 3_205);
     let mut version_only = changed;
     version_only.initial = original.initial.clone();
     version_only.initial_declarations = original.initial_declarations.clone();
@@ -388,7 +403,7 @@ fn lc_affine_timing_stale_same_version() -> TestResult {
     stale.source_versions[0] += 1;
     let mut changed_budget = ledger()?;
     assert!(receipt.apply(&cas, &stale, &mut changed_budget).is_ok());
-    assert_eq!(changed_budget.usage().work, 1_160_695);
+    assert_eq!(changed_budget.usage().work, 1_160_439);
     Ok(())
 }
 
@@ -404,7 +419,7 @@ fn lc_affine_timing_changed_live_incidence() -> TestResult {
     let mut b = ledger()?;
     topology_refusal(receipt.apply(&cas, &changed, &mut b));
     // This pin distinguishes the topology refusal from a later sign refusal.
-    assert_eq!(b.usage().work, 659_440);
+    assert_eq!(b.usage().work, 659_186);
     Ok(())
 }
 
@@ -420,12 +435,12 @@ fn lc_affine_timing_sign_stratum() -> TestResult {
     let cas = Cas::new(Limits::default())?;
     let mut budget = wide()?;
     let receipt = cas.construct_lc_affine_timing(&original, &mut budget)?;
-    assert_eq!(budget.usage().work, 2_648_013);
+    assert_eq!(budget.usage().work, 2_609_745);
     let certificate = receipt.certificate(&cas, &mut wide()?)?;
     let mut receiver = Cas::new(Limits::default())?;
     let mut replay_budget = wide()?;
     receiver.check_lc_affine_timing(&original, &certificate, &mut replay_budget)?;
-    assert_eq!(replay_budget.usage().work, 2_091_131);
+    assert_eq!(replay_budget.usage().work, 2_053_726);
     assert!(matches!(
         receiver.check_lc_affine_timing(&original, &certificate, &mut ledger()?),
         Err(Fault {
@@ -448,7 +463,7 @@ fn lc_affine_timing_sign_stratum() -> TestResult {
     ));
     let mut budget = wide()?;
     receipt.apply(&cas, &original, &mut budget)?;
-    assert_eq!(budget.usage().work, 3_616);
+    assert_eq!(budget.usage().work, 3_197);
     let mut same_stratum = original.clone();
     let close = q(53, 10, &mut wide()?)?;
     same_stratum.observations[1].phase[1] = close.clone();
@@ -456,7 +471,7 @@ fn lc_affine_timing_sign_stratum() -> TestResult {
     same_stratum.source_versions[5] += 1;
     let mut budget = wide()?;
     receipt.apply(&cas, &same_stratum, &mut budget)?;
-    assert_eq!(budget.usage().work, 2_613_555);
+    assert_eq!(budget.usage().work, 2_613_211);
     let mut changed = original.clone();
     let flip = q(28, 5, &mut wide()?)?;
     changed.observations[1].phase[1] = flip.clone();
@@ -506,7 +521,7 @@ fn lc_affine_timing_pi_lift_and_boundaries() -> TestResult {
     let mut construct_budget = ledger()?;
     let receipt = cas.construct_lc_affine_timing(&lifted, &mut construct_budget)?;
     let construction_work = construct_budget.usage().work;
-    assert_eq!(construction_work, 1_175_889);
+    assert_eq!(construction_work, 1_163_149);
     let topology = receipt.topology(&cas, &mut ledger()?)?;
     assert_eq!(topology.dimension, Dimension::Segment);
     assert_eq!(topology.vertices.len(), 2);
@@ -554,5 +569,76 @@ fn lc_affine_timing_pi_lift_and_boundaries() -> TestResult {
         cas.construct_lc_affine_timing(&undecided, &mut ledger()?),
         InvalidCode::PendingPremise,
     );
+    Ok(())
+}
+
+/// Four declarations, eight source slots, ten epoch bytes and seventeen
+/// rational occurrences (nine zero numerators) plus one observation and entry.
+#[test]
+fn receipt_input_boundaries() -> TestResult {
+    let original = request([1, 2], [0, 1], vec![([0, 0], [0, 1])])?;
+    let price = 1 + 4 + 8 + 10 + (17 * 2 - 9) + 1;
+    let mut sum = charge::Measure::default();
+    sum.add(u64::MAX)?;
+    assert!(sum.add(1).is_err());
+    for (limit, spent) in [(0, 0), (1, 1), (price - 1, 1), (price, price)] {
+        let mut b = Budget::new(Limits {
+            work: limit,
+            ..Limits::default()
+        })?;
+        let admitted = original.admit(0, &mut b);
+        assert_eq!(admitted.is_ok(), limit == price);
+        assert_eq!(b.usage().work, spent);
+    }
+    let mut malformed = original.clone();
+    malformed.observations[0]
+        .time_declarations
+        .resize(9, original.rate);
+    let mut b = Budget::new(Limits {
+        work: 1,
+        matrix_entries: 8,
+        ..Limits::default()
+    })?;
+    let cas = Cas::new(Limits::default())?;
+    let failure = cas
+        .construct_lc_affine_timing(&malformed, &mut b)
+        .expect_err("nested header");
+    assert!(matches!(
+        failure.kind,
+        FaultKind::Exhausted {
+            budget: crate::budget::BudgetKind::MatrixEntries,
+            ..
+        }
+    ));
+    assert_eq!(b.usage().work, 1);
+    Ok(())
+}
+
+/// Reconcile forwarding with independent children under bounded observation.
+#[test]
+fn receipt_forwarding_and_observation() -> TestResult {
+    use crate::testing::work_trace::{observed, without_observation};
+    let original = request([1, 2], [0, 1], vec![([0, 0], [0, 1])])?;
+    let cas = Cas::new(Limits::default())?;
+    let receipt = cas.construct_lc_affine_timing(&original, &mut wide()?)?;
+    let mut children = wide()?;
+    receipt.topology(&cas, &mut children)?;
+    let wire = receipt
+        .certificate(&cas, &mut wide()?)?
+        .to_bytes(&mut children)?;
+    let run = || -> Result<_, Fault> {
+        let mut b = wide()?;
+        let certificate = receipt.certificate(&cas, &mut b)?;
+        Ok((certificate, b.usage().work))
+    };
+    let plain = without_observation(run)?;
+    let (seen, report) = observed(4096, run);
+    assert_eq!(seen?, plain);
+    assert_eq!(plain.1, children.usage().work);
+    assert_eq!(plain.0.to_bytes(&mut wide()?)?, wire);
+    assert!(report.complete);
+    let (limited, loss) = observed(0, run);
+    assert_eq!(limited?, plain);
+    assert!(!loss.complete);
     Ok(())
 }

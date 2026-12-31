@@ -271,9 +271,9 @@ fn lc_affine_clock_phase_expected_claim() -> TestResult {
     let mut apply = wide()?;
     let (same, _) = receipt.apply(&cas, &original, &mut apply)?;
     assert!(matches!(same, std::borrow::Cow::Borrowed(_)));
-    assert_eq!(construction.usage().work, 483_564_799);
-    assert_eq!(replay.usage().work, 282_267_196);
-    assert_eq!(apply.usage().work, 3_310);
+    assert_eq!(construction.usage().work, 482_464_271);
+    assert_eq!(replay.usage().work, 281_169_654);
+    assert_eq!(apply.usage().work, 2_925);
 
     let mut by_pass = wide()?;
     let proposed = geometry::propose(&original, &mut by_pass)?;
@@ -287,9 +287,9 @@ fn lc_affine_clock_phase_expected_claim() -> TestResult {
     let signs = geometry::predicates(&original, &mut by_pass)?;
     let predicate_work =
         by_pass.usage().work - proposal_work - verification_work - scope_work - encoding_work;
-    let storage_work = construction.usage().work - by_pass.usage().work;
+    let request_work = construction.usage().work - by_pass.usage().work;
     let inventory_bytes = service::storage_bytes(&original, &proposed, &signs, bytes.len());
-    assert_eq!(storage_work, inventory_bytes);
+    assert_eq!(inventory_bytes, 1_100_601);
     assert_eq!(
         [
             proposal_work,
@@ -297,16 +297,9 @@ fn lc_affine_clock_phase_expected_claim() -> TestResult {
             scope_work,
             encoding_work,
             predicate_work,
-            storage_work
+            request_work
         ],
-        [
-            201_326_689,
-            36_765_184,
-            1_390,
-            7_082,
-            244_363_853,
-            1_100_601
-        ]
+        [201_326_689, 36_765_184, 1_390, 7_082, 244_363_853, 73]
     );
     let mut receive_pass = wide()?;
     let scope2 = wire::scope(&original, &mut receive_pass)?;
@@ -318,17 +311,17 @@ fn lc_affine_clock_phase_expected_claim() -> TestResult {
     drop(geometry::predicates(&original, &mut receive_pass)?);
     let receive_predicates =
         receive_pass.usage().work - receive_scope - decode_work - receive_verify;
-    let receive_storage = replay.usage().work - receive_pass.usage().work;
-    assert_eq!(receive_storage, inventory_bytes + 256);
+    let replay_tariff = replay.usage().work - receive_pass.usage().work;
+    assert_eq!(replay_tariff, request_work + bytes.len() as u64 + 256);
     assert_eq!(
         [
             receive_scope,
             decode_work,
             receive_verify,
             receive_predicates,
-            receive_storage
+            replay_tariff
         ],
-        [1_390, 35_912, 36_765_184, 244_363_853, 1_100_857]
+        [1_390, 35_912, 36_765_184, 244_363_853, 3_315]
     );
     Ok(())
 }
@@ -374,7 +367,7 @@ fn lc_affine_clock_phase_copy_limits() -> TestResult {
     let topology = receipt.topology(&cas, &mut wide()?)?;
     let mut budget = wide()?;
     assert_eq!(&topology.copy_charged(&mut budget)?, topology);
-    let bytes = budget.usage().work - 1;
+    let bytes = topology.copy_bytes();
     let short_output = Limits {
         output_bytes: bytes - 1,
         ..Limits::blind_cubic()

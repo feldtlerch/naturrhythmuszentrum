@@ -68,12 +68,12 @@ pub(super) fn scale(x: &PiAffine, y: &Rational, b: &mut Budget) -> Result<PiAffi
     })
 }
 /// Decide an affine-pi sign from certified bounds.
-pub(super) fn sign(x: &PiAffine, pi: &CheckedPiBounds, b: &mut Budget) -> Result<Ordering, Fault> {
-    b.work(1, EXTREMUM_AT)?;
+fn sign(x: &PiAffine, pi: &Decisions, b: &mut Budget) -> Result<Ordering, Fault> {
+    pi.signs.set(pi.signs.get().saturating_add(1));
     if x.pi.is_zero() {
         return x.base.compare(&Rational::zero(), b);
     }
-    let bounds = pi.contract();
+    let bounds = pi.authority.contract();
     let (low, high) = if x.pi.is_negative() {
         (&bounds.upper, &bounds.lower)
     } else {
@@ -90,12 +90,7 @@ pub(super) fn sign(x: &PiAffine, pi: &CheckedPiBounds, b: &mut Budget) -> Result
     Err(extremum_fault())
 }
 /// Compare two exact symbolic expressions.
-fn compare(
-    x: &PiAffine,
-    y: &PiAffine,
-    pi: &CheckedPiBounds,
-    b: &mut Budget,
-) -> Result<Ordering, Fault> {
+fn compare(x: &PiAffine, y: &PiAffine, pi: &Decisions, b: &mut Budget) -> Result<Ordering, Fault> {
     sign(&sub(x, y, b)?, pi, b)
 }
 /// Project one lifted point to rate and the declared query intercept.
@@ -201,7 +196,8 @@ pub(super) fn union(
     request: &FutureRayRequest,
     points: &[SourcePoints],
     b: &mut Budget,
-) -> Result<(), Fault> {
+) -> Result<u64, Fault> {
+    let mut pairs = 0_u64;
     let first = request.branches.first().ok_or_else(union_fault)?;
     if first.shift != 0 || request.branches.len() != points.len() {
         return Err(union_fault());
@@ -243,7 +239,7 @@ pub(super) fn union(
             }
         }
         for earlier in request.branches.iter().take(index) {
-            b.work(1, UNION_AT)?;
+            pairs = pairs.saturating_add(1);
             if lifts(&earlier.source)
                 .iter()
                 .map(|(lift, _)| lift)
@@ -258,7 +254,7 @@ pub(super) fn union(
             }
         }
     }
-    Ok(())
+    Ok(pairs)
 }
 
 /// Compute the latest possible original observation time in the query coordinate.
@@ -325,12 +321,12 @@ fn window(
     maximum.ok_or_else(invalid)
 }
 /// Check coordinate, source epoch, exact safe reference and after-window premises.
-pub(super) fn reference(
-    request: &FutureRayRequest,
-    b: &mut Budget,
-) -> Result<CheckedPiBounds, Fault> {
+fn reference(request: &FutureRayRequest, b: &mut Budget) -> Result<Decisions, Fault> {
     let first = request.branches.first().ok_or_else(invalid)?;
-    let authority = pi(&first.source).check(b)?;
+    let authority = Decisions {
+        authority: pi(&first.source).check(b)?,
+        signs: std::cell::Cell::new(0),
+    };
     for branch in &request.branches {
         if epoch(&branch.source) != request.epoch || pi(&branch.source) != pi(&first.source) {
             return Err(invalid());
@@ -371,7 +367,7 @@ fn turn(
     a: &[PiAffine; 2],
     z: &[PiAffine; 2],
     c: &[PiAffine; 2],
-    pi: &CheckedPiBounds,
+    pi: &Decisions,
     b: &mut Budget,
 ) -> Result<Ordering, Fault> {
     let da = z[0].base.sub(&a[0].base, b)?;
@@ -384,7 +380,7 @@ fn turn(
 fn projected(
     points: &SourcePoints,
     form: FutureRayForm,
-    pi: &CheckedPiBounds,
+    pi: &Decisions,
     b: &mut Budget,
 ) -> Result<Vec<FutureRayVertex>, Fault> {
     let mut result: Vec<FutureRayVertex> = Vec::new();
@@ -424,11 +420,7 @@ fn projected(
     Ok(result)
 }
 /// Build a canonical convex hull from sorted unique projected points.
-fn hull(
-    vertices: &[FutureRayVertex],
-    pi: &CheckedPiBounds,
-    b: &mut Budget,
-) -> Result<Vec<u32>, Fault> {
+fn hull(vertices: &[FutureRayVertex], pi: &Decisions, b: &mut Budget) -> Result<Vec<u32>, Fault> {
     if vertices.len() == 1 {
         return Ok(vec![0]);
     }
@@ -500,7 +492,7 @@ pub(super) fn propose(
     b: &mut Budget,
 ) -> Result<FutureRayProposal, Fault> {
     let pi = reference(request, b)?;
-    union(request, points, b)?;
+    let pairs = union(request, points, b)?;
     let vertices = projected(&points[0], request.form, &pi, b)?;
     let hull = hull(&vertices, &pi, b)?;
     let mut low = 0usize;
@@ -544,11 +536,22 @@ pub(super) fn propose(
         }
         comparisons.push(values);
     }
-    Ok(FutureRayProposal {
+    let proposal = FutureRayProposal {
         vertices,
         hull,
         low: u32::try_from(low).map_err(|_| invalid())?,
         high: u32::try_from(high).map_err(|_| invalid())?,
         comparisons,
-    })
+    };
+    crate::enclosure::lc_affine_fibre::charge::mirror("visit", "signs", pi.signs.get());
+    crate::enclosure::lc_affine_fibre::charge::mirror("compare", "lift vectors", pairs);
+    Ok(proposal)
+}
+
+/// Local sign decisions share the authority of this projection.
+struct Decisions {
+    /// Checked bounds for this request.
+    authority: CheckedPiBounds,
+    /// Successful completion publishes the accumulated decisions once.
+    signs: std::cell::Cell<u64>,
 }

@@ -1484,7 +1484,7 @@ fn external_clipped_union_constructs_and_replays() -> TestResult {
         })
     ));
     let mut work_short = Budget::new(Limits {
-        work: 20_352_372,
+        work: 20_256_985,
         ..Limits::blind_cubic()
     })?;
     work_short.work(17, nrz_cas::Location::new("prior external union"))?;
@@ -1526,14 +1526,14 @@ fn external_clipped_union_constructs_and_replays() -> TestResult {
         assert!(short.usage().work >= 17);
     }
     let mut exact = Budget::new(Limits {
-        work: 20_352_373,
+        work: 20_256_986,
         staged_payload_bytes: 1_255_409,
         output_bytes: 281_137,
         ..Limits::blind_cubic()
     })?;
     exact.work(17, nrz_cas::Location::new("prior external union"))?;
     let receipt = sender.construct_lc_future_union(&request, &mut exact)?;
-    assert_eq!(exact.usage().work, 20_352_373);
+    assert_eq!(exact.usage().work, 20_256_986);
     let start = built.expected.start.clone();
     let end = PiAffine::rational(q(18, 5)?);
     let window = nrz_cas::enclosure::UnionWindowProposal {
@@ -1570,7 +1570,7 @@ fn external_clipped_union_constructs_and_replays() -> TestResult {
         &mut measured_window,
     )?;
     let window_work = measured_window.usage().work;
-    assert_eq!(window_work, 37_662_433);
+    assert_eq!(window_work, 37_568_274);
     for (limit, expected_ok) in [(window_work, true), (window_work - 1, false)] {
         let mut attempt = Budget::new(Limits {
             work: limit,
@@ -1681,7 +1681,7 @@ fn external_clipped_union_constructs_and_replays() -> TestResult {
         })
     ));
     assert!(short_work.usage().work >= 17);
-    assert_eq!(exact_work, 55_478_621);
+    assert_eq!(exact_work, 55_290_303);
     let mut exact_work_budget = Budget::new(Limits {
         work: exact_work,
         ..Limits::blind_cubic()
@@ -2074,7 +2074,7 @@ fn staged_selector_tree_rolls_back_and_replays() -> TestResult {
         },
         &mut exact,
     )?;
-    assert_eq!(exact.usage().work, 20_354_224);
+    assert_eq!(exact.usage().work, 20_258_837);
     let wire = receipt.certificate(&sender, &mut budget()?)?;
     let mut receiver = Cas::new(Limits::blind_cubic())?;
     let independent = prepare_union(&mut receiver)?;
@@ -2197,7 +2197,7 @@ fn two_selector_physical_union_constructs_and_replays() -> TestResult {
         &mut exact,
     )?;
     let wire = sender.export_lc_future_union(&receipt, &mut budget()?)?;
-    assert_eq!(exact.usage().work, 56_387_004);
+    assert_eq!(exact.usage().work, 56_195_718);
     let mut receiver = Cas::new(Limits::blind_cubic())?;
     let independent = prepare_union_with_selectors(&mut receiver, true, false, false)?;
     let replayed = receiver.check_lc_future_union(&independent.expected, &wire, &mut budget()?)?;
@@ -2293,11 +2293,11 @@ fn four_branch_attempt(limits: Limits, mutation: u8) -> TestResult<(Result<(), F
 fn two_selector_staged_boundaries() -> TestResult {
     let (exact, work) = four_branch_attempt(Limits::blind_cubic(), 0)?;
     exact?;
-    assert_eq!(work, 56_387_021);
+    assert_eq!(work, 56_195_735);
     for (limits, kind) in [
         (
             Limits {
-                work: 56_387_020,
+                work: 56_195_734,
                 ..Limits::blind_cubic()
             },
             nrz_cas::limits::BudgetKind::Work,
@@ -2326,7 +2326,7 @@ fn two_selector_staged_boundaries() -> TestResult {
     }
     for limits in [
         Limits {
-            work: 56_387_021,
+            work: 56_195_735,
             ..Limits::blind_cubic()
         },
         Limits {
@@ -2537,7 +2537,7 @@ fn fixed_rate_union_gap_recurs() -> TestResult {
         ) if at == built.expected.start && phase == PiAffine::rational(Rational::zero())
     ));
     let exact_work = measured.usage().work;
-    assert_eq!(exact_work, 76_336_289);
+    assert_eq!(exact_work, 76_164_205);
     for (limit, expected_ok) in [(exact_work, true), (exact_work - 1, false)] {
         let mut attempt = Budget::new(Limits {
             work: limit,
@@ -3008,21 +3008,22 @@ fn portable_controls(
 fn portable_limits(request: UnionVerdictRequest<'_>, wire: &[u8]) -> TestResult {
     let rows = match request {
         UnionVerdictRequest::Window(..) => [
-            [38_126_230, 413_679, 1_666_822],
+            [38_032_071, 413_679, 1_666_822],
             [66_142, 479_801, 66_122],
-            [56_053_320, 413_679, 1_666_822],
+            [55_865_002, 413_679, 1_666_822],
         ],
         UnionVerdictRequest::GrowthRay(..) => [
-            [55_942_466, 413_695, 1_666_822],
+            [55_754_148, 413_695, 1_666_822],
             [66_150, 479_825, 66_130],
-            [73_869_556, 413_695, 1_666_822],
+            [73_587_079, 413_695, 1_666_822],
         ],
         UnionVerdictRequest::RelativePeriod(..) => [
-            [76_791_202, 401_831, 1_627_862],
+            [76_619_118, 401_831, 1_627_862],
             [64_826, 466_637, 64_806],
-            [93_976_204, 401_831, 1_627_862],
+            [93_718_078, 401_831, 1_627_862],
         ],
     };
+
     for (op, row) in (0_u8..).zip(rows) {
         for (slot, exact) in row.into_iter().enumerate() {
             for (limit, expected_ok) in [(exact, true), (exact - 1, false)] {

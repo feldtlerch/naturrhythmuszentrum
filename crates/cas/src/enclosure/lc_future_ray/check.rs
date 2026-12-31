@@ -64,11 +64,12 @@ fn times(x: &PiAffine, scalar: &Rational, b: &mut Budget) -> Result<PiAffine, Fa
     })
 }
 /// Decide an exact affine-pi sign from checked outward pi bounds.
-fn sign(value: &PiAffine, bounds: &CheckedPiBounds, b: &mut Budget) -> Result<Ordering, Fault> {
+fn sign(value: &PiAffine, bounds: &Decisions, b: &mut Budget) -> Result<Ordering, Fault> {
+    bounds.signs.set(bounds.signs.get().saturating_add(1));
     if value.pi.is_zero() {
         return value.base.compare(&Rational::zero(), b);
     }
-    let endpoints = bounds.contract();
+    let endpoints = bounds.authority.contract();
     let (lower, upper) = if value.pi.is_negative() {
         (&endpoints.upper, &endpoints.lower)
     } else {
@@ -88,7 +89,7 @@ fn sign(value: &PiAffine, bounds: &CheckedPiBounds, b: &mut Budget) -> Result<Or
 fn ordering(
     x: &PiAffine,
     y: &PiAffine,
-    bounds: &CheckedPiBounds,
+    bounds: &Decisions,
     b: &mut Budget,
 ) -> Result<Ordering, Fault> {
     sign(&minus(x, y, b)?, bounds, b).map_err(topology_cause)
@@ -161,7 +162,8 @@ fn verify_union(
     request: &FutureRayRequest,
     points: &[claim::SourcePoints],
     b: &mut Budget,
-) -> Result<(), Fault> {
+) -> Result<u64, Fault> {
+    let mut pairs = 0_u64;
     let first = request.branches.first().ok_or_else(union_fault)?;
     if first.shift != 0 || request.branches.len() != points.len() {
         return Err(union_fault());
@@ -203,7 +205,7 @@ fn verify_union(
             }
         }
         for earlier in request.branches.iter().take(index) {
-            b.work(1, UNION_AT)?;
+            pairs = pairs.saturating_add(1);
             if source_lifts(&earlier.source)
                 .iter()
                 .map(|(lift, _)| lift)
@@ -233,7 +235,7 @@ fn verify_union(
             }
         }
     }
-    Ok(())
+    Ok(pairs)
 }
 /// Recompute the latest possible original observation in the query coordinate.
 fn window(
@@ -300,9 +302,12 @@ fn window(
     maximum.ok_or_else(invalid)
 }
 /// Recompute epoch, coordinate, window and safe-reference premises.
-fn verify_reference(request: &FutureRayRequest, b: &mut Budget) -> Result<CheckedPiBounds, Fault> {
+fn verify_reference(request: &FutureRayRequest, b: &mut Budget) -> Result<Decisions, Fault> {
     let first = request.branches.first().ok_or_else(invalid)?;
-    let authority = source_pi(&first.source).check(b)?;
+    let authority = Decisions {
+        authority: source_pi(&first.source).check(b)?,
+        signs: std::cell::Cell::new(0),
+    };
     for branch in &request.branches {
         if source_epoch(&branch.source) != request.epoch
             || source_pi(&branch.source) != source_pi(&first.source)
@@ -367,7 +372,7 @@ fn turn(
     a: &[PiAffine; 2],
     z: &[PiAffine; 2],
     c: &[PiAffine; 2],
-    bounds: &CheckedPiBounds,
+    bounds: &Decisions,
     b: &mut Budget,
 ) -> Result<Ordering, Fault> {
     let dx = z[0].base.sub(&a[0].base, b)?;
@@ -380,7 +385,7 @@ fn turn(
 fn check_hull(
     vertices: &[FutureRayVertex],
     declared: &[u32],
-    bounds: &CheckedPiBounds,
+    bounds: &Decisions,
     b: &mut Budget,
 ) -> Result<(), Fault> {
     if vertices.len() == 1 {
@@ -435,7 +440,7 @@ pub(super) fn verify(
     b: &mut Budget,
 ) -> Result<(), Fault> {
     let bounds = verify_reference(request, b)?;
-    verify_union(request, points, b)?;
+    let pairs = verify_union(request, points, b)?;
     let first = points.first().ok_or_else(invalid)?;
     let mut expected = Vec::<FutureRayVertex>::new();
     expected
@@ -503,5 +508,15 @@ pub(super) fn verify(
             }
         }
     }
+    crate::enclosure::lc_affine_fibre::charge::mirror("visit", "signs", bounds.signs.get());
+    crate::enclosure::lc_affine_fibre::charge::mirror("compare", "lift vectors", pairs);
     Ok(())
+}
+
+/// Local sign decisions share the authority of this projection.
+struct Decisions {
+    /// Checked bounds for this request.
+    authority: CheckedPiBounds,
+    /// Successful completion publishes the accumulated decisions once.
+    signs: std::cell::Cell<u64>,
 }
