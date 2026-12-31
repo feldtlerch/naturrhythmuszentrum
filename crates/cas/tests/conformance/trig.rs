@@ -149,16 +149,16 @@ fn trig_invalid_admission() -> TestResult {
     Ok(())
 }
 
-/// Closed trigonometric syntax has no chain rule and retains its exact pending derivative blocker.
-/// ´test:integration:trig-derivative-remains-pending´
+/// Real sine and cosine replay without guards. Arctangent retains its original blocker.
+/// ´test:integration:trig-derivative-boundary´
 #[test]
-fn trig_derivative_remains_pending() -> TestResult {
+fn trig_derivative_boundary() -> TestResult {
     use nrz_cas::request::{Outcome, Task};
 
     let mut f = crate::testing::requests::Fixture::new(&["x"])?;
     let x = f.variable("x")?;
     for (operator, _) in operators() {
-        let sine = f.term(operator, std::slice::from_ref(&x))?;
+        let subject = f.term(operator.clone(), std::slice::from_ref(&x))?;
         let request = f.request(
             Task::Differentiate {
                 coordinate: "x".into(),
@@ -166,21 +166,73 @@ fn trig_derivative_remains_pending() -> TestResult {
                 layer: nrz_cas::domain::Layer::Pointwise,
                 domain: f.domain.clone(),
             },
-            std::slice::from_ref(&sine),
+            std::slice::from_ref(&subject),
         )?;
         let outcome = f.cas.run(&request);
+        if operator != Operator::Arctangent {
+            let Outcome::Proved { result, .. } = outcome else {
+                return Err("missing Real chain proof".into());
+            };
+            assert!(result.witness.is_unconditional());
+            let bytes = f
+                .cas
+                .export_witness(&result.witness, &mut default_budget()?)?;
+            let mut receiver = crate::testing::requests::Fixture::new(&["x"])?;
+            let argument = receiver.variable("x")?;
+            let function = receiver.term(operator.clone(), std::slice::from_ref(&argument))?;
+            let one = receiver.number("1")?;
+            let factor = if operator == Operator::Sine {
+                receiver.term(Operator::Cosine, &[argument])?
+            } else {
+                let sine = receiver.term(Operator::Sine, &[argument])?;
+                receiver.term(Operator::Neg, &[sine])?
+            };
+            let derivative = receiver.term(Operator::Mul, &[factor, one.clone()])?;
+            let mut expected = nrz_cas::proof::Judgment {
+                context: receiver.context.clone(),
+                layer: nrz_cas::domain::Layer::Pointwise,
+                space: None,
+                statement: nrz_cas::proof::Statement::DerivativeOn {
+                    function,
+                    derivative,
+                    coordinate: "x".into(),
+                    domain: receiver.domain.clone(),
+                },
+                residuals: Vec::new(),
+            };
+            let replayed = receiver
+                .cas
+                .replay(&bytes, &expected, &mut default_budget()?)?;
+            assert!(replayed.is_unconditional());
+            let nrz_cas::proof::Statement::DerivativeOn { derivative, .. } =
+                &mut expected.statement
+            else {
+                return Err("missing coordinate claim".into());
+            };
+            *derivative = one;
+            let fault = receiver
+                .cas
+                .replay(&bytes, &expected, &mut default_budget()?)
+                .err()
+                .ok_or("wrong product accepted")?;
+            assert_eq!(
+                fault.kind,
+                FaultKind::Invalid(InvalidCode::EndpointMismatch)
+            );
+            continue;
+        }
         let Outcome::Unresolved {
             blocker: Some(fault),
             ..
         } = outcome
         else {
-            return Err(format!("expected pending trig derivative: {outcome:?}").into());
+            return Err("missing arctangent blocker".into());
         };
         assert_eq!(
             fault.kind,
             FaultKind::Invalid(InvalidCode::UnsupportedFragment)
         );
-        assert_eq!(fault.location.logical_id, Some(sine.logical_id().serial));
+        assert_eq!(fault.location.logical_id, Some(subject.logical_id().serial));
     }
     Ok(())
 }

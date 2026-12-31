@@ -40,7 +40,11 @@ impl Runner<'_> {
         let selected = deriver.plan.selected(root, self.generation)?;
         self.plan
             .account_scalar(&selected, self.cas, self.generation)?;
-        let witness = selected.verify(self.cas, self.request.context.logical_id(), self.checker)?;
+        let witness = selected.verify_derivative(
+            self.cas,
+            self.request.context.logical_id(),
+            self.checker,
+        )?;
         Ok((self.cas.handle(value), witness.proof))
     }
 

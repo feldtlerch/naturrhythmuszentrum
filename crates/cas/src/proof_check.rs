@@ -321,6 +321,27 @@ pub(crate) fn compile_step_measured(
     compile_step_with_measurement(cas, context, step, earlier, budget, false)
 }
 
+/// Only checked derivative and Jacobian premises may discharge a trig endpoint.
+fn derivative_settles(
+    step: &ProofStep,
+    earlier: &[CheckedStep],
+    guard: &Obligation<LogicalId>,
+    ledger: &mut Budget,
+) -> Result<bool, Fault> {
+    for index in 0..step.premises.len() {
+        ledger.work(1, AT)?;
+        let previous = premise(step, earlier, index)?;
+        if matches!(
+            previous.relation,
+            Relation::Derivative { .. } | Relation::Jacobian { .. }
+        ) && previous.conditions.settles(guard, ledger)?
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Share step checking while allowing a borrowed draft to supply its measurement.
 fn compile_step_with_measurement(
     cas: &mut Cas,
@@ -377,8 +398,25 @@ fn compile_step_with_measurement(
                 state: &cas.state,
                 context,
             };
-            conditions.endpoint_with(&source, left, budget)?;
-            conditions.endpoint_with(&source, right, budget)?;
+            let chain = if step.primitive.trig_chain() {
+                let subject = premise(step, earlier, 0)?.left;
+                let output = crate::trig::defined::chain_output(cas, left, right, subject, budget)?;
+                conditions.retain_total(left, budget)?;
+                conditions.retain_total(output, budget)?;
+                Some(output)
+            } else {
+                None
+            };
+            // Consult the original premise frames only at trig endpoints. A closed
+            // equality may have used a local guard that cannot discharge this walk.
+            let settled = |guard: &Obligation<_>, ledger: &mut Budget| {
+                if chain.is_some_and(|output| guard.term == left || guard.term == output) {
+                    return Ok(true);
+                }
+                derivative_settles(step, earlier, guard, ledger)
+            };
+            conditions.endpoint_impl(&source, left, &settled, None, budget)?;
+            conditions.endpoint_impl(&source, right, &settled, None, budget)?;
         }
         if step.primitive == Primitive::Substitute {
             substitute(cas, context, step, earlier, &mut conditions, budget)?;

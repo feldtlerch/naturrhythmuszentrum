@@ -465,3 +465,16 @@ impl VerifiedWitness {
         crate::request_model::ContextConsistency::Unknown
     }
 }
+
+/// A requested projection of a checked application. Never part of the wire grammar.
+#[derive(Clone, Copy)]
+pub(crate) enum SemanticPremise<'a> {
+    /// A scalar chain slot with the parent's Real coordinate.
+    Scalar(crate::scalar_model::ScalarPremise, &'a str),
+    /// A strict ordered-field conclusion, with its requested polarity.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "strict guards have no active scalar consumer")
+    )]
+    StrictSign(crate::solving::RealSignConclusion),
+}

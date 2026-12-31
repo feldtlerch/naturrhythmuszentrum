@@ -195,3 +195,19 @@ impl VerifiedWitness {
         self.claim.residuals.is_empty()
     }
 }
+
+/// Ordered projections reconstructed from existing backward references.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ScalarPremise {
+    /// Original definedness, retaining every inherited condition.
+    DomainGuard,
+    /// Regularity entailed by a derivative on the same region.
+    Differentiable,
+    /// The complete ordered child derivative.
+    Derivative,
+}
+
+impl ScalarPremise {
+    /// Both Real trigonometric rules consume these slots in this order.
+    pub(crate) const CHAIN: [Self; 3] = [Self::DomainGuard, Self::Differentiable, Self::Derivative];
+}

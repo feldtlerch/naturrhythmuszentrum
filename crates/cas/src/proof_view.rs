@@ -1101,3 +1101,75 @@ pub(crate) fn native_witness(
         bytes: value.bytes,
     })
 }
+
+/// Reconstruct only a registered projection, borrowing the entire checked source.
+pub(crate) fn semantic_premise<'a>(
+    cas: &Cas,
+    version: u32,
+    source: &'a CheckedApplication,
+    context: &Handle,
+    subject: &Handle,
+    slot: crate::proof_model::SemanticPremise<'_>,
+    budget: &mut Budget,
+) -> Result<&'a CheckedApplication, Fault> {
+    use crate::proof_model::SemanticPremise;
+    use crate::scalar_model::ScalarPremise;
+    use crate::solving::{RealSignConclusion, SolveStatement};
+
+    if version != 1 || source.judgment.context != *context {
+        return Err(invalid());
+    }
+    let domain = cas.handle(
+        cas.state
+            .context(cas.checked(context, budget)?, budget)?
+            .admissible,
+    );
+    let statement = &source.judgment.statement;
+    match (slot, statement) {
+        (
+            SemanticPremise::Scalar(role, key),
+            Statement::DerivativeOn {
+                function,
+                coordinate,
+                domain: region,
+                ..
+            },
+        ) if function == subject
+            && region == &domain
+            && (role == ScalarPremise::DomainGuard || coordinate == key) => {}
+        (SemanticPremise::Scalar(ScalarPremise::DomainGuard, _), _) => {
+            crate::trig::definedness(cas, subject, &domain, statement, budget)?;
+        }
+        (SemanticPremise::StrictSign(sign), Statement::Solve(value)) => {
+            let SolveStatement::RealSign(value) = value.as_ref() else {
+                return Err(invalid());
+            };
+            if !matches!(
+                sign,
+                RealSignConclusion::Positive | RealSignConclusion::Negative
+            ) || value.conclusion != sign
+                || value.subject != *subject
+                || value.region != domain
+            {
+                return Err(invalid());
+            }
+        }
+        (
+            SemanticPremise::StrictSign(RealSignConclusion::Positive),
+            Statement::PredicateFact { region, predicate },
+        ) if region == &domain => {
+            let Vertex::Condition(fact) =
+                cas.state.node(cas.checked(predicate, budget)?, budget)?
+            else {
+                return Err(invalid());
+            };
+            if fact.kind != crate::model::PredicateKind::Positive
+                || fact.arguments != [cas.checked(subject, budget)?]
+            {
+                return Err(invalid());
+            }
+        }
+        _ => return Err(invalid()),
+    }
+    Ok(source)
+}

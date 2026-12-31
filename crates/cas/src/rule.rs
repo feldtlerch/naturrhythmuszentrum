@@ -160,6 +160,10 @@ pub enum Primitive {
     RationalIdentity,
     /// Derivative of a rational or named constant.
     DifferentiateConstant,
+    /// Real sine chain rule.
+    DifferentiateSin,
+    /// Real cosine chain rule.
+    DifferentiateCos,
     /// Derivative of a declared real scalar variable.
     DifferentiateVariable,
     /// Derivative of a negation from its child premise.
@@ -329,6 +333,11 @@ pub struct RuleSpec {
 }
 
 impl Primitive {
+    /// Only these schemas consume the ordered semantic chain premises.
+    pub(crate) const fn trig_chain(self) -> bool {
+        matches!(self, Self::DifferentiateSin | Self::DifferentiateCos)
+    }
+
     /// Whether this rule requires native typed checking rather than scalar projection.
     pub(crate) const fn native(self) -> bool {
         matches!(
@@ -482,6 +491,8 @@ impl Primitive {
             Self::Exact => ("exact.rational", 1),
             Self::Jets => ("poly.jets-equal", 4),
             Self::RationalIdentity => ("poly.rational-equal", 4),
+            Self::DifferentiateSin => ("diff.sin", 2),
+            Self::DifferentiateCos => ("diff.cos", 2),
             Self::DifferentiateConstant => ("diff.constant", 2),
             Self::DifferentiateVariable => ("diff.variable", 2),
             Self::DifferentiateNeg => ("diff.neg", 2),
@@ -571,7 +582,9 @@ impl Primitive {
             Self::RegionDecide | Self::RegionConstruct => ConclusionKind::Region,
             Self::Jacobian => ConclusionKind::Jacobian,
             Self::SquareFree => ConclusionKind::SquareFree,
-            Self::DifferentiateConstant
+            Self::DifferentiateSin
+            | Self::DifferentiateCos
+            | Self::DifferentiateConstant
             | Self::DifferentiateVariable
             | Self::DifferentiateNeg
             | Self::DifferentiateAdd
@@ -639,7 +652,10 @@ impl Primitive {
             | Self::DifferentiateQuotient
             | Self::DifferentiateSquareRoot
             | Self::DerivativeTransport => PremiseShape::Exact(2),
-            Self::TrigReduction | Self::SymbolicHalfPi => PremiseShape::Exact(3),
+            Self::TrigReduction
+            | Self::SymbolicHalfPi
+            | Self::DifferentiateSin
+            | Self::DifferentiateCos => PremiseShape::Exact(3),
             Self::TrigQuadrantFixed | Self::TrigQuadrantCover | Self::TrigPeriodic => {
                 PremiseShape::Exact(4)
             }
@@ -712,7 +728,7 @@ impl Primitive {
 }
 
 /// Every registered primitive, in ASCII key order; availability is separate metadata.
-pub const PRIMITIVES: [Primitive; 116] = [
+pub const PRIMITIVES: [Primitive; 118] = [
     Primitive::CaseCongruence,
     Primitive::CaseDomain,
     Primitive::CaseEliminate,
@@ -730,11 +746,13 @@ pub const PRIMITIVES: [Primitive; 116] = [
     Primitive::CaseInterior,
     Primitive::ChainStep,
     Primitive::DifferentiateConstant,
+    Primitive::DifferentiateCos,
     Primitive::DifferentiatePower,
     Primitive::Jacobian,
     Primitive::DifferentiateNeg,
     Primitive::DifferentiateProduct,
     Primitive::DifferentiateQuotient,
+    Primitive::DifferentiateSin,
     Primitive::DifferentiateSquareRoot,
     Primitive::DifferentiateSub,
     Primitive::DerivativeTransport,

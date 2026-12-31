@@ -51,8 +51,7 @@ impl Cas {
                             budget,
                         )?;
                         let plan = deriver.plan.selected(root, budget)?;
-                        let checked = plan.verify(cas, context, budget)?;
-                        let witness = crate::proof_view::native_witness(cas, checked, budget)?;
+                        let witness = plan.verify_derivative(cas, context, budget)?;
                         if !witness.is_discharged() {
                             return Err(invalid(InvalidCode::JacobianDomain));
                         }

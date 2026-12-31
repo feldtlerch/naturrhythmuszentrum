@@ -101,6 +101,55 @@ pub(crate) fn variable(
     Ok(())
 }
 
+/// Match the original Real argument before checking either ordered product.
+fn trig_chain(
+    state: &State,
+    step: &ProofStep,
+    earlier: &[CheckedStep],
+    left: LogicalId,
+    right: LogicalId,
+    budget: &mut Budget,
+) -> Result<bool, Fault> {
+    use crate::scalar_model::ScalarPremise;
+
+    let term = state.expression(left, budget)?;
+    let [operand] = term.operands.as_slice() else {
+        return Err(mismatch());
+    };
+    let [_, _, _] = step.premises.as_slice() else {
+        return Err(mismatch());
+    };
+    let real = Sort::Value(AtomicSort::Scalar(Field::Real));
+    if term.sort != real || state.expression(*operand, budget)?.sort != real {
+        return Err(mismatch());
+    }
+    let mut output = None;
+    for (index, kind) in ScalarPremise::CHAIN.into_iter().enumerate() {
+        let source = premise(step, earlier, index)?;
+        if source.left != *operand || !matches!(source.relation, Relation::Derivative { .. }) {
+            return Err(mismatch());
+        }
+        if kind != ScalarPremise::DomainGuard && source.relation != step.relation {
+            return Err(mismatch());
+        }
+        if kind == ScalarPremise::Derivative {
+            output = Some(source.right);
+        }
+    }
+    let (factor, child) = binary_in(state, right, &Operator::Mul, budget)?;
+    let argument = match (step.primitive, &term.operator) {
+        (Primitive::DifferentiateSin, Operator::Sine) => {
+            unary_in(state, factor, &Operator::Cosine, budget)?
+        }
+        (Primitive::DifferentiateCos, Operator::Cosine) => {
+            let sine = unary_in(state, factor, &Operator::Neg, budget)?;
+            unary_in(state, sine, &Operator::Sine, budget)?
+        }
+        _ => return Err(mismatch()),
+    };
+    Ok(argument == *operand && Some(child) == output)
+}
+
 /// Check derivative endpoints and all ordered child premises.
 pub(crate) fn check(
     cas: &Cas,
@@ -122,7 +171,9 @@ pub(crate) fn check(
     if !cas.state.expression(left, budget)?.scope.is_empty() {
         return Err(mismatch());
     }
-    let valid = if step.primitive == Primitive::DerivativeTransport {
+    let valid = if step.primitive.trig_chain() {
+        trig_chain(&cas.state, step, earlier, left, right, budget)?
+    } else if step.primitive == Primitive::DerivativeTransport {
         if step.premises.len() != 2 {
             return Err(mismatch());
         }

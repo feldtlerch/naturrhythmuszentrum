@@ -15,7 +15,7 @@ use crate::rule::Primitive;
 const AT: Location = Location::new("trigonometric totality");
 
 /// Inspect the closed discriminator before copying any input-controlled metadata.
-pub(super) fn operand(cas: &Cas, function: &Handle, budget: &mut Budget) -> Result<Handle, Fault> {
+pub(crate) fn operand(cas: &Cas, function: &Handle, budget: &mut Budget) -> Result<Handle, Fault> {
     budget.work(1, AT)?;
     let value = cas
         .state
@@ -41,6 +41,36 @@ pub(super) fn operand(cas: &Cas, function: &Handle, budget: &mut Budget) -> Resu
         return Err(invalid());
     }
     Ok(cas.handle(*child))
+}
+
+/// Use the same totality law on both original and generated functions.
+/// The derivative checker independently matches the ordered product and sign.
+pub(crate) fn chain_output(
+    cas: &Cas,
+    input: crate::graph::LogicalId,
+    result: crate::graph::LogicalId,
+    subject: crate::graph::LogicalId,
+    budget: &mut Budget,
+) -> Result<crate::graph::LogicalId, Fault> {
+    let product = cas.state.expression(result, budget)?;
+    let [factor, _] = product.operands.as_slice() else {
+        return Err(invalid());
+    };
+    let value = cas.state.expression(*factor, budget)?;
+    let output = if value.operator == Operator::Neg {
+        let [inner] = value.operands.as_slice() else {
+            return Err(invalid());
+        };
+        *inner
+    } else {
+        *factor
+    };
+    for node in [input, output] {
+        if operand(cas, &cas.handle(node), budget)? != cas.handle(subject) {
+            return Err(invalid());
+        }
+    }
+    Ok(output)
 }
 
 /// The sole premise is exact original definedness, including all child obligations.

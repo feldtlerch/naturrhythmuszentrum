@@ -42,10 +42,36 @@ impl Cas {
             Ok(value) => value,
             Err(fault) => return failure(fault, &generation.usage()),
         };
-        let prepared = self.prepare_execution(request, policy, &resolved, &mut generation);
-        let (record, unsupported) = match prepared {
+        // A derivative refusal exposes no request handle. Keep its admission
+        // and generated syntax under one rollback owner, preserving both ledgers.
+        let prepared = self.transaction(&mut generation, |candidate, ledger| {
+            let (record, unsupported) =
+                candidate.prepare_execution(request, policy, &resolved, ledger)?;
+            let derivative = if !unsupported
+                && matches!(request.task.scalar(), Some(Operation::Differentiate(_)))
+            {
+                let execution = candidate.execute(request, policy, ledger, &mut checker);
+                if execution.result.is_none()
+                    && let Some(fault) = execution.fault.as_ref()
+                    && matches!(fault.kind, FaultKind::Exhausted { .. })
+                {
+                    return Err(fault.clone());
+                }
+                Some(execution)
+            } else {
+                None
+            };
+            Ok((record, unsupported, derivative))
+        });
+        let (record, unsupported, derivative) = match prepared {
             Ok(value) => value,
-            Err(fault) => return failure(fault, &generation.usage()),
+            Err(fault) => {
+                let mut outcome = failure(fault, &generation.usage());
+                if let Outcome::Exhausted { replay_usage, .. } = &mut outcome {
+                    *replay_usage = checker.usage();
+                }
+                return outcome;
+            }
         };
         if unsupported {
             return Outcome::Unsupported {
@@ -65,7 +91,8 @@ impl Cas {
                 &mut checker,
             );
         }
-        let mut execution = self.execute(request, policy, &mut generation, &mut checker);
+        let mut execution = derivative
+            .unwrap_or_else(|| self.execute(request, policy, &mut generation, &mut checker));
         if let Some(result) = &mut execution.result {
             result.replay_usage = checker.usage();
             result.response =
@@ -82,10 +109,8 @@ impl Cas {
         limits: &Limits,
         generation: &mut Budget,
     ) -> Result<(Handle, bool), Fault> {
-        self.transaction(generation, |candidate, generation| {
-            candidate.pin_policy(&policy.costs, generation)?;
-            candidate.prepare_request(request, limits.clone(), generation)
-        })
+        self.pin_policy(&policy.costs, generation)?;
+        self.prepare_request(request, limits.clone(), generation)
     }
 
     /// Dispatch a prepared operation, retaining a checked search prefix on later exhaustion.
@@ -399,7 +424,7 @@ impl Cas {
                 _ => return Err(invalid()),
             };
             let plan = deriver.plan.selected(root, generation)?;
-            let witness = plan.verify(candidate, context, checker)?;
+            let witness = plan.verify_derivative(candidate, context, checker)?;
             if !policy.allow_conditional && !witness.is_discharged() {
                 return Err(Fault::invalid(InvalidCode::UnsupportedFragment, AT));
             }
@@ -418,8 +443,8 @@ impl Cas {
                     );
                 }
             }
-            let trace = vec![witness.claim.left.clone(), witness.claim.right.clone()];
-            let witness = crate::proof_view::native_witness(candidate, witness, checker)?;
+            let last = plan.steps.last().ok_or_else(invalid)?;
+            let trace = vec![last.left.clone(), last.right.clone()];
             let result = SearchResult {
                 payload: None,
                 witness,

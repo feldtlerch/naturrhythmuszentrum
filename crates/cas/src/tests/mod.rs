@@ -69,6 +69,7 @@ mod half_pi_work;
 mod integer_euclidean;
 mod reading_memo;
 mod trig;
+mod trig_chain;
 mod trig_joint;
 mod trig_reduction;
 mod trig_support;

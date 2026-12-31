@@ -477,7 +477,7 @@ pub(crate) fn check(
 }
 
 /// Only the original domain or the exact Defined predicate supplies the first slot.
-fn definedness(
+pub(crate) fn definedness(
     cas: &Cas,
     u: &Handle,
     domain: &Handle,

@@ -114,6 +114,43 @@ pub(crate) fn check_supplied(
     })
 }
 
+/// Validate native slots before projecting the scalar formula. Native guards
+/// stay in the scoped condition union even when the child proves totality too.
+fn chain_sources(
+    cas: &Cas,
+    draft: &ApplicationDraft,
+    premises: &[CheckedApplication],
+    budget: &mut Budget,
+) -> Result<(), Fault> {
+    use crate::proof_model::SemanticPremise;
+    use crate::scalar_model::ScalarPremise;
+
+    let Statement::DerivativeOn {
+        function,
+        coordinate,
+        ..
+    } = &draft.conclusion
+    else {
+        return Err(invalid());
+    };
+    if premises.len() != ScalarPremise::CHAIN.len() {
+        return Err(invalid());
+    }
+    let subject = crate::trig::defined::operand(cas, function, budget)?;
+    for (role, source) in ScalarPremise::CHAIN.into_iter().zip(premises) {
+        crate::proof_view::semantic_premise(
+            cas,
+            draft.rule.specification().version,
+            source,
+            &draft.context,
+            &subject,
+            SemanticPremise::Scalar(role, coordinate),
+            budget,
+        )?;
+    }
+    Ok(())
+}
+
 /// Preserve native conditions while using the existing exact scalar schema calculation.
 fn scalar(
     cas: &mut Cas,
@@ -141,6 +178,9 @@ fn scalar(
             }
         }
     }
+    if draft.rule.trig_chain() {
+        chain_sources(cas, draft, premises, budget)?;
+    }
     let mut earlier = Vec::new();
     earlier
         .try_reserve_exact(premises.len())
@@ -149,6 +189,16 @@ fn scalar(
         if previous.judgment.context != draft.context {
             return Err(invalid());
         }
+        // A native domain fact has no scalar endpoints. The checked regularity
+        // source independently entails the same guard for scalar replay.
+        let previous = if draft.rule.trig_chain()
+            && index == 0
+            && !matches!(previous.judgment.statement, Statement::DerivativeOn { .. })
+        {
+            premises.get(1).ok_or_else(invalid)?
+        } else {
+            previous
+        };
         earlier.push(crate::proof_view::scalar_application(
             cas, previous, budget,
         )?);

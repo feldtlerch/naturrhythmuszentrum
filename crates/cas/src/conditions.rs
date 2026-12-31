@@ -310,6 +310,26 @@ fn charge(count: usize, budget: &mut Budget) -> Result<(), Fault> {
 }
 
 impl<N: Clone + Ord, F: Clone + Ord> Conditions<N, F> {
+    /// Only a checked premise with no remaining guard can supply totality.
+    pub(crate) fn settles(
+        &self,
+        guard: &Obligation<N>,
+        budget: &mut Budget,
+    ) -> Result<bool, Fault> {
+        charge(self.requirements.len(), budget)?;
+        Ok(self.requirements.contains(guard) && !self.residuals.contains(guard))
+    }
+
+    /// Record totality after the trig checker validated the operand and its guard.
+    pub(crate) fn retain_total(&mut self, term: N, budget: &mut Budget) -> Result<(), Fault> {
+        charge(self.requirements.len(), budget)?;
+        self.requirements.insert(Obligation {
+            kind: GuardKind::Defined,
+            term,
+        });
+        Ok(())
+    }
+
     /// Preserve every premise's conditions during proof composition.
     pub(crate) fn extend(&mut self, other: &Self, budget: &mut Budget) -> Result<(), Fault> {
         for requirement in &other.requirements {
@@ -338,14 +358,15 @@ impl<N: Clone + Ord, F: Clone + Ord> Conditions<N, F> {
         root: N,
         budget: &mut Budget,
     ) -> Result<(), Fault> {
-        self.endpoint_impl(source, root, None, budget)
+        self.endpoint_impl(source, root, &|_, _| Ok(false), None, budget)
     }
 
     /// Walk endpoints while recording cached reductions only for a closure owner.
-    fn endpoint_impl<S: ConditionSource<Node = N, Frame = F>>(
+    pub(crate) fn endpoint_impl<S: ConditionSource<Node = N, Frame = F>>(
         &mut self,
         source: &S,
         root: N,
+        settled: &impl Fn(&Obligation<N>, &mut Budget) -> Result<bool, Fault>,
         mut references: Option<&mut BTreeSet<N>>,
         budget: &mut Budget,
     ) -> Result<(), Fault> {
@@ -369,7 +390,14 @@ impl<N: Clone + Ord, F: Clone + Ord> Conditions<N, F> {
                     .try_reserve(term.operands.len())
                     .map_err(|_| Fault::allocation(AT))?;
                 pending.extend(term.operands.iter().rev().cloned());
-                self.endpoint_layer_with(source, id, &term, references.as_deref_mut(), budget)?;
+                self.endpoint_layer_with(
+                    source,
+                    id,
+                    &term,
+                    settled,
+                    references.as_deref_mut(),
+                    budget,
+                )?;
             }
             Ok(())
         })
@@ -381,6 +409,7 @@ impl<N: Clone + Ord, F: Clone + Ord> Conditions<N, F> {
         source: &S,
         id: N,
         term: &BorrowedTerm<'_, N>,
+        settled: &impl Fn(&Obligation<N>, &mut Budget) -> Result<bool, Fault>,
         references: Option<&mut BTreeSet<N>>,
         budget: &mut Budget,
     ) -> Result<(), Fault> {
@@ -424,7 +453,9 @@ impl<N: Clone + Ord, F: Clone + Ord> Conditions<N, F> {
             }),
         };
         if let Some(required) = required {
-            self.require_impl(source, required, references, budget)?;
+            let trig = matches!(term.operator, Operator::Sine | Operator::Cosine)
+                && settled(&required, budget)?;
+            self.require_impl(source, required, trig, references, budget)?;
         }
         Ok(())
     }
@@ -436,7 +467,7 @@ impl<N: Clone + Ord, F: Clone + Ord> Conditions<N, F> {
         obligation: Obligation<N>,
         budget: &mut Budget,
     ) -> Result<ConditionStatus, Fault> {
-        self.require_impl(source, obligation, None, budget)
+        self.require_impl(source, obligation, false, None, budget)
     }
 
     /// Decide a requirement while an optional closure owner retains cited nodes.
@@ -444,6 +475,7 @@ impl<N: Clone + Ord, F: Clone + Ord> Conditions<N, F> {
         &mut self,
         source: &S,
         obligation: Obligation<N>,
+        trig_endpoint: bool,
         mut references: Option<&mut BTreeSet<N>>,
         budget: &mut Budget,
     ) -> Result<ConditionStatus, Fault> {
@@ -456,7 +488,13 @@ impl<N: Clone + Ord, F: Clone + Ord> Conditions<N, F> {
                 continue;
             }
             charge(self.requirements.len(), budget)?;
-            self.requirements.insert(required.clone());
+            let inherited = !self.requirements.insert(required.clone());
+            if trig_endpoint && inherited && required.kind == GuardKind::Defined {
+                charge(self.residuals.len(), budget)?;
+                if !self.residuals.contains(&required) {
+                    continue;
+                }
+            }
             let evidence = if required.kind == GuardKind::NonZero {
                 source.nonzero(required.term.clone(), budget)?
             } else {
@@ -554,8 +592,13 @@ impl<N: Clone + Ord, F: Clone + Ord> ConditionClosure<N, F> {
         root: N,
         budget: &mut Budget,
     ) -> Result<(), Fault> {
-        self.flat
-            .endpoint_impl(source, root, Some(&mut self.references), budget)
+        self.flat.endpoint_impl(
+            source,
+            root,
+            &|_, _| Ok(false),
+            Some(&mut self.references),
+            budget,
+        )
     }
 
     /// Check one new expression layer while child closures stay in their own cells.
@@ -566,8 +609,14 @@ impl<N: Clone + Ord, F: Clone + Ord> ConditionClosure<N, F> {
         term: &BorrowedTerm<'_, N>,
         budget: &mut Budget,
     ) -> Result<(), Fault> {
-        self.flat
-            .endpoint_layer_with(source, id, term, Some(&mut self.references), budget)
+        self.flat.endpoint_layer_with(
+            source,
+            id,
+            term,
+            &|_, _| Ok(false),
+            Some(&mut self.references),
+            budget,
+        )
     }
 
     /// Decide a requirement while keeping cached reductions as graph node references.
@@ -577,8 +626,13 @@ impl<N: Clone + Ord, F: Clone + Ord> ConditionClosure<N, F> {
         obligation: Obligation<N>,
         budget: &mut Budget,
     ) -> Result<ConditionStatus, Fault> {
-        self.flat
-            .require_impl(source, obligation, Some(&mut self.references), budget)
+        self.flat.require_impl(
+            source,
+            obligation,
+            false,
+            Some(&mut self.references),
+            budget,
+        )
     }
 
     /// Construct the only complete flat view, charging each distinct referenced node.

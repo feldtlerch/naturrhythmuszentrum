@@ -4,11 +4,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::budget::{Budget, BudgetKind};
-use crate::error::{Fault, InvalidCode, Location};
+use crate::error::{Fault, FaultKind, InvalidCode, Location};
 use crate::graph::{Cas, LogicalId, size};
 use crate::model::{Operator, Sort};
 use crate::number::Rational;
+use crate::proof_model::{ApplicationDraft, Certificate, Statement};
 use crate::rule::Primitive;
+use crate::rule_check::mismatch;
 use crate::scalar_model::{ProofStep, Relation, VerifiedWitness};
 
 /// Producer bookkeeping location.
@@ -116,6 +118,92 @@ impl Plan {
         checked.map_err(replay_fault)
     }
 
+    /// Keep native side conditions and provenance through independent scoped replay.
+    pub(crate) fn verify_derivative(
+        &self,
+        cas: &mut Cas,
+        context: LogicalId,
+        checker: &mut Budget,
+    ) -> Result<crate::proof_model::VerifiedWitness, Fault> {
+        if !self.steps.iter().any(|step| step.primitive.trig_chain()) {
+            let scalar = self.verify(cas, context, checker)?;
+            return crate::proof_view::native_witness(cas, scalar, checker);
+        }
+        let context = cas.handle(context);
+        let result = (|| {
+            let drafts = self.lower(cas, &context, checker)?;
+            let theorem = cas.check_proof(&context, &drafts, checker)?;
+            let key = crate::wire_build::judgment_key(cas, theorem.judgment(), checker)?;
+            let mut receiver = Cas::new(cas.limits.clone())?;
+            let proof = receiver.inspect(&theorem.bytes, checker)?;
+            let actual = crate::wire_build::judgment_key(&receiver, proof.judgment(), checker)?;
+            if key != actual {
+                return Err(Fault::invalid(InvalidCode::EndpointMismatch, AT));
+            }
+            Ok(theorem)
+        })();
+        result.map_err(replay_fault)
+    }
+
+    /// Expand only selected dependencies. Native guards share child-before-parent indices.
+    pub(crate) fn lower(
+        &self,
+        cas: &mut Cas,
+        context: &crate::Handle,
+        budget: &mut Budget,
+    ) -> Result<Vec<ApplicationDraft>, Fault> {
+        let mut drafts = Vec::new();
+        let mut positions = Vec::new();
+        let mut guards = BTreeMap::new();
+        let frame = cas.checked(context, budget)?;
+        for source in &self.steps {
+            budget.work(1024, AT)?;
+            let mut premises = Vec::new();
+            for index in &source.premises {
+                premises.push(
+                    *positions
+                        .get(usize::try_from(*index).map_err(|_| mismatch())?)
+                        .ok_or_else(mismatch)?,
+                );
+            }
+            if source.primitive.trig_chain() {
+                let argument = crate::trig::defined::operand(cas, &source.left, budget)?;
+                if let Some(guard) =
+                    domain_chain(cas, context, argument, &mut drafts, &mut guards, budget)?
+                {
+                    *premises.first_mut().ok_or_else(mismatch)? = guard;
+                }
+            }
+            let conclusion = crate::proof_view::scalar_statement(
+                cas,
+                frame,
+                &source.relation,
+                source.left.clone(),
+                source.right.clone(),
+                budget,
+            )?;
+            let certificate = if let Some(value) = &source.certificate {
+                let payload = value.payload(budget)?;
+                budget.work(payload, AT)?;
+                Certificate::SquareFree(Box::new(value.clone()))
+            } else if source.primitive == Primitive::Congruence {
+                Certificate::Congruence(source.path.clone())
+            } else {
+                Certificate::None
+            };
+            positions.push(next_index(&drafts, budget)?);
+            drafts.push(ApplicationDraft {
+                rule: source.primitive,
+                context: context.clone(),
+                conclusion,
+                premises,
+                substitutions: source.substitutions.clone(),
+                certificate,
+            });
+        }
+        Ok(drafts)
+    }
+
     /// A returned best result additionally survives fresh-store canonical byte replay.
     pub(crate) fn verify(
         &self,
@@ -128,6 +216,103 @@ impl Plan {
             .map_err(replay_fault)?;
         Ok(witness)
     }
+}
+
+/// Bound the next native position before extending a selected proof.
+fn next_index(drafts: &[ApplicationDraft], budget: &mut Budget) -> Result<u32, Fault> {
+    let count = size(drafts.len(), AT)?.saturating_add(1);
+    budget.check(BudgetKind::ProofNodes, count, AT)?;
+    budget.check(
+        BudgetKind::StagedPayloadBytes,
+        count.saturating_mul(2048),
+        AT,
+    )?;
+    budget.work(count, AT)?;
+    u32::try_from(drafts.len()).map_err(|_| mismatch())
+}
+
+/// Share a totality spine only when its base has unconditional Real totality.
+fn domain_chain(
+    cas: &mut Cas,
+    context: &crate::Handle,
+    mut subject: crate::Handle,
+    drafts: &mut Vec<ApplicationDraft>,
+    guards: &mut BTreeMap<LogicalId, u32>,
+    budget: &mut Budget,
+) -> Result<Option<u32>, Fault> {
+    let mut pending = Vec::new();
+    let cached = loop {
+        budget.work(size(guards.len(), AT)?.saturating_add(1), AT)?;
+        let id = cas.checked(&subject, budget)?;
+        let expression = cas.state.expression(id, budget)?;
+        if !matches!(expression.operator, Operator::Sine | Operator::Cosine) {
+            if pending.is_empty()
+                || !matches!(
+                    expression.operator,
+                    Operator::Free(_) | Operator::Rational(_) | Operator::Constant(_)
+                )
+            {
+                return Ok(None);
+            }
+            break None;
+        }
+        if let Some(index) = guards.get(&id) {
+            if pending.is_empty() {
+                return Ok(Some(*index));
+            }
+            break Some(*index);
+        }
+        let child = crate::trig::defined::operand(cas, &subject, budget)?;
+        pending.try_reserve(1).map_err(|_| Fault::allocation(AT))?;
+        pending.push(subject);
+        subject = child;
+    };
+    let region = cas.admissible_region(context, budget)?;
+    let mut index = if let Some(position) = cached {
+        position
+    } else {
+        let mut draft = ApplicationDraft {
+            rule: Primitive::CaseDomain,
+            context: context.clone(),
+            conclusion: Statement::DefinedDomain {
+                function: subject,
+                domain: region.clone(),
+            },
+            premises: Vec::new(),
+            substitutions: Vec::new(),
+            certificate: Certificate::None,
+        };
+        let facts = match crate::case_check::reconstruct(cas, &draft, &[], budget) {
+            Ok((facts, _)) => facts,
+            Err(Fault {
+                kind: FaultKind::Invalid(InvalidCode::UnsupportedFragment),
+                ..
+            }) => return Ok(None),
+            Err(fault) => return Err(fault),
+        };
+        draft.certificate = Certificate::Cases(Box::new(facts));
+        let index = next_index(drafts, budget)?;
+        drafts.push(draft);
+        index
+    };
+    for function in pending.into_iter().rev() {
+        let predicate = crate::trig::defined::predicate(cas, &function, budget)?;
+        let previous = index;
+        index = next_index(drafts, budget)?;
+        drafts.push(ApplicationDraft {
+            rule: Primitive::TrigDefined,
+            context: context.clone(),
+            conclusion: Statement::PredicateFact {
+                region: region.clone(),
+                predicate,
+            },
+            premises: vec![previous],
+            substitutions: Vec::new(),
+            certificate: Certificate::None,
+        });
+        guards.insert(function.logical_id(), index);
+    }
+    Ok(Some(index))
 }
 
 /// Make an untrusted inference with closed endpoints and ordered earlier premises.
