@@ -218,6 +218,8 @@ impl<'a, P: Scalar> PhaseSearch<'a, P> {
                     goal = candidate.goal_index, degree = candidate.degree, row, format = ?P::PRECISION);
                 let _entered = callback.enter();
                 let result = check_row(&candidate, row);
+                #[cfg(test)]
+                crate::observer_dispatch::ensure_fallbacks();
                 tracing::trace!(target: "nrz::work", operation = "phase search", phase = "callback",
                     goal = candidate.goal_index, degree = candidate.degree, row, format = ?P::PRECISION,
                     outcome = ?result, unit = "callbacks", count = 1_u64, loss = false, complete = true,
@@ -532,10 +534,6 @@ mod tests {
         context: &ArithmeticContext,
         goals: &[P; 2],
     ) -> Result<(), Box<dyn std::error::Error>> {
-        // Keep shared callsites live across parallel scoped subscriber changes.
-        static FALLBACK: std::sync::LazyLock<tracing::Dispatch> = std::sync::LazyLock::new(|| {
-            tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default())
-        });
         let run = || -> Result<_, Box<dyn std::error::Error>> {
             let mut budget = KernelBudget::new(100_000);
             let mut search = PhaseSearch::new(
@@ -569,12 +567,11 @@ mod tests {
                 refused.usage(),
             ))
         };
-        std::sync::LazyLock::force(&FALLBACK);
         let capture = Capture::default();
-        let enabled = tracing::subscriber::with_default(capture.clone(), run)?;
+        let enabled = crate::observer_dispatch::with_observer(capture.clone(), run)?;
         assert_eq!(
             enabled,
-            tracing::subscriber::with_default(tracing::subscriber::NoSubscriber::default(), run)?
+            crate::observer_dispatch::with_observer(tracing::subscriber::NoSubscriber::new(), run)?
         );
         assert_eq!(
             capture.flags.load(std::sync::atomic::Ordering::Relaxed) & 63,

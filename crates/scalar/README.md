@@ -78,6 +78,8 @@ The decoder accepts integers, decimals, scientific notation and one literal frac
 
 ## Testing · `sec:scalar:testing`
 
+Scalar unit tests use `crate::observer_dispatch::with_observer` to serialize scoped subscribers across threads. Before the scalar receipt and phase callback events register their callsites, `ensure_fallbacks` installs two permanent dispatchers returning `Interest::sometimes()` to bypass the sole-dispatcher shortcut. Other callsites without this guard lack that early-registration guarantee. A nested disabled scope suppresses events and the outer observer resumes capture on return (`test:unit:scalar-observer-nested-and-concurrent-dispatch`).
+
 Public conformance tests independently decode binary endpoints into exact rationals, including cancellation, halfway ties, subnormals, underflow and finite limits in both formats. Square-root and norm checks compare squared bounds with exact rational targets. The Rump lifecycle contains the independent target `−54767/66192`; import/conversion lifecycles keep old error and new displacement separate. Compile twins enforce private finite state and sealed formats, while literal tests cover syntax and resource refusals. Pi tests use the independent rational identity `pi/4 = atan(1/2) + atan(1/3)`, check nested refinement and both formats, and pin atomic resource boundaries. The public target is run with `cargo test -p nrz-scalar --test public`; rustdoc checks the example and compile twins.
 
 **Example (Endpoint-only kernel baseline)** · `ex:scalar:kernel-endpoint-baseline`

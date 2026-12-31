@@ -14,6 +14,8 @@ mod kernel;
     reason = "literal tokens and work counters are shared only inside private decoder modules"
 )]
 mod literal;
+#[cfg(test)]
+mod observer_dispatch;
 
 /// Request precision in binary digits.
 const fn precision_digits<P: Scalar>() -> u64 {
@@ -31,6 +33,8 @@ fn observe(
     count: u64,
     success: bool,
 ) {
+    #[cfg(test)]
+    crate::observer_dispatch::ensure_fallbacks();
     tracing::trace!(target: "nrz::work", request = ?tracing::Span::current().id(), attempt = "current call", operation, tariff_revision = 1_u64, realization_revision = 1_u64,
         phase, unit, count, outcome = if success {"completed"} else {"refused"},
         interval = "phase", loss = false, complete = success || phase != "grammar", role = "scalar", "nrz.layout");
@@ -85,14 +89,10 @@ pub use prepared_expm1::{TanhFailure, TanhInput, TanhOutput, TanhProgram};
 mod tariff_tests {
     use super::*;
     use std::sync::{
-        Arc, LazyLock,
+        Arc,
         atomic::{AtomicU8, Ordering},
     };
-    use tracing::{Dispatch, Event, Metadata, Subscriber, span, subscriber};
-
-    /// Keep a second dispatcher registered while scoped attempts run.
-    static FALLBACK: LazyLock<Dispatch> =
-        LazyLock::new(|| Dispatch::new(subscriber::NoSubscriber::default()));
+    use tracing::{Event, Metadata, Subscriber, span, subscriber};
 
     /// Record field presence without retaining requests.
     #[derive(Debug)]
@@ -148,7 +148,6 @@ mod tariff_tests {
     /// ´test:unit:scoped-attempts´
     #[test]
     fn scoped_attempts() -> Result<(), Box<dyn std::error::Error>> {
-        LazyLock::force(&FALLBACK);
         let context = ArithmeticContext::new()?;
         let run = || -> Result<_, Box<dyn std::error::Error>> {
             let mut ledger = PiBudget::new(PiLimits {
@@ -193,11 +192,11 @@ mod tariff_tests {
             ))
         };
         let seen = Arc::new(AtomicU8::new(0));
-        let enabled = subscriber::with_default(Capture(Arc::clone(&seen)), run)?;
+        let enabled = crate::observer_dispatch::with_observer(Capture(Arc::clone(&seen)), run)?;
         assert_eq!(seen.load(Ordering::Relaxed), 15);
         assert_eq!(
             enabled,
-            subscriber::with_default(subscriber::NoSubscriber::default(), run)?
+            crate::observer_dispatch::with_observer(subscriber::NoSubscriber::default(), run)?
         );
         let mut receipt = 999;
         let mut refused =

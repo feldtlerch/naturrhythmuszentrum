@@ -1361,8 +1361,6 @@ mod tests {
                 program.allocation_width(),
             ))
         }
-        // Keep a second dispatcher alive so scoped tracing rebuilds callsite interest.
-        let _fallback = tracing::Dispatch::new(subscriber::NoSubscriber::default());
         let observer = Mirror::default();
         for wide in [false, true] {
             let attempt = || {
@@ -1372,9 +1370,12 @@ mod tests {
                     run(0.000_000_3_f32, 10)
                 }
             };
-            let disabled = subscriber::with_default(subscriber::NoSubscriber::default(), attempt)?;
+            let disabled = crate::observer_dispatch::with_observer(
+                subscriber::NoSubscriber::default(),
+                attempt,
+            )?;
             assert_eq!(
-                subscriber::with_default(observer.clone(), attempt)?,
+                crate::observer_dispatch::with_observer(observer.clone(), attempt)?,
                 disabled
             );
             let mut joined = observer.0.lock().expect("finished");
