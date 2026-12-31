@@ -89,6 +89,7 @@ mod roots;
 mod saturating;
 mod scope;
 mod service;
+pub mod sinusoid_derivative;
 #[cfg(test)]
 mod tests;
 mod wire;
@@ -255,7 +256,7 @@ pub use model::{
 pub use power::{PowerEvidence, PowerRoute};
 
 /// Closed formal register; no unimplemented analytic schema grants authority.
-pub const ENCLOSURE_SCHEMAS: [crate::emptiness::LemmaSchema; 21] = [
+pub const ENCLOSURE_SCHEMAS: [crate::emptiness::LemmaSchema; 22] = [
     crate::emptiness::LemmaSchema {
         name: "enclosure.rational-inclusion",
         label: "thm:cas:enclosure-rational-inclusion",
@@ -340,6 +341,7 @@ pub const ENCLOSURE_SCHEMAS: [crate::emptiness::LemmaSchema; 21] = [
     lc_source_substitution::SCHEMA,
     crate::trig::taylor::SCHEMA,
     crate::trig::phase::SCHEMA,
+    sinusoid_derivative::SCHEMA,
 ];
 
 /// Exhaustive interval-law dispatcher; prepared schedule authority has its own checker.

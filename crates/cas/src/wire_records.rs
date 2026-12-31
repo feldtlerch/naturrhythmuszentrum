@@ -9,6 +9,27 @@ use crate::graph::{Cas, LogicalId, Vertex};
 use crate::wire_build::{Entity, Record};
 use crate::wire_read::invalid;
 
+/// Write the canonical original syntax of a claim slot, including its scope.
+pub(crate) fn syntax_frame(
+    cas: &Cas,
+    handle: &crate::Handle,
+    out: &mut Encoder<'_>,
+) -> Result<(), Fault> {
+    let id = cas.checked(handle, out.budget())?;
+    let key = crate::wire_build::syntax_key(cas, id, out.budget())?;
+    let retained = crate::graph::size(key.capacity(), AT)?;
+    let prefix = crate::graph::size(out.len(), AT)?;
+    out.budget().check(
+        BudgetKind::StagedPayloadBytes,
+        retained
+            .saturating_add(prefix)
+            .saturating_add(retained)
+            .saturating_add(4),
+        AT,
+    )?;
+    crate::wire_build::append_frame(out, &key)
+}
+
 /// Measured record encoding location.
 const AT: Location = Location::new("typed witness record");
 

@@ -11,6 +11,7 @@ mod lc_joint;
 mod lc_root;
 mod lc_source_substitution;
 mod prepared_expm1;
+mod sinusoid_derivative;
 pub(crate) use enclosure::EnclosureInventory;
 pub(crate) use prepared_expm1::Expm1Inventory;
 mod pi;
@@ -50,6 +51,8 @@ pub(crate) enum AnonymousLemma {
     LcRoot(lc_root::LcRootLemma),
     /// One independently checked implication over an exact original LC question.
     LcJoint(Box<lc_joint::LcJointLemma>),
+    /// Original ordered derivative question and replayed proofs.
+    SinusoidDerivative(sinusoid_derivative::Lemma),
     /// One checked original-to-child future-fibre direction and its relation content.
     LcFutureFibreMap(Box<lc_future_fibre_map::LcFutureFibreMapLemma>),
     /// Complete checked original future-union inventory.
@@ -73,6 +76,7 @@ impl AnonymousLemma {
             Self::PreparedExpm1(node) => node.inventory.key.len(),
             Self::LcRoot(node) => node.key.len(),
             Self::LcJoint(node) => node.key.len(),
+            Self::SinusoidDerivative(node) => node.key.len(),
             Self::LcFutureFibreMap(node) => node.key.len(),
             Self::LcFutureUnion(node) => node.key.len(),
             Self::LcFutureUnionVerdict(node) => node.key.len(),
@@ -99,6 +103,7 @@ impl AnonymousLemma {
             Self::PreparedExpm1(node) => Ok(node.inventory.bytes),
             Self::LcRoot(node) => Ok(node.bytes),
             Self::LcJoint(node) => Ok(node.bytes),
+            Self::SinusoidDerivative(node) => Ok(node.bytes),
             Self::LcFutureFibreMap(node) => Ok(node.bytes),
             Self::LcFutureUnion(node) => Ok(node.bytes),
             Self::LcFutureUnionVerdict(node) => Ok(node.bytes),
@@ -116,6 +121,7 @@ impl AnonymousLemma {
             Self::PreparedExpm1(node) => out.raw(&node.inventory.key[1..]),
             Self::LcRoot(node) => out.raw(&node.key[1..]),
             Self::LcJoint(node) => out.raw(&node.key[1..]),
+            Self::SinusoidDerivative(node) => out.raw(&node.key[1..]),
             Self::LcFutureFibreMap(node) => out.raw(&node.key[1..]),
             Self::LcFutureUnion(node) => out.raw(&node.key[1..]),
             Self::LcFutureUnionVerdict(node) => out.raw(&node.key[1..]),

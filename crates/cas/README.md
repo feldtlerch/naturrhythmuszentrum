@@ -2281,6 +2281,20 @@ The `LogExp` route attains absolute widths of `2^-4`, `2^-8` and `2^-16` for bas
 
 `IntegerTupleDomain` represents the complete mathematical Cartesian domain `Z^d`. Exact membership checks coordinate count, arbitrary-precision rational component limits and integrality without converting indices to machine integers. The domain has no magnitude cutoff and asserts no feasibility, selected branch or physical equation. Admission and membership spend the caller's existing cumulative ledger.
 
+**Theorem (Ordered sinusoid derivatives)** · `thm:cas:sinusoid-derivative`
+
+Formal schema `enclosure.sinusoid-derivative`, version 1. The ordered first or second derivative sum agrees with the original finite real sinusoid sum differentiated on the original domain. Required premises: Original domain, premise-free definedness of every offset, level, epoch, frequency, amplitude and phase, zero time derivatives of offset, level, epoch, frequencies and amplitudes, and ordered transported derivative witnesses for every requested pass. Standing: Lemma; instances are CAS-checked.
+
+For phase a(t−t₀), the product and chain rules give c(−sin(u))a and s cos(u)a after removal of the two zero products. Commuting and associating the products and using uniqueness of the additive inverse yields the ordered pair (as,−(ac)). Applying the same transformation twice yields (a(−(ac)),−(a(as))). The left fold starts at zero after the first derivative. Reconstruction preserves every source occurrence and domain, even where an offset, level or zero frequency would disappear by simplification. Each portable proof must conclude the independently reconstructed endpoint under the original coordinate and context.
+
+**Rule (Analytic sinusoid admission)** · `rule:cas:sinusoid-derivative-admission`
+
+The new public generation and expected replay paths choose existing request-derived Work revision 1 because both already compose charged scalar and wire operations. A separate abstract measure would duplicate their preflights. Pay entry before scanning, one unit per inspected request or plan record, visit, evidence association and logical byte copied or compared, and two per allocation or retaining edge including cleanup. Each of at most two passes visits the ordered modes once per reconstruction and once per proposed transport. Proof, syntax, arithmetic and graph children retain their separate cumulative charges through refusal and rollback. Proof nodes, depth, arithmetic bits, wire and output caps bound the child operations. Reserve simultaneous staged question, proof and output buffers and charge the retained graph key once. Existing bounded layout receipts identify phases and units with completeness and loss, independently of admission.
+
+**Example (Derivative correspondence resources)** · `ex:cas:sinusoid-derivative-boundaries`
+
+For the ordered unit cosine modes of frequencies one and two, a fresh proof at a Work ceiling of one billion uses 41,810,435 Work and 28,040 witness bytes at first order and 90,237,005 Work and 50,130 bytes at second order. Fresh-store replay uses 550,009 and 681,062 Work respectively. Exact and one-below replay and witness limits, observation loss, changed inputs and atomic rollback are exercised in (`test:unit:sinusoid-derivative-replay`). Repeated rates, a zero rate and a nonzero offset retain their ordered syntax in (`test:unit:sinusoid-derivative-multiplicity`).
+
 ## Prepared exponential schedule authority · `sec:cas:prepared-expm1`
 
 **Theorem (Unreduced binary64 expm1 schedule)** · `thm:cas:enclosure-expm1-horner`

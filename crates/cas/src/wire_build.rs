@@ -460,6 +460,12 @@ impl PendingRecord {
     }
 }
 
+/// Embed an independently replayable canonical closure by value.
+pub(crate) fn append_frame(out: &mut Encoder<'_>, bytes: &[u8]) -> Result<(), Fault> {
+    out.count(bytes.len())?;
+    out.raw(bytes)
+}
+
 /// Bind every field of a bridge attachment into its table-local key.
 fn bridge_claim_key(
     cas: &Cas,

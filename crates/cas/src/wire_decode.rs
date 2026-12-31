@@ -898,6 +898,12 @@ pub(crate) fn magic(bytes: &[u8]) -> Result<(), Fault> {
     Ok(())
 }
 
+/// Borrow one canonical length-prefixed closure without trusting its inner references.
+pub(crate) fn closure_frame<'a>(reader: &mut Reader<'a, '_>) -> Result<&'a [u8], Fault> {
+    let length = usize::try_from(reader.index()?).map_err(|_| invalid())?;
+    reader.take(length)
+}
+
 #[cfg(test)]
 #[path = "tests/premise_ownership.rs"]
 mod premise_ownership;
