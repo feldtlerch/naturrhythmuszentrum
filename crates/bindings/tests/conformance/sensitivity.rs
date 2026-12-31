@@ -169,6 +169,8 @@ fn native_paired_root_measure_identity() -> TestResult {
 }
 
 /// A fixed root retains positivity even though its selected derivative seed is zero.
+/// In a fresh context, `check_chain_from_sensitivity` refuses the next square
+/// with `EndpointMismatch` at typed proof admission.
 /// ´test:integration:native-paired-root-fixed-guard´
 #[test]
 fn native_paired_root_fixed_guard() -> TestResult {
