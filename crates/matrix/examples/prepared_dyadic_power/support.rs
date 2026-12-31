@@ -130,9 +130,9 @@ pub(super) fn original(numerator: i64, denominator: u64) -> TestResult<(Cas, Han
 }
 
 /// Construct the exact and managed owners with finite declared capacities.
-pub(super) fn owners() -> TestResult<(Heap, ExecutionAccount)> {
+pub(super) fn owners(heap_limits: HeapLimits) -> TestResult<(Heap, ExecutionAccount)> {
     Ok((
-        Heap::new(HeapLimits::default())?,
+        Heap::new(heap_limits)?,
         ExecutionAccount::new(Budget::new(limits())?)?,
     ))
 }

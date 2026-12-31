@@ -67,6 +67,8 @@ fn input_at(values: &[f64], mask: Mask, cell: usize) -> f64 {
 /// The history is known because every row starts with fresh owners and follows these calls.
 #[derive(Clone, Copy, Debug, Default)]
 struct History {
+    /// Limits supplied to this case's heap constructor.
+    heap_limits: nrz_matrix::HeapLimits,
     /// Original graph nodes admitted before the case.
     admissions: usize,
     /// Exact enclosure preparations already attempted.
@@ -100,7 +102,7 @@ impl History {
             self.releases,
             self.reclaim_passes,
             self.residence_passes,
-            nrz_matrix::HeapLimits::default()
+            self.heap_limits
         )
     }
     /// Binding and replay cases have a CAS but never construct a heap.
@@ -177,7 +179,7 @@ fn prepare_with_clock(
     }
     let store = format!("{:?}", cas.counts());
     let span = tracing::trace_span!("nrz.measure", family, revision = 1_u64).entered();
-    let (mut heap, mut account) = support::owners()?;
+    let (mut heap, mut account) = support::owners(history.heap_limits)?;
     checkpoint(family, "reset");
     let before = account.usage().work;
     let start = clock.start(family);
@@ -344,7 +346,7 @@ fn replay(numerator: i64, denominator: u64, rows: &mut Vec<Row>) -> TestResult {
         before,
         budget.usage().work,
         format!(
-            "outcome={:?}; completed_rounds={}",
+            "{:?}; completed_rounds={}",
             report.outcome, report.completed_rounds
         ),
         History {
