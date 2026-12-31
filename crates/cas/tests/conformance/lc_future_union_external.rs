@@ -1681,7 +1681,7 @@ fn external_clipped_union_constructs_and_replays() -> TestResult {
         })
     ));
     assert!(short_work.usage().work >= 17);
-    assert_eq!(exact_work, 55_183_742);
+    assert_eq!(exact_work, 55_183_446);
     let mut exact_work_budget = Budget::new(Limits {
         work: exact_work,
         ..Limits::blind_cubic()
@@ -1695,6 +1695,22 @@ fn external_clipped_union_constructs_and_replays() -> TestResult {
         &mut exact_work_budget,
     )?;
     assert_eq!(exact_work_budget.usage().work, exact_work);
+    let mut observed_budget = budget()?;
+    observed_budget.work(17, prior)?;
+    let growth_events = Arc::new(Mutex::new(Vec::new()));
+    let observed_ray =
+        tracing::subscriber::with_default(Recorder(Arc::clone(&growth_events)), || {
+            tracing::callsite::rebuild_interest_cache();
+            sender.check_lc_future_union_growth_ray(
+                &receipt,
+                &built.expected,
+                &growth,
+                nrz_cas::enclosure::UnionGrowthClaim::OuterFullRay,
+                &mut observed_budget,
+            )
+        })?;
+    assert_eq!(observed_ray, ray);
+    assert_eq!(observed_budget.usage().work, exact_work);
     for (kind, exact_bytes) in [
         (nrz_cas::limits::BudgetKind::OutputBytes, 17_321_u64),
         (
@@ -3041,9 +3057,9 @@ fn portable_limits(request: UnionVerdictRequest<'_>, wire: &[u8]) -> TestResult 
             [55_745_982, 413_679, 1_666_822],
         ],
         UnionVerdictRequest::GrowthRay(..) => [
-            [55_647_587, 413_695, 1_666_822],
+            [55_647_291, 413_695, 1_666_822],
             [66_150, 479_825, 66_130],
-            [73_468_059, 413_695, 1_666_822],
+            [73_467_763, 413_695, 1_666_822],
         ],
         UnionVerdictRequest::RelativePeriod(..) => [
             [76_382_351, 401_831, 1_627_862],

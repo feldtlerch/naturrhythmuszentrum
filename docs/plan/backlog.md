@@ -622,7 +622,7 @@ Completed: Endpoint comparisons and time-piece slots now use symbolic Work under
 
 **Step (Migrate the future-union growth verdict to symbolic Work)** · `step:nrz:backlog-work-future-union-growth-verdict`
 
-Implement the ordered output check and endpoint charge in (`dec:nrz:work-observation-future-union-growth-verdict-tariff`) and reconcile the scoped and portable controls under (`req:nrz:work-observation-future-union-growth-verdict-evidence`). Keep the installed debit until the measured replacement passes review under (`rule:nrz:reviewed-figure-changes`). This proceeds in parallel with LC closing without adding a prerequisite.
+Completed: The growth verdict now charges both endpoint lengths plus four under (`dec:nrz:work-observation-future-union-growth-verdict-tariff`), with measured admission boundaries and storage controls recorded under (`req:nrz:work-observation-future-union-growth-verdict-evidence`).
 
 **Step (Establish the checker memo migration envelope)** · `step:nrz:backlog-work-checker-memo-envelope`
 

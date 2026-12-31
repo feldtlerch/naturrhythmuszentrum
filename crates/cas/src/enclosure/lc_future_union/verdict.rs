@@ -433,6 +433,24 @@ pub struct CheckedRelativeRay {
     pub conclusion: CheckedRelativeConclusion,
 }
 
+/// Price the two endpoint clones and fixed conclusion assembly.
+fn growth_copy_work(start_bytes: u64, end_bytes: u64) -> Result<u64, Fault> {
+    start_bytes
+        .checked_add(end_bytes)
+        .and_then(|bytes| bytes.checked_add(4))
+        .ok_or_else(|| Fault::capacity(BudgetKind::Work, AT))
+}
+
+/// Admit concrete storage before charging the logical copy on the caller ledger.
+fn admit_growth_copy(start_bytes: u64, end_bytes: u64, budget: &mut Budget) -> Result<(), Fault> {
+    let output = (size_of::<CheckedUnionRay>() as u64)
+        .checked_add(start_bytes)
+        .and_then(|bytes| bytes.checked_add(end_bytes))
+        .ok_or_else(|| Fault::capacity(BudgetKind::OutputBytes, AT))?;
+    budget.check(BudgetKind::OutputBytes, output, AT)?;
+    budget.work(growth_copy_work(start_bytes, end_bytes)?, AT)
+}
+
 /// Replay only the authenticated complete inventory needed by a ray law.
 fn replay_for_ray(
     cas: &mut Cas,
@@ -545,11 +563,11 @@ impl Cas {
                 &pi,
                 budget,
             )?;
-            let output = (size_of::<CheckedUnionRay>() as u64)
-                .saturating_add(endpoint_bytes(&proposal.window.start))
-                .saturating_add(endpoint_bytes(&proposal.window.end));
-            budget.check(BudgetKind::OutputBytes, output, AT)?;
-            budget.work(output.saturating_add(4), AT)?;
+            admit_growth_copy(
+                endpoint_bytes(&proposal.window.start),
+                endpoint_bytes(&proposal.window.end),
+                budget,
+            )?;
             Ok(CheckedUnionRay {
                 start: proposal.window.start.clone(),
                 join: proposal.window.end.clone(),
@@ -694,5 +712,83 @@ impl Cas {
             loss = false
         );
         result
+    }
+}
+
+/// Exercise lengths beyond the range admitted by the preceding window.
+#[cfg(test)]
+mod tests {
+    use super::{
+        AT, Budget, BudgetKind, CheckedUnionRay, Fault, admit_growth_copy, growth_copy_work,
+    };
+    use crate::budget::Limits;
+    use std::mem::size_of;
+
+    /// Each checked sum refuses arithmetic overflow on its own account.
+    /// ´test:unit:lc-future-union-growth-copy-overflow´
+    #[test]
+    fn growth_copy_overflow() -> Result<(), Fault> {
+        let mut budget = Budget::new(Limits::blind_cubic())?;
+        budget.work(17, AT)?;
+        let layout = size_of::<CheckedUnionRay>() as u64;
+        for start in [u64::MAX, u64::MAX - layout] {
+            assert_eq!(
+                admit_growth_copy(start, 1, &mut budget),
+                Err(Fault::capacity(BudgetKind::OutputBytes, AT))
+            );
+        }
+        assert_eq!(growth_copy_work(u64::MAX - 5, 1)?, u64::MAX);
+        for start in [u64::MAX, u64::MAX - 4] {
+            assert_eq!(
+                growth_copy_work(start, 1),
+                Err(Fault::capacity(BudgetKind::Work, AT))
+            );
+        }
+        assert_eq!(budget.usage().work, 17);
+        Ok(())
+    }
+
+    /// Output admission precedes cumulative Work even with observation enabled.
+    /// ´test:unit:lc-future-union-growth-copy-admission´
+    #[test]
+    fn growth_copy_admission() -> Result<(), Fault> {
+        use crate::testing::work_trace::{observed, without_observation};
+
+        let output = size_of::<CheckedUnionRay>() as u64 + 12;
+        for (limit, work, expected) in [
+            (
+                output - 1,
+                32,
+                Err(Fault::exhausted(
+                    BudgetKind::OutputBytes,
+                    output - 1,
+                    output,
+                    AT,
+                )),
+            ),
+            (
+                output,
+                32,
+                Err(Fault::exhausted(BudgetKind::Work, 32, 33, AT)),
+            ),
+            (output, 33, Ok(())),
+        ] {
+            let attempt = || {
+                let mut budget = Budget::new(Limits {
+                    output_bytes: limit,
+                    work,
+                    ..Limits::blind_cubic()
+                })?;
+                budget.work(17, AT)?;
+                let result = admit_growth_copy(5, 7, &mut budget);
+                Ok::<_, Fault>((result, budget.usage().work))
+            };
+            let plain = without_observation(attempt)?;
+            let (traced, _) = observed(32, attempt);
+            assert_eq!(plain, traced?);
+            assert_eq!(plain.1, if expected.is_ok() { 33 } else { 17 });
+            assert_eq!(plain.0, expected);
+        }
+        Ok(())
     }
 }

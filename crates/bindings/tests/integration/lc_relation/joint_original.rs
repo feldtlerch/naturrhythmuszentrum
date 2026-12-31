@@ -3351,7 +3351,7 @@ fn verdict_admission() -> TestResult {
         };
         let (work, output_bytes, staged_payload_bytes, operation) = match index {
             0 => (43_142_799, 23_765, 2_016_913, "check union window"),
-            1 => (70_841_931, 23_765, 2_016_913, "check union growth ray"),
+            1 => (70_841_635, 23_765, 2_016_913, "check union growth ray"),
             _ => (64_165_397, 32_630, 1_897_455, "check union relative period"),
         };
         let exact = Limits {
@@ -3829,9 +3829,9 @@ fn portable_admission() -> TestResult {
             (72_122_397, 690_291, 2_350_100),
         ],
         [
-            (71_965_239, 690_307, 2_350_100),
+            (71_964_943, 690_307, 2_350_100),
             (151_734, 839_117, 151_634),
-            (99_821_577, 690_307, 2_350_100),
+            (99_821_281, 690_307, 2_350_100),
         ],
         [
             (64_787_135, 481_557, 2_163_248),
