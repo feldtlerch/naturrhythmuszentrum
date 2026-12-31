@@ -1570,7 +1570,7 @@ fn external_clipped_union_constructs_and_replays() -> TestResult {
         &mut measured_window,
     )?;
     let window_work = measured_window.usage().work;
-    assert_eq!(window_work, 37_568_274);
+    assert_eq!(window_work, 37_461_713);
     for (limit, expected_ok) in [(window_work, true), (window_work - 1, false)] {
         let mut attempt = Budget::new(Limits {
             work: limit,
@@ -1681,7 +1681,7 @@ fn external_clipped_union_constructs_and_replays() -> TestResult {
         })
     ));
     assert!(short_work.usage().work >= 17);
-    assert_eq!(exact_work, 55_290_303);
+    assert_eq!(exact_work, 55_183_742);
     let mut exact_work_budget = Budget::new(Limits {
         work: exact_work,
         ..Limits::blind_cubic()
@@ -2565,7 +2565,7 @@ fn fixed_rate_union_gap_recurs() -> TestResult {
         ) if at == built.expected.start && phase == PiAffine::rational(Rational::zero())
     ));
     let exact_work = measured.usage().work;
-    assert_eq!(exact_work, 76_164_205);
+    assert_eq!(exact_work, 75_927_438);
     for (limit, expected_ok) in [(exact_work, true), (exact_work - 1, false)] {
         let mut attempt = Budget::new(Limits {
             work: limit,
@@ -3036,19 +3036,19 @@ fn portable_controls(
 fn portable_limits(request: UnionVerdictRequest<'_>, wire: &[u8]) -> TestResult {
     let rows = match request {
         UnionVerdictRequest::Window(..) => [
-            [38_032_071, 413_679, 1_666_822],
+            [37_925_510, 413_679, 1_666_822],
             [66_142, 479_801, 66_122],
-            [55_852_543, 413_679, 1_666_822],
+            [55_745_982, 413_679, 1_666_822],
         ],
         UnionVerdictRequest::GrowthRay(..) => [
-            [55_754_148, 413_695, 1_666_822],
+            [55_647_587, 413_695, 1_666_822],
             [66_150, 479_825, 66_130],
-            [73_574_620, 413_695, 1_666_822],
+            [73_468_059, 413_695, 1_666_822],
         ],
         UnionVerdictRequest::RelativePeriod(..) => [
-            [76_619_118, 401_831, 1_627_862],
+            [76_382_351, 401_831, 1_627_862],
             [64_826, 466_637, 64_806],
-            [93_705_619, 401_831, 1_627_862],
+            [93_468_852, 401_831, 1_627_862],
         ],
     };
 

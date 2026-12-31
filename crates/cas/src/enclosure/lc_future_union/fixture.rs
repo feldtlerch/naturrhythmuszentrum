@@ -473,9 +473,9 @@ pub(crate) fn clipped_shared_inventory(
     }
     let mut measured = budget()?;
     check(&mut measured)?;
-    assert_eq!(measured.usage().work, 19_888_458);
+    assert_eq!(measured.usage().work, 19_781_897);
     let mut short = Budget::new(Limits {
-        work: 19_888_457,
+        work: 19_781_896,
         ..Limits::blind_cubic()
     })?;
     assert!(check(&mut short).is_err_and(|fault| matches!(
@@ -900,7 +900,7 @@ pub(crate) fn clipped_shared_inventory(
         .is_err()
     );
     let mut short_physical_work = Budget::new(Limits {
-        work: 38_296_042,
+        work: 38_189_481,
         ..Limits::blind_cubic()
     })?;
     short_physical_work.work(17, super::AT)?;
@@ -950,7 +950,7 @@ pub(crate) fn clipped_shared_inventory(
     );
     assert!(short_physical_staged.usage().work >= 17);
     let mut physical_budget = Budget::new(Limits {
-        work: 38_296_043,
+        work: 38_189_482,
         staged_payload_bytes: 1_557_617,
         ..Limits::blind_cubic()
     })?;
@@ -968,7 +968,7 @@ pub(crate) fn clipped_shared_inventory(
         )?,
         super::physical::CheckedPhysicalUnionRay::Full,
     );
-    assert_eq!(physical_budget.usage().work, 38_296_043);
+    assert_eq!(physical_budget.usage().work, 38_189_482);
     assert!(
         super::physical::check_physical_union_ray(
             cas,
@@ -1864,9 +1864,9 @@ fn two_lift_gap_filling_window() -> TestResult {
     assert_eq!(faces.singleton_gaps.as_slice(), &[]);
     assert_eq!(faces.open_gaps.as_slice(), &[]);
     super::window::check_all_faces_full(&faces, &mut piece_budget)?;
-    assert_eq!(piece_budget.usage().work, 19_865_503);
+    assert_eq!(piece_budget.usage().work, 19_758_942);
     let mut short = Limits::blind_cubic();
-    short.work = 19_865_502;
+    short.work = 19_758_941;
     let mut short = Budget::new(short)?;
     let result = super::check_ray_piece(&cas, &input, &pi, &mut short)
         .and_then(|faces| super::window::check_all_faces_full(&faces, &mut short));
@@ -1874,8 +1874,8 @@ fn two_lift_gap_filling_window() -> TestResult {
         fault.kind,
         crate::FaultKind::Exhausted {
             budget: crate::budget::BudgetKind::Work,
-            limit: 19_865_502,
-            needed: 19_865_503,
+            limit: 19_758_941,
+            needed: 19_758_942,
             ..
         }
     )));
@@ -3349,9 +3349,9 @@ fn integer_cell_bridge_frame_is_checked() -> TestResult {
         &pi,
         &mut composed_budget,
     )?;
-    assert_eq!(composed_budget.usage().work, 54_995_541);
+    assert_eq!(composed_budget.usage().work, 54_725_460);
     let mut one_below_limits = Limits::blind_cubic();
-    one_below_limits.work = 54_995_540;
+    one_below_limits.work = 54_725_459;
     assert!(
         super::inventory::check_two_leaf_full_ray(
             &frame.cas,

@@ -540,13 +540,7 @@ fn faces_at_owned(
         .and_then(|value| value.checked_add(2))
         .ok_or_else(|| Fault::capacity(BudgetKind::StagedVertices, AT))?;
     budget.check(BudgetKind::StagedVertices, max_endpoints as u64, AT)?;
-    let comparisons = max_endpoints
-        .checked_mul(max_endpoints)
-        .and_then(|value| value.checked_mul(size_of::<PiAffine>().saturating_add(1)))
-        .and_then(|value| value.checked_add(images.len()))
-        .and_then(|value| value.checked_add(4))
-        .ok_or_else(|| Fault::capacity(BudgetKind::Work, AT))?;
-    budget.work(comparisons as u64, AT)?;
+    budget.work(endpoint_work(max_endpoints, images.len())?, AT)?;
     let mut clipped = Vec::new();
     clipped
         .try_reserve_exact(images.len())
@@ -692,7 +686,23 @@ fn raw_lines_owned(
     Ok(lines)
 }
 
-/// Prepay bounded time-piece visits, vector storage and exact gap copies.
+/// Price every ordered endpoint pair before clipping can discard images.
+fn endpoint_work(max_endpoints: usize, image_count: usize) -> Result<u64, Fault> {
+    let endpoints = work_count(max_endpoints)?;
+    let images = work_count(image_count)?;
+    endpoints
+        .checked_mul(endpoints)
+        .and_then(|value| value.checked_add(images))
+        .and_then(|value| value.checked_add(4))
+        .ok_or_else(|| Fault::capacity(BudgetKind::Work, AT))
+}
+
+/// Convert a logical count after its storage checks have succeeded.
+fn work_count(count: usize) -> Result<u64, Fault> {
+    u64::try_from(count).map_err(|_| Fault::capacity(BudgetKind::Work, AT))
+}
+
+/// Prepay bounded time-piece visits, logical slots and gap searches.
 fn piece_envelope(
     images: &[ImageLine],
     cuts: &[PiAffine],
@@ -766,14 +776,26 @@ fn piece_envelope(
         .checked_add(exact_ceiling)
         .ok_or_else(|| Fault::capacity(BudgetKind::StagedPayloadBytes, AT))?;
     budget.check(BudgetKind::StagedPayloadBytes, staged_ceiling, AT)?;
+    let slots = [
+        total_faces,
+        stratum_count,
+        max_singleton_gaps,
+        max_open_gaps,
+    ]
+    .into_iter()
+    .try_fold(0_u64, |sum, count| {
+        sum.checked_add(work_count(count)?)
+            .ok_or_else(|| Fault::capacity(BudgetKind::Work, AT))
+    })?;
     let gap_visits = max_open_gaps
         .checked_mul(line_count)
         .and_then(|value| value.checked_mul(2))
         .ok_or_else(|| Fault::capacity(BudgetKind::Work, AT))?;
+    let visits = work_count(gap_visits)?;
     budget.work(
-        (line_count as u64)
-            .checked_add(payload as u64)
-            .and_then(|value| value.checked_add(gap_visits as u64))
+        work_count(line_count)?
+            .checked_add(slots)
+            .and_then(|value| value.checked_add(visits))
             .and_then(|value| value.checked_add(6))
             .ok_or_else(|| Fault::capacity(BudgetKind::Work, AT))?,
         AT,
@@ -1327,6 +1349,113 @@ mod tests {
             pi: Rational::from_ratio(2, 1, b)?,
         });
         Ok(points)
+    }
+
+    /// Replay prices count endpoint pairs and slots after storage admission.
+    /// ´test:unit:lc-future-union-replay-admission´
+    #[test]
+    fn replay_admission() -> TestResult {
+        use super::{AT, piece_envelope};
+        use crate::FaultKind;
+        use crate::budget::BudgetKind;
+        use crate::testing::work_trace::{observed, without_observation};
+
+        let point = PiAffine::rational(Rational::zero());
+        let cuts = std::slice::from_ref(&point);
+        let pi = pi(&mut budget()?)?;
+        assert!(
+            super::endpoint_work(usize::MAX, 1).is_err_and(|fault| matches!(
+                fault.kind,
+                FaultKind::Exhausted {
+                    budget: BudgetKind::Work,
+                    ..
+                }
+            ))
+        );
+        assert_eq!(super::endpoint_work(4, 1)?, 21);
+        let prior = 17;
+        let end = PiAffine::rational(Rational::one());
+        let image = textbook_image(
+            point.clone(),
+            end.clone(),
+            Rational::zero(),
+            0,
+            true,
+            &mut budget()?,
+        )?;
+        let mut ledger = budget()?;
+        ledger.work(prior, AT)?;
+        piece_envelope(&[image], &[point.clone(), end], &mut ledger)?;
+        // Eight lines, 39 slots, 96 open gap visits and six fixed units.
+        assert_eq!(ledger.usage().work, prior + 149);
+
+        // Two lines, two faces, one stratum, two singleton gaps and six fixed units.
+        let piece = prior + 2 + 2 + 1 + 2 + 6;
+        for (vertices, bytes, work, kind) in [
+            (1, 1, prior, BudgetKind::StagedVertices),
+            (2, 1, prior, BudgetKind::StagedPayloadBytes),
+            (2, 4096, piece - 1, BudgetKind::Work),
+        ] {
+            let mut short = Budget::new(Limits {
+                work,
+                staged_vertices: vertices,
+                staged_payload_bytes: bytes,
+                ..Limits::blind_cubic()
+            })?;
+            short.work(prior, AT)?;
+            assert!(
+                piece_envelope(&[], cuts, &mut short).is_err_and(|fault| matches!(
+                    fault.kind,
+                    FaultKind::Exhausted { budget, .. } if budget == kind
+                ))
+            );
+            assert_eq!(short.usage().work, prior);
+        }
+        let mut exact = Budget::new(Limits {
+            work: piece,
+            ..Limits::blind_cubic()
+        })?;
+        exact.work(prior, AT)?;
+        assert!(piece_envelope(&[], &[], &mut exact).is_err());
+        assert_eq!(piece_envelope(&[], cuts, &mut exact)?, (2, 1, 2, 0));
+        assert_eq!(exact.usage().work, piece);
+
+        let replay = |work| -> Result<_, crate::Fault> {
+            let mut ledger = Budget::new(Limits {
+                work,
+                ..Limits::blind_cubic()
+            })?;
+            ledger.work(prior, AT)?;
+            let result = faces_at(&[], &point, &pi, &mut ledger);
+            Ok((result.map(|faces| faces.statuses), ledger.usage().work))
+        };
+        let (result, spent) = without_observation(|| replay(1_000_000))?;
+        let statuses = result?;
+        let (enabled, report) = observed(4096, || replay(spent));
+        let (again, paid) = enabled?;
+        assert_eq!(again?, statuses);
+        assert_eq!(paid, spent);
+        assert!(report.complete);
+        assert!(!report.ledgers.is_empty());
+        let (short, prefix) = replay(spent - 1)?;
+        assert!(short.is_err_and(|fault| matches!(
+            fault.kind,
+            FaultKind::Exhausted {
+                budget: BudgetKind::Work,
+                ..
+            }
+        )));
+        assert!(prefix >= prior + 1 + 4 + 4);
+        let (short, prefix) = replay(prior + 8)?;
+        assert!(short.is_err_and(|fault| matches!(
+            fault.kind,
+            FaultKind::Exhausted {
+                budget: BudgetKind::Work,
+                ..
+            }
+        )));
+        assert_eq!(prefix, prior + 1);
+        Ok(())
     }
 
     /// Exact face-copy tariffs preserve geometry and storage refusal order.

@@ -2018,9 +2018,9 @@ pub(crate) fn check_single_leaf_full_ray(
         routed_gap.forwards.as_slice(),
         std::slice::from_ref(forward)
     );
-    assert_eq!(routed_gap_budget.usage().work, 1_038_029);
+    assert_eq!(routed_gap_budget.usage().work, 1_024_370);
     let mut gap_short = crate::budget::Limits::blind_cubic();
-    gap_short.work = 1_038_028;
+    gap_short.work = 1_024_369;
     assert!(
         check_original_window(
             cas,
@@ -2241,9 +2241,9 @@ pub(super) fn check_two_leaf_full_ray(
     assert_eq!(outer_window.conclusion, WindowConclusion::OuterFull);
     assert_eq!(outer_window.forwards.as_slice(), forwards);
     assert_eq!(outer_window.lifts.len(), 0);
-    assert_eq!(outer_budget.usage().work, 24_116_531);
+    assert_eq!(outer_budget.usage().work, 24_003_092);
     let mut outer_short = crate::budget::Limits::blind_cubic();
-    outer_short.work = 24_116_530;
+    outer_short.work = 24_003_091;
     assert!(
         check_original_window(
             cas,
@@ -2290,9 +2290,9 @@ pub(super) fn check_two_leaf_full_ray(
     assert_eq!(physical_window.conclusion, WindowConclusion::PhysicalFull);
     assert_eq!(physical_window.lifts.as_slice(), lifts);
     assert_eq!(physical_window.piece.inventory.dispositions.future, [1, 2]);
-    assert_eq!(physical_budget.usage().work, 24_116_624);
+    assert_eq!(physical_budget.usage().work, 24_003_185);
     let mut physical_short = crate::budget::Limits::blind_cubic();
-    physical_short.work = 24_116_623;
+    physical_short.work = 24_003_184;
     assert!(
         check_original_window(
             cas,

@@ -3350,9 +3350,9 @@ fn verdict_admission() -> TestResult {
             Ok((result, budget.usage().work))
         };
         let (work, output_bytes, staged_payload_bytes, operation) = match index {
-            0 => (43_229_370, 23_765, 2_016_913, "check union window"),
-            1 => (70_928_502, 23_765, 2_016_913, "check union growth ray"),
-            _ => (64_208_600, 32_630, 1_897_455, "check union relative period"),
+            0 => (43_142_799, 23_765, 2_016_913, "check union window"),
+            1 => (70_841_931, 23_765, 2_016_913, "check union growth ray"),
+            _ => (64_165_397, 32_630, 1_897_455, "check union relative period"),
         };
         let exact = Limits {
             work,
@@ -3824,19 +3824,19 @@ fn portable_admission() -> TestResult {
     assert_eq!(size_of::<nrz_bindings::LcJointPortableVerdict<'_>>(), 776);
     let pins = [
         [
-            (44_352_630, 690_291, 2_350_100),
+            (44_266_059, 690_291, 2_350_100),
             (151_726, 839_093, 151_626),
-            (72_208_968, 690_291, 2_350_100),
+            (72_122_397, 690_291, 2_350_100),
         ],
         [
-            (72_051_810, 690_307, 2_350_100),
+            (71_965_239, 690_307, 2_350_100),
             (151_734, 839_117, 151_634),
-            (99_908_148, 690_307, 2_350_100),
+            (99_821_577, 690_307, 2_350_100),
         ],
         [
-            (64_830_338, 481_557, 2_163_248),
+            (64_787_135, 481_557, 2_163_248),
             (88_762, 567_395, 88_662),
-            (94_157_111, 497_614, 2_163_248),
+            (94_113_908, 497_614, 2_163_248),
         ],
     ];
     for (index, request) in requests.into_iter().enumerate() {

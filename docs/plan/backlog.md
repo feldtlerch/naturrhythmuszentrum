@@ -618,7 +618,7 @@ Classify reached cover, dependency, face, inventory, window and public-bridge ch
 
 **Step (Migrate future-union face replay to symbolic Work)** · `step:nrz:backlog-work-future-union-face-replay`
 
-Replace the endpoint and piece prepayments under (`dec:nrz:work-observation-future-union-face-replay-tariffs`) and supply (`req:nrz:work-observation-future-union-face-replay-evidence`). Preserve storage admission, refusal order and child spend. Reconcile reached Work boundaries and their owning documentation. This proceeds in parallel with LC closing without adding a prerequisite.
+Completed: Endpoint comparisons and time-piece slots now use symbolic Work under (`dec:nrz:work-observation-future-union-face-replay-tariffs`), with measured admission boundaries and storage controls recorded under (`req:nrz:work-observation-future-union-face-replay-evidence`); synthetic allocator-failure injection remains unexercised.
 
 **Step (Establish the checker memo migration envelope)** · `step:nrz:backlog-work-checker-memo-envelope`
 
