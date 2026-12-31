@@ -170,12 +170,15 @@ impl Cas {
         bridges: &[Handle],
         budget: &mut Budget,
     ) -> Result<Handle, Fault> {
-        let count = children
-            .len()
-            .checked_add(bridges.len())
-            .and_then(|value| value.checked_add(1))
+        budget.work(1, AT)?;
+        let (count, slots) = publication_slots(children.len(), bridges.len())
             .ok_or_else(|| Fault::capacity(BudgetKind::Edges, AT))?;
-        let slots = u32::try_from(count).map_err(|_| Fault::capacity(BudgetKind::Edges, AT))?;
+        let overflow = || Fault::capacity(BudgetKind::Work, AT);
+        let inventory = claim.publication_units(AT).ok_or_else(overflow)?;
+        let supplied = u64::try_from(wire.len()).map_err(|_| overflow())?;
+        let rays = u64::try_from(children.len()).map_err(|_| overflow())?;
+        let maps = u64::try_from(bridges.len()).map_err(|_| overflow())?;
+        observe("intake", inventory, "units");
         let bytes = Self::lc_future_union_publication_bytes(
             &claim,
             wire.len(),
@@ -185,7 +188,10 @@ impl Cas {
         self.judgment_reservation(self.state.judgment_bytes, budget, AT)?;
         budget.check(BudgetKind::StagedPayloadBytes, bytes, AT)?;
         budget.check(BudgetKind::OutputBytes, bytes, AT)?;
-        budget.work(bytes.saturating_add(count as u64), AT)?;
+        observe("reservation", bytes, "bytes");
+        let remainder =
+            publication_remainder(inventory, supplied, rays, maps).ok_or_else(overflow)?;
+        budget.work(remainder, AT)?;
         let mut key = Vec::new();
         key.try_reserve_exact(wire.len().saturating_add(2))
             .map_err(|_| Fault::allocation(AT))?;
@@ -197,14 +203,17 @@ impl Cas {
         key.extend_from_slice(wire);
         let key: Arc<[u8]> = key.into();
         let floor = size(key.len(), AT)?.saturating_add(1);
-        if let Some(id) = self
+        let found = self
             .state
             .intern
             .get(key.as_ref(), floor, budget, AT)?
-            .copied()
-        {
+            .copied();
+        observe("lookup", floor - 1, "bytes");
+        if let Some(id) = found {
             let handle = self.handle(id);
-            if self.lc_future_union_claim(&handle, budget)? != &claim {
+            let equal = self.lc_future_union_claim(&handle, budget)? == &claim;
+            observe("comparison", 1, "claims");
+            if !equal {
                 return Err(invalid());
             }
             return Ok(handle);
@@ -299,8 +308,55 @@ impl Cas {
         self.state.payload = self.state.payload.saturating_add(bytes);
         self.state.judgment_bytes = self.state.judgment_bytes.saturating_add(bytes);
         self.state.judgment_count += 1;
+        observe("publication", 1, "records");
         Ok(self.handle(id))
     }
+}
+
+/// Outgoing context and inputs. The reverse citation has no numbered slot.
+fn publication_slots(children: usize, bridges: usize) -> Option<(usize, u32)> {
+    let count = children.checked_add(bridges)?.checked_add(1)?;
+    Some((count, u32::try_from(count).ok()?))
+}
+
+/// Form this only after both storage admissions.
+fn publication_remainder(inventory: u64, supplied: u64, rays: u64, maps: u64) -> Option<u64> {
+    inventory
+        .checked_add(supplied.checked_mul(2)?)?
+        .checked_add(rays)?
+        .checked_add(maps)
+}
+
+/// Record only completed phases of the current attempt.
+fn observe(action: &'static str, count: u64, unit: &'static str) {
+    tracing::event!(
+        name: "nrz.layout",
+        target: "nrz::work",
+        tracing::Level::TRACE,
+        family = "cas.future-union-publication",
+        operation = "retain",
+        tariff_revision = 1_u64,
+        phase = "publication",
+        action,
+        count,
+        unit,
+        outcome = "completed",
+        complete = true,
+        loss = false
+    );
+}
+
+/// ´test:unit:lc-future-union-checked-remainder´
+#[test]
+fn checked_publication_remainder() {
+    assert_eq!(publication_slots(usize::MAX, 1), None);
+    assert_eq!(publication_slots(u32::MAX as usize, 0), None);
+    assert_eq!(publication_slots(0, 0), Some((1, 1)));
+    assert_eq!(publication_remainder(0, u64::MAX, 0, 0), None);
+    assert_eq!(publication_remainder(u64::MAX, 1, 0, 0), None);
+    assert_eq!(publication_remainder(u64::MAX, 0, 1, 0), None);
+    assert_eq!(publication_remainder(u64::MAX, 0, 0, 1), None);
+    assert_eq!(publication_remainder(u64::MAX - 5, 1, 2, 1), Some(u64::MAX));
 }
 
 /// Wrong graph kind, edge or context is not a checked union.

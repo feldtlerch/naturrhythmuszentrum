@@ -450,7 +450,7 @@ Supply (`req:nrz:work-observation-matrix-invariant-evidence`) while preserving t
 
 **Step (Implement symbolic Work for future-union publication)** · `step:nrz:backlog-work-future-union-publication`
 
-Replace the ABI-derived Work debit in retain_lc_future_union with `1 + J + 2*W + C + F` under (`dec:nrz:work-observation-future-union-publication`). Preserve concrete byte checks and separately charged children. Supply the refusal, effort, observation and measured ledger evidence in (`req:nrz:work-observation-future-union-publication-evidence`). This adds no prerequisite to LC closing.
+Completed: Replaced the ABI-derived Work debit in retain_lc_future_union with `1 + J + 2*W + C + F` under (`dec:nrz:work-observation-future-union-publication`). Preserved concrete byte checks and separately charged children. Supplied the refusal, effort, observation and measured ledger evidence in (`req:nrz:work-observation-future-union-publication-evidence`). This adds no prerequisite to LC closing.
 
 **Step (Migrate CAS request-closure probes)** · `step:nrz:backlog-work-cas-identity-probes`
 

@@ -1484,7 +1484,7 @@ fn external_clipped_union_constructs_and_replays() -> TestResult {
         })
     ));
     let mut work_short = Budget::new(Limits {
-        work: 20_256_985,
+        work: 20_244_526,
         ..Limits::blind_cubic()
     })?;
     work_short.work(17, nrz_cas::Location::new("prior external union"))?;
@@ -1526,14 +1526,14 @@ fn external_clipped_union_constructs_and_replays() -> TestResult {
         assert!(short.usage().work >= 17);
     }
     let mut exact = Budget::new(Limits {
-        work: 20_256_986,
+        work: 20_244_527,
         staged_payload_bytes: 1_255_409,
         output_bytes: 281_137,
         ..Limits::blind_cubic()
     })?;
     exact.work(17, nrz_cas::Location::new("prior external union"))?;
     let receipt = sender.construct_lc_future_union(&request, &mut exact)?;
-    assert_eq!(exact.usage().work, 20_256_986);
+    assert_eq!(exact.usage().work, 20_244_527);
     let start = built.expected.start.clone();
     let end = PiAffine::rational(q(18, 5)?);
     let window = nrz_cas::enclosure::UnionWindowProposal {
@@ -2074,7 +2074,7 @@ fn staged_selector_tree_rolls_back_and_replays() -> TestResult {
         },
         &mut exact,
     )?;
-    assert_eq!(exact.usage().work, 20_258_837);
+    assert_eq!(exact.usage().work, 20_246_378);
     let wire = receipt.certificate(&sender, &mut budget()?)?;
     let mut receiver = Cas::new(Limits::blind_cubic())?;
     let independent = prepare_union(&mut receiver)?;
@@ -2197,7 +2197,7 @@ fn two_selector_physical_union_constructs_and_replays() -> TestResult {
         &mut exact,
     )?;
     let wire = sender.export_lc_future_union(&receipt, &mut budget()?)?;
-    assert_eq!(exact.usage().work, 56_195_718);
+    assert_eq!(exact.usage().work, 56_172_140);
     let mut receiver = Cas::new(Limits::blind_cubic())?;
     let independent = prepare_union_with_selectors(&mut receiver, true, false, false)?;
     let replayed = receiver.check_lc_future_union(&independent.expected, &wire, &mut budget()?)?;
@@ -2293,11 +2293,11 @@ fn four_branch_attempt(limits: Limits, mutation: u8) -> TestResult<(Result<(), F
 fn two_selector_staged_boundaries() -> TestResult {
     let (exact, work) = four_branch_attempt(Limits::blind_cubic(), 0)?;
     exact?;
-    assert_eq!(work, 56_195_735);
+    assert_eq!(work, 56_172_157);
     for (limits, kind) in [
         (
             Limits {
-                work: 56_195_734,
+                work: 56_172_156,
                 ..Limits::blind_cubic()
             },
             nrz_cas::limits::BudgetKind::Work,
@@ -2326,7 +2326,7 @@ fn two_selector_staged_boundaries() -> TestResult {
     }
     for limits in [
         Limits {
-            work: 56_195_735,
+            work: 56_172_157,
             ..Limits::blind_cubic()
         },
         Limits {
@@ -2370,14 +2370,42 @@ fn two_selector_staged_refusals() -> TestResult {
 #[test]
 fn staged_union_layout_outcomes() -> TestResult {
     let seen = Arc::new(Mutex::new(Vec::new()));
+    let disabled = four_branch_attempt(Limits::blind_cubic(), 0)?;
     tracing::subscriber::with_default(Recorder(Arc::clone(&seen)), || -> TestResult {
         tracing::callsite::rebuild_interest_cache();
         for (mutation, success) in [(0, true), (3, false)] {
-            let (result, _) = four_branch_attempt(Limits::blind_cubic(), mutation)?;
+            let (result, spend) = four_branch_attempt(Limits::blind_cubic(), mutation)?;
             assert_eq!(result.is_ok(), success);
+            if success {
+                assert!(disabled.0.is_ok());
+                assert_eq!(spend, disabled.1);
+            }
         }
         Ok(())
     })?;
+    {
+        let captured = seen
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for (action, unit) in [
+            ("intake", "units"),
+            ("reservation", "bytes"),
+            ("lookup", "bytes"),
+            ("publication", "records"),
+        ] {
+            assert!(captured.iter().any(|event| {
+                event
+                    .get("family")
+                    .is_some_and(|family| family.contains("cas.future-union-publication"))
+                    && event["action"].contains(action)
+                    && event["unit"].contains(unit)
+                    && event["outcome"].contains("completed")
+                    && event["complete"] == "true"
+                    && event["loss"] == "false"
+            }));
+        }
+        drop(captured);
+    }
     let events: Vec<_> = seen
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -3010,17 +3038,17 @@ fn portable_limits(request: UnionVerdictRequest<'_>, wire: &[u8]) -> TestResult 
         UnionVerdictRequest::Window(..) => [
             [38_032_071, 413_679, 1_666_822],
             [66_142, 479_801, 66_122],
-            [55_865_002, 413_679, 1_666_822],
+            [55_852_543, 413_679, 1_666_822],
         ],
         UnionVerdictRequest::GrowthRay(..) => [
             [55_754_148, 413_695, 1_666_822],
             [66_150, 479_825, 66_130],
-            [73_587_079, 413_695, 1_666_822],
+            [73_574_620, 413_695, 1_666_822],
         ],
         UnionVerdictRequest::RelativePeriod(..) => [
             [76_619_118, 401_831, 1_627_862],
             [64_826, 466_637, 64_806],
-            [93_718_078, 401_831, 1_627_862],
+            [93_705_619, 401_831, 1_627_862],
         ],
     };
 

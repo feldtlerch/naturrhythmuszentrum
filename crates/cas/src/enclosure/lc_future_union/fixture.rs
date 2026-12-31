@@ -486,6 +486,10 @@ pub(crate) fn clipped_shared_inventory(
         }
     )));
     let expected = super::ExpectedUnionRequest::from(proposal.expected);
+    publication_fields(&expected)?;
+    if external.is_none() {
+        publication_limits(cas, &expected, &encoded, receipts, bridges)?;
+    }
     assert_eq!(
         Cas::lc_future_union_publication_bytes(
             &expected,
@@ -546,7 +550,7 @@ pub(crate) fn clipped_shared_inventory(
             (wire, receipt)
         };
         assert!(foreign_receipt.claim(cas, &mut budget()?).is_err());
-        let replay_work = if first_split { 19_271_283 } else { 18_557_594 };
+        let replay_work = if first_split { 19_258_824 } else { 18_545_135 };
         let publication = Cas::lc_future_union_publication_bytes(
             &expected,
             foreign_wire.len(),
@@ -741,7 +745,7 @@ pub(crate) fn clipped_shared_inventory(
             .is_err()
     );
     let mut short_construct = Budget::new(Limits {
-        work: 21_084_155,
+        work: 21_071_696,
         ..Limits::blind_cubic()
     })?;
     short_construct.work(17, super::AT)?;
@@ -779,14 +783,28 @@ pub(crate) fn clipped_shared_inventory(
         assert!(matches!(fault.kind, crate::FaultKind::Exhausted { budget, .. } if budget == kind));
     }
     let mut exact_bytes = Budget::new(Limits {
-        work: 21_084_156,
+        work: 21_071_697,
         staged_payload_bytes: 1_331_831,
         output_bytes: 297_681,
         ..Limits::blind_cubic()
     })?;
     exact_bytes.work(17, super::AT)?;
     let receipt = cas.construct_lc_future_union(&public_request, &mut exact_bytes)?;
-    assert_eq!(exact_bytes.usage().work, 21_084_156);
+    let judgment = cas.retain_lc_future_union(
+        expected.clone(),
+        &encoded,
+        receipts,
+        bridges,
+        &mut budget()?,
+    )?;
+    assert_eq!(&judgment, receipt.judgment());
+    let mut unequal = expected.clone();
+    unequal.branches.reverse();
+    assert!(
+        cas.retain_lc_future_union(unequal, &encoded, receipts, bridges, &mut budget()?)
+            .is_err()
+    );
+    assert_eq!(exact_bytes.usage().work, 21_071_697);
     let public_window = super::UnionWindowProposal {
         start: start.clone(),
         end: end.clone(),
@@ -1121,7 +1139,7 @@ pub(crate) fn clipped_shared_inventory(
         .is_err()
     );
     let mut short_repeat = Budget::new(Limits {
-        work: 21_084_138,
+        work: 21_071_679,
         ..Limits::blind_cubic()
     })?;
     short_repeat.work(17, super::AT)?;
@@ -1159,14 +1177,14 @@ pub(crate) fn clipped_shared_inventory(
         assert!(matches!(fault.kind, crate::FaultKind::Exhausted { budget, .. } if budget == kind));
     }
     let mut repeat_budget = Budget::new(Limits {
-        work: 21_084_139,
+        work: 21_071_680,
         staged_payload_bytes: 1_487_969,
         output_bytes: 453_819,
         ..Limits::blind_cubic()
     })?;
     repeat_budget.work(17, super::AT)?;
     let public_receipt = cas.construct_lc_future_union(&public_request, &mut repeat_budget)?;
-    assert_eq!(repeat_budget.usage().work, 21_084_139);
+    assert_eq!(repeat_budget.usage().work, 21_071_680);
     assert_eq!(public_receipt.claim(cas, &mut budget()?)?, &expected);
     assert_eq!(
         cas.export_lc_future_union(&public_receipt, &mut budget()?)?,
@@ -1533,6 +1551,129 @@ pub(crate) fn clipped_shared_inventory(
         split_wire,
         split_receipt,
     }))
+}
+
+/// Exercise the inner boundary directly after successful authenticated replay.
+fn publication_limits(
+    cas: &mut Cas,
+    expected: &super::ExpectedUnionRequest,
+    wire: &[u8],
+    children: &[CheckedFutureRay],
+    bridges: &[Handle],
+) -> TestResult {
+    use crate::budget::BudgetKind;
+    use crate::testing::work_trace::{observed, without_observation};
+    let prior = 17;
+    let units = expected.publication_units(super::AT).ok_or("inventory")?;
+    let tariff =
+        1 + units + 2 * u64::try_from(wire.len())? + u64::try_from(children.len() + bridges.len())?;
+    let bytes =
+        Cas::lc_future_union_publication_bytes(expected, wire.len(), children.len(), bridges.len());
+    // The independently metered reservation registers the owner's record too.
+    let mut setup = budget()?;
+    cas.judgment_reservation(cas.retained_judgment_bytes(), &mut setup, super::AT)?;
+    let staged_total = bytes + setup.registered_judgment_bytes();
+    let reserved = prior + 1 + setup.usage().work;
+    let paid = prior + tariff + setup.usage().work;
+    let mut limits = Limits::blind_cubic();
+    let attempt = |store: &mut Cas, limits: Limits| -> TestResult<(crate::FaultKind, u64)> {
+        let mut ledger = Budget::new(limits)?;
+        ledger.work(prior, super::AT)?;
+        let error = store
+            .retain_lc_future_union(expected.clone(), wire, children, bridges, &mut ledger)
+            .expect_err("publication must stop by lookup");
+        Ok((error.kind, ledger.usage().work))
+    };
+    for (work, staged, output, kind, spent) in [
+        (prior, bytes, bytes, BudgetKind::Work, prior),
+        (prior, 0, 0, BudgetKind::Work, prior),
+        (prior + 1, staged_total, bytes, BudgetKind::Work, prior + 1),
+        (
+            reserved,
+            staged_total - 1,
+            0,
+            BudgetKind::StagedPayloadBytes,
+            reserved,
+        ),
+        (
+            reserved,
+            staged_total,
+            bytes - 1,
+            BudgetKind::OutputBytes,
+            reserved,
+        ),
+        (paid - 1, staged_total, bytes, BudgetKind::Work, reserved),
+        (paid, staged_total, bytes, BudgetKind::Work, paid),
+        (
+            paid + u64::try_from(wire.len())? + 3,
+            staged_total,
+            bytes,
+            BudgetKind::Work,
+            paid + u64::try_from(wire.len())? + 3,
+        ),
+    ] {
+        limits.work = work;
+        limits.staged_payload_bytes = staged;
+        limits.output_bytes = output;
+        let (actual, report) = observed(4096, || attempt(cas, limits.clone()));
+        let (fault, usage) = actual?;
+        assert!(
+            matches!(fault, crate::FaultKind::Exhausted { budget, .. } if budget == kind),
+            "{fault:?} for {kind:?} at {work}"
+        );
+        assert_eq!(usage, spent);
+        assert!(report.complete);
+        assert!(report.ledgers.values().any(|ledger| {
+            ledger.last == usage && ledger.classified + ledger.remainder == usage - ledger.first
+        }));
+        assert_eq!(
+            (fault, usage),
+            without_observation(|| attempt(cas, limits.clone()))?
+        );
+    }
+    Ok(())
+}
+
+/// Check repeated roles, optional handles and both pair positions independently.
+fn publication_fields(expected: &super::ExpectedUnionRequest) -> TestResult {
+    let mut claim = expected.clone();
+    let original = claim.publication_units(super::AT).ok_or("inventory")?;
+    claim.rest = Some(claim.domain.clone());
+    claim
+        .selectors
+        .extend([claim.domain.clone(), claim.domain.clone()]);
+    claim.branches.extend([[0, 0], [0, 0]]);
+    claim.values.extend([
+        Rational::zero(),
+        Rational::from_ratio(257, 513, &mut budget()?)?,
+    ]);
+    assert_eq!(claim.publication_units(super::AT), Some(original + 14));
+    let bridge = &mut claim.bridges[0];
+    bridge.restrictions.push(super::UnionInitialRestriction {
+        source_position: 0,
+        source_version: 0,
+        initial_role: 0,
+        declaration: 0,
+        root: [0, 0],
+        child_occurrence: 0,
+    });
+    bridge.roles.push(0);
+    bridge.occurrences.push([0, 0]);
+    bridge.leaf_guards.push([0, 0]);
+    bridge.coordinates.clock = Some(claim.domain.clone());
+    bridge.coordinates.offset = Some(claim.domain.clone());
+    for present in [true, false] {
+        bridge
+            .coordinates
+            .observations
+            .push(super::UnionBridgeObservation {
+                time: present.then(|| claim.domain.clone()),
+                error: present.then(|| claim.domain.clone()),
+                turn: claim.domain.clone(),
+            });
+    }
+    assert_eq!(claim.publication_units(super::AT), Some(original + 32));
+    Ok(())
 }
 
 fn assert_canonical_dependencies(encoded: &[u8]) -> TestResult {

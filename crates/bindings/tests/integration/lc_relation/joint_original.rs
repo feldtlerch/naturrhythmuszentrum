@@ -2833,7 +2833,7 @@ fn finite_union_boundaries() -> TestResult {
     );
     let staged = complete_byte_pin(BudgetKind::StagedPayloadBytes, finite_union_attempt)?;
     let output = complete_byte_pin(BudgetKind::OutputBytes, finite_union_attempt)?;
-    assert_eq!((work, staged, output), (32_649_588, 1_688_652, 553_874));
+    assert_eq!((work, staged, output), (32_633_430, 1_688_652, 553_874));
     Ok(())
 }
 
@@ -2861,7 +2861,7 @@ fn finite_union_lifting_boundaries() -> TestResult {
     );
     let staged = complete_byte_pin(BudgetKind::StagedPayloadBytes, finite_union_lifting_attempt)?;
     let output = complete_byte_pin(BudgetKind::OutputBytes, finite_union_lifting_attempt)?;
-    assert_eq!((work, staged, output), (32_709_901, 1_819_158, 718_800));
+    assert_eq!((work, staged, output), (32_693_743, 1_819_158, 718_800));
     Ok(())
 }
 
@@ -3826,17 +3826,17 @@ fn portable_admission() -> TestResult {
         [
             (44_352_630, 690_291, 2_350_100),
             (151_726, 839_093, 151_626),
-            (72_225_174, 690_291, 2_350_100),
+            (72_208_968, 690_291, 2_350_100),
         ],
         [
             (72_051_810, 690_307, 2_350_100),
             (151_734, 839_117, 151_634),
-            (99_924_354, 690_307, 2_350_100),
+            (99_908_148, 690_307, 2_350_100),
         ],
         [
             (64_830_338, 481_557, 2_163_248),
             (88_762, 567_395, 88_662),
-            (94_173_269, 497_614, 2_163_248),
+            (94_157_111, 497_614, 2_163_248),
         ],
     ];
     for (index, request) in requests.into_iter().enumerate() {

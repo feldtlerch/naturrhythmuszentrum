@@ -26,6 +26,7 @@ pub(crate) mod growth;
 mod inventory;
 mod physical;
 mod portable;
+mod publication;
 mod relative;
 mod service;
 mod staged;
