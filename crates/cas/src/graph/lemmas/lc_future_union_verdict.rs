@@ -3,7 +3,7 @@
 
 use super::{AnonymousLemma, Cas, Edge, EdgeIndex, LogicalId, Undo, Vertex, VertexKind};
 use crate::budget::{Budget, BudgetKind};
-use crate::graph::{Handle, StoredKey, size};
+use crate::graph::{Handle, StoredKey};
 use crate::{Fault, InvalidCode, Location};
 use std::mem::size_of;
 use std::sync::Arc;
@@ -89,27 +89,20 @@ impl Cas {
         wrapper_output_bytes: u64,
         budget: &mut Budget,
     ) -> Result<Handle, Fault> {
-        let count = lifts.len().checked_add(2).ok_or_else(invalid)?;
-        let slots = u32::try_from(count).map_err(|_| invalid())?;
-        let bytes = (size_of::<AnonymousLemma>() + size_of::<LcFutureUnionVerdictLemma>()) as u64
-            + (count as u64).saturating_mul(size_of::<Handle>() as u64)
-            + (wire.len() as u64).saturating_mul(2)
-            + 2;
-        budget.check(
-            BudgetKind::OutputBytes,
-            self.lc_future_union_output_bytes(bytes)
-                .saturating_add(wrapper_output_bytes),
-            AT,
-        )?;
+        let (count, slots) = publication_slots(lifts.len())?;
+        let width = u64::try_from(wire.len()).map_err(|_| output_capacity())?;
+        let records = u64::from(slots);
+        let bytes = residence(width, records)?;
+        let total = cumulative_output(self.state.judgment_bytes, bytes, wrapper_output_bytes)?;
+        budget.check(BudgetKind::OutputBytes, total, AT)?;
         self.judgment_reservation(self.state.judgment_bytes, budget, AT)?;
         budget.check(BudgetKind::StagedPayloadBytes, bytes, AT)?;
         budget.check(BudgetKind::OutputBytes, bytes, AT)?;
-        // Beyond the resident byte copy, each slot pays one record,
-        // two visits and a retaining edge. Three allocations cover the
-        // key scratch, shared key and dependency vector.
-        budget.work(bytes.saturating_add(5 * count as u64 + 6), AT)?;
+        // Two wire copies, five units per dependency, two tags and three
+        // allocation/release pairs. Concrete storage stays on the byte ledger.
+        budget.work(publication_work(width, records)?, AT)?;
         let mut key = Vec::new();
-        key.try_reserve_exact(wire.len().saturating_add(2))
+        key.try_reserve_exact(key_length(wire.len())?)
             .map_err(|_| Fault::allocation(AT))?;
         key.push(VertexKind::AnonymousLemma.tag());
         key.push(13);
@@ -118,7 +111,7 @@ impl Cas {
         // would need a separate encoder for every typed union field.
         key.extend_from_slice(wire);
         let key: Arc<[u8]> = key.into();
-        let floor = size(key.len(), AT)?.saturating_add(1);
+        let floor = lookup_floor(width)?;
         if let Some(id) = self
             .state
             .intern
@@ -127,7 +120,7 @@ impl Cas {
         {
             let handle = self.handle(id);
             let prior = self.verdict_wire(&handle, budget)?;
-            budget.work(wire.len() as u64, AT)?;
+            budget.work(width, AT)?;
             if prior != wire {
                 return Err(invalid());
             }
@@ -214,4 +207,175 @@ impl Cas {
 /// Wrong graph kind, edge or context is not a checked union.
 const fn invalid() -> Fault {
     Fault::invalid(InvalidCode::Reference, AT)
+}
+
+/// Two slots precede the ordered lifts.
+fn dependency_count(lifts: usize) -> Result<usize, Fault> {
+    lifts.checked_add(2).ok_or_else(invalid)
+}
+
+/// Every dependency has an addressable graph edge.
+fn publication_slots(lifts: usize) -> Result<(usize, u32), Fault> {
+    let count = dependency_count(lifts)?;
+    Ok((count, u32::try_from(count).map_err(|_| invalid())?))
+}
+
+/// Residence includes both tags and both copies of the wire.
+fn residence(width: u64, count: u64) -> Result<u64, Fault> {
+    let fixed = size_of::<AnonymousLemma>()
+        .checked_add(size_of::<LcFutureUnionVerdictLemma>())
+        .ok_or_else(output_capacity)?;
+    let handles = count
+        .checked_mul(size_of::<Handle>() as u64)
+        .ok_or_else(output_capacity)?;
+    width
+        .checked_mul(2)
+        .and_then(|n| n.checked_add(2))
+        .and_then(|n| n.checked_add(handles))
+        .and_then(|n| n.checked_add(fixed as u64))
+        .ok_or_else(output_capacity)
+}
+
+/// Admit the wrapper in the same transaction as the retained judgments.
+fn cumulative_output(prior: u64, bytes: u64, wrapper: u64) -> Result<u64, Fault> {
+    prior
+        .checked_add(bytes)
+        .and_then(|n| n.checked_add(wrapper))
+        .ok_or_else(output_capacity)
+}
+
+/// Price logical publication independently of target layout.
+fn publication_work(width: u64, count: u64) -> Result<u64, Fault> {
+    width
+        .checked_mul(2)
+        .and_then(|n| n.checked_add(count.checked_mul(5)?))
+        .and_then(|n| n.checked_add(8))
+        .ok_or_else(|| Fault::capacity(BudgetKind::Work, AT))
+}
+
+/// The two tags fit within the already admitted residence.
+fn key_length(width: usize) -> Result<usize, Fault> {
+    width.checked_add(2).ok_or_else(output_capacity)
+}
+
+/// The admitted two copies and fixed tariff cover the tagged probe plus one.
+fn lookup_floor(width: u64) -> Result<u64, Fault> {
+    width
+        .checked_add(3)
+        .ok_or_else(|| Fault::capacity(BudgetKind::Work, AT))
+}
+
+/// Capacity owner for the verdict and wrapper.
+const fn output_capacity() -> Fault {
+    Fault::capacity(BudgetKind::OutputBytes, AT)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::budget::Limits;
+    use crate::domain_model::HeaderDraft;
+    use crate::graph::Draft;
+    use crate::model::Environment;
+
+    /// ´test:unit:lc-future-union-verdict-capacities´
+    #[test]
+    fn verdict_capacities() -> Result<(), Fault> {
+        let last = usize::MAX;
+        assert_eq!(key_length(last - 2)?, last);
+        assert!(key_length(last - 1).is_err());
+        assert_eq!(dependency_count(last - 2)?, last);
+        assert!(publication_slots(last - 1).is_err());
+        let slots = u32::MAX as usize;
+        assert_eq!(publication_slots(slots - 2)?, (slots, u32::MAX));
+        assert!(publication_slots(slots - 1).is_err());
+
+        let top = u64::MAX;
+        let handles = top / size_of::<Handle>() as u64;
+        assert!(handles.checked_mul(size_of::<Handle>() as u64).is_some());
+        assert!(residence(0, handles + 1).is_err());
+        assert!(residence(top / 2 + 1, 0).is_err());
+        let base = residence(0, 2)?;
+        let width = (top - base) / 2;
+        assert_eq!(residence(width, 2)?, top - 1);
+        assert!(residence(width + 1, 2).is_err());
+        assert_eq!(cumulative_output(top - 1, 1, 0)?, top);
+        assert!(cumulative_output(top - 1, 2, 0).is_err());
+        assert_eq!(cumulative_output(top - 2, 1, 1)?, top);
+        assert!(cumulative_output(top - 2, 1, 2).is_err());
+        assert_eq!(lookup_floor(top - 3)?, top);
+        assert!(lookup_floor(top - 2).is_err());
+        let limit = (top - 23) / 2;
+        assert_eq!(publication_work(limit, 3)?, top);
+        assert!(publication_work(limit + 1, 3).is_err());
+        assert!(publication_work(top / 2 + 1, 2).is_err());
+        assert!(publication_work(0, top / 5 + 1).is_err());
+        Ok(())
+    }
+
+    /// ´test:unit:lc-future-union-verdict-admission´
+    #[test]
+    fn verdict_admission() -> Result<(), Box<dyn std::error::Error>> {
+        let mut cas = Cas::new(Limits::blind_cubic())?;
+        let mut setup = Budget::new(Limits::blind_cubic())?;
+        let header = cas
+            .admit(
+                &[Draft::Header(HeaderDraft::Core(Environment::default()))],
+                &mut setup,
+            )?
+            .pop()
+            .ok_or("missing header")?;
+        let publish = |store: &mut Cas, budget: &mut Budget| {
+            store.retain_lc_future_union_verdict(&header, b"abc", &header, &[], 1, budget)
+        };
+        let bytes = residence(3, 2)?;
+        cas.judgment_reservation(0, &mut setup, AT)?;
+        let peak = bytes + setup.registered_judgment_bytes();
+        let prefix = cas.retained_judgment_count();
+        for (output, staged, work, owner, spent) in [
+            (bytes, peak - 1, 17, BudgetKind::OutputBytes, 17),
+            (bytes + 1, peak - 1, 17, BudgetKind::Work, 17),
+            (bytes + 1, peak - 1, 18, BudgetKind::StagedPayloadBytes, 18),
+            (bytes + 1, peak, 41, BudgetKind::Work, 18),
+            (bytes + 1, peak, 42, BudgetKind::Work, 42),
+        ] {
+            let mut budget = Budget::new(Limits {
+                output_bytes: output,
+                staged_payload_bytes: staged,
+                work,
+                ..Limits::blind_cubic()
+            })?;
+            budget.work(17, AT)?;
+            let fault = publish(&mut cas, &mut budget).expect_err("publication ceiling");
+            assert!(
+                matches!(fault.kind, crate::FaultKind::Exhausted { budget, .. } if budget == owner),
+                "{fault:?}"
+            );
+            assert_eq!(budget.usage().work, spent);
+            assert_eq!(cas.retained_judgment_count(), prefix);
+        }
+        let first = publish(&mut cas, &mut setup)?;
+        let mut hit = Budget::new(Limits::blind_cubic())?;
+        hit.work(17, AT)?;
+        assert_eq!(publish(&mut cas, &mut hit)?, first);
+        let exact = hit.usage().work;
+        for work in [exact - 1, exact] {
+            let mut budget = Budget::new(Limits {
+                work,
+                ..Limits::blind_cubic()
+            })?;
+            budget.work(17, AT)?;
+            let result = publish(&mut cas, &mut budget);
+            if work == exact {
+                assert_eq!(result?, first);
+                assert_eq!(budget.usage().work, exact);
+            } else {
+                let fault = result.expect_err("wire comparison");
+                assert_eq!(fault, Fault::exhausted(BudgetKind::Work, work, exact, AT));
+                assert_eq!(budget.usage().work, exact - 3);
+            }
+            assert_eq!(cas.retained_judgment_count(), prefix + 1);
+        }
+        Ok(())
+    }
 }

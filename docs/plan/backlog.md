@@ -626,7 +626,7 @@ Completed: The growth verdict now charges both endpoint lengths plus four under 
 
 **Step (Price future-union verdict publication by wire and slot counts)** · `step:nrz:backlog-work-future-union-verdict-publication`
 
-Implement (`dec:nrz:work-observation-future-union-verdict-publication-tariff`) and measure the admission boundaries in (`req:nrz:work-observation-future-union-verdict-publication-evidence`) under (`rule:nrz:reviewed-figure-changes`). This proceeds in parallel with LC closing without adding a prerequisite.
+Completed: Verdict publication charges twice the wire length plus five per slot and eight fixed units under (`dec:nrz:work-observation-future-union-verdict-publication-tariff`). The admission boundaries appear in (`req:nrz:work-observation-future-union-verdict-publication-evidence`) under (`rule:nrz:reviewed-figure-changes`).
 
 **Step (Establish the checker memo migration envelope)** · `step:nrz:backlog-work-checker-memo-envelope`
 

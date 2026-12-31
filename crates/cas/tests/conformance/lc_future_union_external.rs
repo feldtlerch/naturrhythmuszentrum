@@ -3052,19 +3052,19 @@ fn portable_controls(
 fn portable_limits(request: UnionVerdictRequest<'_>, wire: &[u8]) -> TestResult {
     let rows = match request {
         UnionVerdictRequest::Window(..) => [
-            [37_925_510, 413_679, 1_666_822],
+            [37_925_214, 413_679, 1_666_822],
             [66_142, 479_801, 66_122],
-            [55_745_982, 413_679, 1_666_822],
+            [55_745_686, 413_679, 1_666_822],
         ],
         UnionVerdictRequest::GrowthRay(..) => [
-            [55_647_291, 413_695, 1_666_822],
+            [55_646_995, 413_695, 1_666_822],
             [66_150, 479_825, 66_130],
-            [73_467_763, 413_695, 1_666_822],
+            [73_467_467, 413_695, 1_666_822],
         ],
         UnionVerdictRequest::RelativePeriod(..) => [
-            [76_382_351, 401_831, 1_627_862],
+            [76_382_055, 401_831, 1_627_862],
             [64_826, 466_637, 64_806],
-            [93_468_852, 401_831, 1_627_862],
+            [93_468_556, 401_831, 1_627_862],
         ],
     };
 
@@ -3097,19 +3097,24 @@ fn observed_verdict(
     parent: &nrz_cas::enclosure::FutureUnionVerdictReceipt,
 ) -> TestResult<Vec<u8>> {
     let prefix = cas.retained_judgment_count();
+    let mut plain = budget()?;
+    let hit = cas.construct_lc_future_union_verdict(receipt, expected, request, 0, &mut plain)?;
+    assert_eq!(hit.judgment(), parent.judgment());
     let seen = Arc::new(Mutex::new(Vec::new()));
     let wire = tracing::subscriber::with_default(
         Recorder(Arc::clone(&seen)),
         || -> TestResult<Vec<u8>> {
             tracing::callsite::rebuild_interest_cache();
+            let mut observed = budget()?;
             let same = cas.construct_lc_future_union_verdict(
                 receipt,
                 expected,
                 request,
                 0,
-                &mut budget()?,
+                &mut observed,
             )?;
             assert_eq!(parent.judgment(), same.judgment());
+            assert_eq!(observed.usage(), plain.usage());
             assert_eq!(cas.retained_judgment_count(), prefix);
             let bytes = cas.export_lc_future_union_verdict(parent, &mut budget()?)?;
             for offset in [0, 7] {
