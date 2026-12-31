@@ -616,6 +616,10 @@ Classify the local future fibre-map checks, paths and services under (`sec:nrz:w
 
 Classify reached cover, dependency, face, inventory, window and public-bridge charges under (`sec:nrz:work-observation-cas-enclosure-future-union`) and supply (`req:nrz:work-observation-cas-enclosure-future-union-evidence`) before replacing any installed amount. Preserve existing handle, face and publication owners, complete children, checked refusals and concrete storage. This proceeds in parallel with LC closing without adding a prerequisite.
 
+**Step (Migrate future-union face replay to symbolic Work)** · `step:nrz:backlog-work-future-union-face-replay`
+
+Replace the endpoint and piece prepayments under (`dec:nrz:work-observation-future-union-face-replay-tariffs`) and supply (`req:nrz:work-observation-future-union-face-replay-evidence`). Preserve storage admission, refusal order and child spend. Reconcile reached Work boundaries and their owning documentation. This proceeds in parallel with LC closing without adding a prerequisite.
+
 **Step (Establish the checker memo migration envelope)** · `step:nrz:backlog-work-checker-memo-envelope`
 
 Establish one of the two envelope paths in (`dec:nrz:work-observation-checker-memo-envelope`) for the physical checker and declaration memo, and supply the evidence in (`req:nrz:work-observation-checker-memo-evidence`). Retain the four installed charges and all admission figures until a reviewed tariff replaces them. This proceeds in parallel with LC closing without adding a prerequisite.
