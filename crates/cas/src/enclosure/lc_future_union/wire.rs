@@ -173,10 +173,6 @@ fn read_edge(
 }
 
 /// Decode the complete bounded cover and refuse unused graph references.
-#[expect(
-    clippy::too_many_lines,
-    reason = "the five closed cover forms share one ordered object cursor"
-)]
 pub(super) fn decode_cover(
     bytes: &[u8],
     objects: &[Handle],
@@ -186,11 +182,7 @@ pub(super) fn decode_cover(
     if reader.take(8)? != b"NRZLFC01" {
         return Err(invalid());
     }
-    let count = reader.count(
-        BudgetKind::StagedVertices,
-        13,
-        size_of::<cover::Node>() as u64,
-    )?;
+    let count = reader.records::<cover::Node>(BudgetKind::StagedVertices, 13)?;
     let mut nodes = Vec::new();
     nodes
         .try_reserve_exact(count)
@@ -198,8 +190,8 @@ pub(super) fn decode_cover(
     let mut position = 0;
     for _ in 0..count {
         let domain = next(objects, &mut position)?;
-        let binder_count = reader.records::<Handle>(0)?;
-        let constraint_count = reader.records::<Handle>(0)?;
+        let binder_count = reader.records::<Handle>(BudgetKind::MatrixEntries, 0)?;
+        let constraint_count = reader.records::<Handle>(BudgetKind::MatrixEntries, 0)?;
         let mut binders = Vec::new();
         binders
             .try_reserve_exact(binder_count)
@@ -238,11 +230,7 @@ pub(super) fn decode_cover(
                 let upper = reader.rational()?;
                 let bounds = reader.index()?;
                 let cover = reader.index()?;
-                let edge_count = reader.count(
-                    BudgetKind::StagedVertices,
-                    6,
-                    size_of::<cover::Edge>() as u64,
-                )?;
+                let edge_count = reader.records::<cover::Edge>(BudgetKind::StagedVertices, 6)?;
                 let mut edges = Vec::new();
                 edges
                     .try_reserve_exact(edge_count)
@@ -448,7 +436,7 @@ fn replay_inventory_inner(
     let authority_count = reader.count(BudgetKind::ProofNodes, 0, 0)?;
     let selector_count = reader.count(BudgetKind::ProofNodes, 0, 0)?;
     let has_rest = reader.boolean()?;
-    let value_count = reader.records::<Rational>(9)?;
+    let value_count = reader.records::<Rational>(BudgetKind::MatrixEntries, 9)?;
     let mut values = Vec::new();
     values
         .try_reserve_exact(value_count)

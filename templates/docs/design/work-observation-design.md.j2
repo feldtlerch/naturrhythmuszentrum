@@ -2156,7 +2156,7 @@ The census covers nine files below crates/cas/src/enclosure/. It counts only `Re
 |`lc_affine_fibre/clock_phase/wire.rs`|48 `ClockPhaseObservation`, 68 `ClockPhaseSourceSlot` + `u64`, 247 `ClockPhaseVertex`, 275 `ClockPhaseEdge`|—|
 |`lc_affine_fibre/timing_clock_phase/wire.rs`|49 `Observation`, 71 `Slot` + `u64`, 246 `Vertex`, 275 `Edge`|—|
 
-The census excludes literal widths at lc_affine_fibre/wire.rs:283,300 and lc_future_union/wire.rs:461 and the supplied byte length at lc_joint/wire.rs:272. Inventory inspection at lc_future_union/wire.rs:447 reaches `union_root` in wire_decode.rs and then `decode_root_bindings` at :570. The implementation retains the byte tariff at lc_future_union/dependencies.rs:80 during (`step:nrz:backlog-work-future-union-wire-decode`). The measurements below include that child debit.
+The census excludes literal widths at lc_affine_fibre/wire.rs:283,300 and lc_future_union/wire.rs:461 and the supplied byte length at lc_joint/wire.rs:272. Inventory inspection at lc_future_union/wire.rs:447 reaches `union_root` in wire_decode.rs and then `decode_root_bindings` at :570. The baseline retained the byte tariff at lc_future_union/dependencies.rs:80 during (`step:nrz:backlog-work-future-union-wire-decode`). The inventory baseline includes that child debit. The later record charges appear in (`req:nrz:work-observation-cover-binding-evidence`).
 
 The three fixed-width allocations retain four Work per hull index at lc_future_ray/wire.rs:422 and four per index or eight per shared pair at lc_joint/wire.rs:226,339. These widths follow the wire fields on every target. At lc_future_union/wire.rs:55 only staged storage uses the Handle size. The object visit at :59 already charges the handle count.
 
@@ -2212,7 +2212,7 @@ Under (`rule:nrz:work-bounded-effort`) each admitted node selects one closed for
 
 **Requirement (Measure future-union cover and binding admission)** · `req:nrz:work-observation-cover-binding-evidence`
 
-The following static predictions start from the measured inventory baseline at 1bee6072f in (`req:nrz:work-observation-wire-decoder-evidence`). Implementation and measurement are pending under (`rule:nrz:reviewed-figure-changes`). On x86_64 the respective `size_of` values for Node, Edge and RootBranchBinding are 272, 48 and 24 bytes. Replacing `272N + 48E + 24R` by `N + E + R` saves `271N + 47E + 23R` Work per inventory. Concrete storage admission still uses the target layout. Each call triple counts node, separate edge and root table admissions in that order. Each Work transition gives old → predicted (signed delta).
+The following x86_64 measurements start from the measured inventory baseline at 1bee6072f in (`req:nrz:work-observation-wire-decoder-evidence`). All 41 Work transitions match the static predictions under (`rule:nrz:reviewed-figure-changes`). On x86_64 the respective `size_of` values for Node, Edge and RootBranchBinding are 272, 48 and 24 bytes. Replacing `272N + 48E + 24R` by `N + E + R` saves `271N + 47E + 23R` Work per inventory. Concrete storage admission still uses the target layout. Each call triple counts node, separate edge and root table admissions in that order. Each Work transition gives old → measured (signed delta).
 
 |Inventory|N / E / R|Calls|Work per inventory|
 |---------|---------|-----|------------------|
@@ -2234,8 +2234,8 @@ The clipped cover has one binary integer partition. Bindings adds a single-cell 
 
 The scoped checks retain 17 prior Work and reach the same inventories as construction on their own ledgers.
 
-|Scoped check|Calls|Old → predicted Work (delta)|
-|------------|-----|----------------------------|
+|Scoped check|Calls|Old → measured Work (delta)|
+|------------|-----|---------------------------|
 |CAS Window|1 / 1 / 1|37,460,605 → 37,459,652 (−953)|
 |CAS GrowthRay|2 / 2 / 2|55,181,230 → 55,179,324 (−1,906)|
 |CAS RelativePeriod|2 / 2 / 2|75,925,222 → 75,923,316 (−1,906)|
@@ -2245,8 +2245,8 @@ The scoped checks retain 17 prior Work and reach the same inventories as constru
 
 The remaining controls follow fixture.rs, lc_future_union_external.rs and joint_original.rs in order. The physical ray reuses the decoded view for its tail. The decoded leaf bridge starts with decoded data and skips wire admission.
 
-|Control|Calls|Old → predicted Work (delta)|
-|-------|-----|----------------------------|
+|Control|Calls|Old → measured Work (delta)|
+|-------|-----|---------------------------|
 |Raw replay|1 / 1 / 1|18,329,889 → 18,328,936 (−953)|
 |Paired reception|1 / 1 / 1|18,544,027 → 18,543,074 (−953)|
 |Split reception|1 / 1 / 1|19,256,750 → 19,254,984 (−1,766)|
@@ -2263,7 +2263,7 @@ The remaining controls follow fixture.rs, lc_future_union_external.rs and joint_
 
 In crates/cas/src/enclosure/lc_future_union/fixture.rs:182–185 the missing-handle assertion reached by `enclosure::lc_future_fibre_map::tests::clipped_shared_root_authenticates_both_pending_attachments` shifts from `20 + size_of_val(nodes) + prepaid` to `20 + nodes.len() + prepaid`. The first two lists have already paid when the lookup fails.
 
-Measure each reached total and reconcile differences before replacing pins. Repeat the exact and one-below Work, OutputBytes and StagedPayloadBytes checks with retained prior spend, rollback and retry under (`req:nrz:work-observation-wire-decoder-evidence`). Exercise both count kinds, zero counts, short frames, storage refusal before Work, mismatched root counts and failure after partial fill. Compare semantics and admission with observation enabled and disabled. No diagnostic event counts are pinned under (`rule:nrz:diagnostic-observation-no-pins`).
+Exact and one-below Work, OutputBytes and StagedPayloadBytes controls retain prior spend and exercise rollback and retry under (`req:nrz:work-observation-wire-decoder-evidence`). The byte ceilings stay fixed. Reader tests cover both count kinds, zero counts, short frames, storage refusal before record Work, mismatched root counts and failure after partial fill. Scoped observers and disabled controls agree on results and admission. No diagnostic event counts are pinned under (`rule:nrz:diagnostic-observation-no-pins`).
 
 ## Matrix numerical LC relations · `sec:nrz:work-observation-matrix-lc-relation`
 

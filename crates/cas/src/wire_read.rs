@@ -119,9 +119,9 @@ impl<'a, 'b> Reader<'a, 'b> {
     }
 
     /// Prepay one Work per declared inventory record, retaining concrete storage limits.
-    pub(crate) fn records<T>(&mut self, minimum: u64) -> Result<usize, Fault> {
+    pub(crate) fn records<T>(&mut self, kind: BudgetKind, minimum: u64) -> Result<usize, Fault> {
         self.vector_count(
-            BudgetKind::MatrixEntries,
+            kind,
             minimum,
             std::mem::size_of::<T>() as u64,
             |count, _| count,
@@ -580,7 +580,7 @@ mod tests {
     fn record_admission() -> TestResult {
         let mut ledger = Budget::new(Limits::blind_cubic())?;
         let mut empty = Reader::new(&[0; 4], &mut ledger)?;
-        assert_eq!(empty.records::<Rational>(9)?, 0);
+        assert_eq!(empty.records::<Rational>(BudgetKind::MatrixEntries, 9)?, 0);
         assert_eq!(empty.allocated, 0);
         assert_eq!(empty.budget.usage().work, 4);
 
@@ -616,10 +616,63 @@ mod tests {
                 ..Limits::blind_cubic()
             })?;
             let mut reader = Reader::new(&[2, 0, 0, 0], &mut budget)?;
-            let result = reader.records::<u8>(0);
+            let result = reader.records::<u8>(BudgetKind::MatrixEntries, 0);
             assert_eq!(result.expect_err("admission refusal").kind, expected);
             assert_eq!(reader.budget.usage().work, 4);
             assert_eq!(reader.allocated, if entries == 1 { 0 } else { 2 });
+        }
+        Ok(())
+    }
+
+    /// Both semantic limits precede frame checks and concrete storage precedes Work.
+    /// ´test:unit:cover-record-limits´
+    #[test]
+    fn cover_record_limits() -> TestResult {
+        for kind in [BudgetKind::StagedVertices, BudgetKind::MatrixEntries] {
+            let limits = Limits {
+                staged_vertices: 1,
+                matrix_entries: 1,
+                staged_payload_bytes: 1,
+                work: 4,
+                ..Limits::blind_cubic()
+            };
+            let mut budget = Budget::new(limits.clone())?;
+            let mut reader = Reader::new(&[0; 4], &mut budget)?;
+            assert_eq!(reader.records::<u16>(kind, 1)?, 0);
+            for (bytes, expected) in [
+                (&[2, 0, 0, 0][..], Fault::exhausted(kind, 1, 2, AT).kind),
+                (&[1, 0, 0, 0][..], invalid().kind),
+                (
+                    &[1, 0, 0, 0, 0][..],
+                    Fault::exhausted(BudgetKind::StagedPayloadBytes, 1, 2, AT).kind,
+                ),
+            ] {
+                let mut ledger = Budget::new(limits.clone())?;
+                let mut input = Reader::new(bytes, &mut ledger)?;
+                let result = input.records::<u16>(kind, 1);
+                assert_eq!(result.expect_err("record refusal").kind, expected);
+                assert_eq!(input.budget.usage().work, 4);
+            }
+        }
+        Ok(())
+    }
+
+    /// The table stays paid on a scope mismatch and after a complete Child.
+    /// ´test:unit:root-binding-prepayment´
+    #[test]
+    fn root_binding_prepayment() -> TestResult {
+        use crate::enclosure::lc_future_union::dependencies::decode_root_bindings;
+
+        let bytes = b"NRZURB01\x02\0\0\0\0\0\0\0\0\0\0\0\0\xff";
+        for (expected, work) in [(1, 14), (2, 24)] {
+            let mut ledger = Budget::new(Limits::blind_cubic())?;
+            let result = decode_root_bindings(bytes, expected, &mut ledger);
+            let expected_fault = Fault::invalid(crate::InvalidCode::UnsupportedCertificate, AT);
+            assert_eq!(
+                result.expect_err("invalid bindings").kind,
+                expected_fault.kind
+            );
+            assert_eq!(ledger.usage().work, work);
         }
         Ok(())
     }
@@ -633,7 +686,7 @@ mod tests {
         bytes[4] = 2;
         let mut ledger = Budget::new(Limits::blind_cubic())?;
         let mut reader = Reader::new(&bytes, &mut ledger)?;
-        assert_eq!(reader.records::<Rational>(9)?, 2);
+        assert_eq!(reader.records::<Rational>(BudgetKind::MatrixEntries, 9)?, 2);
         assert_eq!(reader.budget.usage().work, 6);
         assert_eq!(
             reader.rational().expect_err("invalid sign").kind,

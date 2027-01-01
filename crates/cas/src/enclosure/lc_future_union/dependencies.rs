@@ -74,11 +74,7 @@ pub(crate) fn decode_root_bindings<'a>(
     if reader.take(8)? != b"NRZURB01" {
         return Err(invalid());
     }
-    let count = reader.count(
-        BudgetKind::MatrixEntries,
-        1,
-        size_of::<RootBranchBinding<'_>>() as u64,
-    )?;
+    let count = reader.records::<RootBranchBinding<'_>>(BudgetKind::MatrixEntries, 1)?;
     if count != expected_count {
         return Err(invalid());
     }

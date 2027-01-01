@@ -630,13 +630,13 @@ Completed: Verdict publication charges twice the wire length plus five per slot 
 
 **Step (Charge future-union inventory decoding by record count)** · `step:nrz:backlog-work-future-union-wire-decode`
 
-Completed: The shared Reader now charges inventory binders, constraints and rational values by declared count under (`dec:nrz:work-observation-wire-decoder-tariff`). The measured admissions and refusal controls are recorded in (`req:nrz:work-observation-wire-decoder-evidence`). Cover nodes, edges and root bindings remain with (`step:nrz:backlog-work-remaining-wire-decoders`). The remaining decoder migrations proceed in parallel with LC closing without adding a prerequisite under (`dec:nrz:backlog-work-observation-order`).
+Completed: The shared Reader now charges inventory binders, constraints and rational values by declared count under (`dec:nrz:work-observation-wire-decoder-tariff`). The measured admissions and refusal controls are recorded in (`req:nrz:work-observation-wire-decoder-evidence`). Cover nodes, edges and root bindings follow the first completed item in (`step:nrz:backlog-work-remaining-wire-decoders`). The remaining decoder migrations proceed in parallel with LC closing without adding a prerequisite under (`dec:nrz:backlog-work-observation-order`).
 
 **Step (Resolve remaining decoder layout charges)** · `step:nrz:backlog-work-remaining-wire-decoders`
 
 Use the census in (`sec:nrz:work-observation-wire-decoders`) in the order below. For each owner, derive the record bound and refusal order, then reconcile measured admissions under (`rule:nrz:reviewed-figure-changes`) before moving to the next owner.
 
-1. The future-union cover and root-binding design is specified in (`dec:nrz:work-observation-cover-binding-tariff`). Implement the record tariff at lc_future_union/wire.rs:192,244 and lc_future_union/dependencies.rs:80 and reconcile the static predictions with measurements under (`req:nrz:work-observation-cover-binding-evidence`).
+1. Completed: Future-union cover nodes, separate edges and root bindings pay one Work per record under (`dec:nrz:work-observation-cover-binding-tariff`). Measured admissions agree with the predictions in (`req:nrz:work-observation-cover-binding-evidence`).
 2. Cover lc_future_fibre_map/wire.rs paths, steps, premises and the boxed linear order.
 3. Cover lc_future_ray/wire.rs branches, vertices and comparisons. Keep the fixed four bytes per hull index at :422.
 4. Cover lc_joint/wire.rs forms. Keep the fixed four bytes per index at :226 and eight per pair at :339.
