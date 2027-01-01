@@ -2160,7 +2160,7 @@ The census excludes literal widths at lc_affine_fibre/wire.rs:283,300 and lc_fut
 
 The three fixed-width allocations retain four Work per hull index at lc_future_ray/wire.rs:422 and four per index or eight per shared pair at lc_joint/wire.rs:226,339. These widths follow the wire fields on every target. At lc_future_union/wire.rs:55 only staged storage uses the Handle size. The object visit at :59 already charges the handle count.
 
-Reader::records at the binder, constraint and value counts in lc_future_union/wire.rs charges one Work per declared binder, constraint or rational value when its vector passes staged admission under (`prin:nrz:work-symbolic-abstraction`). MatrixEntries limits each vector and StagedPayloadBytes bounds their cumulative concrete storage. The admitted object inventory bounds successful handle visits and the first missing reference stops the walk under (`rule:nrz:work-bounded-effort`). Each handle slot funds one bounded object lookup, clone and eventual release. A value slot funds one placement and release. Keep the child charges for both magnitudes, rational construction and canonical re-encoding. The two handle lists draw from the separate object inventory, so their minimum inline length is zero. Keep the nine-byte minimum for each rational. A missing object or malformed rational retains the admitted vector charge. Leave the node and edge tariffs at :192,244 for the separate analysis of cover forms and outgoing edges.
+Reader::records at the binder, constraint and value counts in lc_future_union/wire.rs charges one Work per declared binder, constraint or rational value when its vector passes staged admission under (`prin:nrz:work-symbolic-abstraction`). MatrixEntries limits each vector and StagedPayloadBytes bounds their cumulative concrete storage. The admitted object inventory bounds successful handle visits and the first missing reference stops the walk under (`rule:nrz:work-bounded-effort`). Each handle slot funds one bounded object lookup, clone and eventual release. A value slot funds one placement and release. Keep the child charges for both magnitudes, rational construction and canonical re-encoding. The two handle lists draw from the separate object inventory, so their minimum inline length is zero. Keep the nine-byte minimum for each rational. A missing object or malformed rational retains the admitted vector charge. The node and edge tariffs follow (`dec:nrz:work-observation-cover-binding-tariff`).
 
 Factor the existing checks in `Reader` so callers can supply a logical count independently of concrete bytes. Keep index acquisition, the existing `MatrixEntries` limit check through `solving` or `check`, checked minimum multiplication and the remaining-input check in that order. Then check `count * size_of::<T>()` and its addition to the cumulative decoded bytes, store the sum and check StagedPayloadBytes before charging the count once on the caller ledger. Preserve the staged capacity fault for either storage overflow and the existing invalid-input fault for a short frame. Convert to usize after Work admission and reserve before filling. Keep the existing observation boundary under (`dec:nrz:work-observation-mirroring`). Sharing this sequence avoids duplicating refusal order across decoders. Keep the byte tariff for existing callers by passing bytes as both arguments. A zero count still reaches the checks and the zero Work call.
 
@@ -2199,6 +2199,71 @@ On x86_64 the clipped fixture pays 18,329,889 Work for raw replay, 18,544,027 fo
 The private controls (`[CAS-test:unit:record-admission]`) and (`[CAS-test:unit:record-prepayment]`) exercise storage overflow, input and limit precedence and prepayment. The clipped cover also refuses a missing handle after both lists have paid. Observation checks compare admission and semantics under (`rule:nrz:diagnostic-observation-no-pins`).
 
 The scoped and portable totals in (`spec:nrz:lc-work-charges`) include the change under (`rule:nrz:reviewed-figure-changes`).
+
+**Decision (Prepay future-union cover and root records)** · `dec:nrz:work-observation-cover-binding-tariff`
+
+Charge one Work for each declared `cover::Node`, each separately stored `cover::Edge` in an `IntegerCells` vector and each `RootBranchBinding<'_>` under (`prin:nrz:work-symbolic-abstraction`). For N nodes, E entries summed over those edge vectors and R root bindings, the three sites together pay `N + E + R`. Prepay each vector independently on the caller ledger. The node includes its inline edges. A separate charge for them would require reading the form before vector admission and buys little precision for at most two visits per node.
+
+Give `Reader::records<T>` a `BudgetKind` and a minimum wire width over the existing `Reader::vector_count`. Preserve `MatrixEntries` for current record callers. Use `StagedVertices` with minima 13 and 6 at lc_future_union/wire.rs:192,244 for nodes and separate edges respectively. Use `MatrixEntries` with minimum 1 at lc_future_union/dependencies.rs:80 for root bindings. Keeping the one-byte tag minimum preserves the current precedence between short frames and limit refusals. Applying the five-byte minimum for a complete binding would reject some frames before storage and Work checks. Sharing the helper keeps the refusal order and observation boundary in one place under (`dec:nrz:work-observation-mirroring`).
+
+Read the charged count index, apply the selected semantic limit through the existing solving or check dispatch, then check minimum multiplication and remaining frame length. A minimum overflow or short frame gives invalid input. Check the concrete product `count * size_of::<T>()` and its addition to cumulative storage, with a StagedPayloadBytes capacity fault on either overflow. Store the sum and check StagedPayloadBytes before debiting the declared count as Work. Convert to usize after payment. Zero counts traverse the same checks and call `budget.work(0, AT)`. For bindings compare the converted count with `expected_count` from the decoded original scope's branch length. A mismatch retains payment and refuses as invalid before reservation or traversal. Reserve with `try_reserve_exact` and then fill. Allocation failure, malformed entries and missing objects retain admitted spend.
+
+Under (`rule:nrz:work-bounded-effort`) each admitted node selects one closed form. Identity reads one inline edge and Split reads two. Excluded, Rest and Future read none. IntegerCells admits its own vector and reads each declared edge once. Each edge reads a target and two optional indices and takes one cell from the bounded object cursor. StagedVertices limits each table and at most N extra tables can occur. The total edge bound is `2*N + E` even before checking connectivity. Binder and constraint lists, rationals, byte reads and object lookups retain their existing bounds and charges. Each admitted root slot matching the original branch count reads either two Child indices or one Own length and a WitnessBytes-bounded borrowed span. These fixed record operations and bounded children cover partial fills and disposal on failure.
+
+**Requirement (Measure future-union cover and binding admission)** · `req:nrz:work-observation-cover-binding-evidence`
+
+The following static predictions start from the measured inventory baseline at 1bee6072f in (`req:nrz:work-observation-wire-decoder-evidence`). Implementation and measurement are pending under (`rule:nrz:reviewed-figure-changes`). On x86_64 the respective `size_of` values for Node, Edge and RootBranchBinding are 272, 48 and 24 bytes. Replacing `272N + 48E + 24R` by `N + E + R` saves `271N + 47E + 23R` Work per inventory. Concrete storage admission still uses the target layout. Each call triple counts node, separate edge and root table admissions in that order. Each Work transition gives old → predicted (signed delta).
+
+|Inventory|N / E / R|Calls|Work per inventory|
+|---------|---------|-----|------------------|
+|CAS clipped, staged or paired|3 / 2 / 2|1 / 1 / 1|960 → 7 (−953)|
+|Bindings two-leaf|4 / 3 / 2|1 / 2 / 1|1,280 → 9 (−1,271)|
+|Split fixture|6 / 2 / 2|1 / 1 / 1|1,776 → 10 (−1,766)|
+|CAS two-selector tree|7 / 6 / 4|1 / 3 / 1|2,288 → 17 (−2,271)|
+
+The clipped cover has one binary integer partition. Bindings adds a single-cell level above the pair. The split fixture adds a Split and two Identity nodes with four inline edges. The two-selector tree has three binary partitions and four leaves. For the six portable `NRZLFUV1` controls with 17 prior Work, Window constructs with one inventory and GrowthRay and RelativePeriod each use two including the finite window. Export copies authenticated bytes with zero admissions. Receiving replay admits one additional inventory.
+
+|Control|Construct calls|Construct Work|Export calls|Export Work|Receiving calls|Receiving Work|
+|-------|---------------|--------------|------------|-----------|---------------|--------------|
+|CAS Window|1 / 1 / 1|37,924,106 → 37,923,153 (−953)|0 / 0 / 0|66,142 → 66,142 (0)|2 / 2 / 2|55,743,470 → 55,741,564 (−1,906)|
+|CAS GrowthRay|2 / 2 / 2|55,644,779 → 55,642,873 (−1,906)|0 / 0 / 0|66,150 → 66,150 (0)|3 / 3 / 3|73,464,143 → 73,461,284 (−2,859)|
+|CAS RelativePeriod|2 / 2 / 2|76,379,839 → 76,377,933 (−1,906)|0 / 0 / 0|64,826 → 64,826 (0)|3 / 3 / 3|93,465,232 → 93,462,373 (−2,859)|
+|Bindings Window|1 / 2 / 1|44,263,499 → 44,262,228 (−1,271)|0 / 0 / 0|151,726 → 151,726 (0)|2 / 4 / 2|72,117,621 → 72,115,079 (−2,542)|
+|Bindings GrowthRay|2 / 4 / 2|71,960,167 → 71,957,625 (−2,542)|0 / 0 / 0|151,734 → 151,734 (0)|3 / 6 / 3|99,814,289 → 99,810,476 (−3,813)|
+|Bindings RelativePeriod|2 / 4 / 2|64,782,407 → 64,779,865 (−2,542)|0 / 0 / 0|88,762 → 88,762 (0)|3 / 6 / 3|94,106,964 → 94,103,151 (−3,813)|
+
+The scoped checks retain 17 prior Work and reach the same inventories as construction on their own ledgers.
+
+|Scoped check|Calls|Old → predicted Work (delta)|
+|------------|-----|----------------------------|
+|CAS Window|1 / 1 / 1|37,460,605 → 37,459,652 (−953)|
+|CAS GrowthRay|2 / 2 / 2|55,181,230 → 55,179,324 (−1,906)|
+|CAS RelativePeriod|2 / 2 / 2|75,925,222 → 75,923,316 (−1,906)|
+|Bindings Window|1 / 2 / 1|43,140,583 → 43,139,312 (−1,271)|
+|Bindings GrowthRay|2 / 4 / 2|70,837,203 → 70,834,661 (−2,542)|
+|Bindings RelativePeriod|2 / 4 / 2|64,160,965 → 64,158,423 (−2,542)|
+
+The remaining controls follow fixture.rs, lc_future_union_external.rs and joint_original.rs in order. The physical ray reuses the decoded view for its tail. The decoded leaf bridge starts with decoded data and skips wire admission.
+
+|Control|Calls|Old → predicted Work (delta)|
+|-------|-----|----------------------------|
+|Raw replay|1 / 1 / 1|18,329,889 → 18,328,936 (−953)|
+|Paired reception|1 / 1 / 1|18,544,027 → 18,543,074 (−953)|
+|Split reception|1 / 1 / 1|19,256,750 → 19,254,984 (−1,766)|
+|Fresh construction|1 / 1 / 1|21,070,589 → 21,069,636 (−953)|
+|Repeat construction|1 / 1 / 1|21,070,572 → 21,069,619 (−953)|
+|Physical ray|1 / 1 / 1|38,188,374 → 38,187,421 (−953)|
+|Decoded leaf bridge|0 / 0 / 0|19,781,897 → 19,781,897 (0)|
+|CAS clipped|1 / 1 / 1|20,243,419 → 20,242,466 (−953)|
+|CAS staged|1 / 1 / 1|20,245,270 → 20,244,317 (−953)|
+|CAS two-selector|1 / 3 / 1|56,169,157 → 56,166,886 (−2,271)|
+|CAS two-selector with prior spend|1 / 3 / 1|56,169,174 → 56,166,903 (−2,271)|
+|Bindings forward|1 / 2 / 1|32,631,214 → 32,629,943 (−1,271)|
+|Bindings lifting|1 / 2 / 1|32,691,527 → 32,690,256 (−1,271)|
+
+In crates/cas/src/enclosure/lc_future_union/fixture.rs:182–185 the missing-handle assertion reached by `enclosure::lc_future_fibre_map::tests::clipped_shared_root_authenticates_both_pending_attachments` shifts from `20 + size_of_val(nodes) + prepaid` to `20 + nodes.len() + prepaid`. The first two lists have already paid when the lookup fails.
+
+Measure each reached total and reconcile differences before replacing pins. Repeat the exact and one-below Work, OutputBytes and StagedPayloadBytes checks with retained prior spend, rollback and retry under (`req:nrz:work-observation-wire-decoder-evidence`). Exercise both count kinds, zero counts, short frames, storage refusal before Work, mismatched root counts and failure after partial fill. Compare semantics and admission with observation enabled and disabled. No diagnostic event counts are pinned under (`rule:nrz:diagnostic-observation-no-pins`).
 
 ## Matrix numerical LC relations · `sec:nrz:work-observation-matrix-lc-relation`
 

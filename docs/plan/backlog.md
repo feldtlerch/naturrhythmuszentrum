@@ -636,7 +636,7 @@ Completed: The shared Reader now charges inventory binders, constraints and rati
 
 Use the census in (`sec:nrz:work-observation-wire-decoders`) in the order below. For each owner, derive the record bound and refusal order, then reconcile measured admissions under (`rule:nrz:reviewed-figure-changes`) before moving to the next owner.
 
-1. Price `cover::Node` and `cover::Edge` at lc_future_union/wire.rs:192,244 by cover form and edge visits. Include `RootBranchBinding` at lc_future_union/dependencies.rs:80 and bound the root table by its declared branch count.
+1. The future-union cover and root-binding design is specified in (`dec:nrz:work-observation-cover-binding-tariff`). Implement the record tariff at lc_future_union/wire.rs:192,244 and lc_future_union/dependencies.rs:80 and reconcile the static predictions with measurements under (`req:nrz:work-observation-cover-binding-evidence`).
 2. Cover lc_future_fibre_map/wire.rs paths, steps, premises and the boxed linear order.
 3. Cover lc_future_ray/wire.rs branches, vertices and comparisons. Keep the fixed four bytes per hull index at :422.
 4. Cover lc_joint/wire.rs forms. Keep the fixed four bytes per index at :226 and eight per pair at :339.
