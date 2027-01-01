@@ -631,13 +631,13 @@ Completed: Verdict publication charges twice the wire length plus five per slot 
 
 **Step (Charge future-union inventory decoding by record count)** · `step:nrz:backlog-work-future-union-wire-decode`
 
-Implement (`dec:nrz:work-observation-wire-decoder-tariff`) at lc_future_union/wire.rs:202,204,453 through the shared Reader in wire_read.rs. Keep concrete staged reservations and supply measured ledgers and refusal checks for the six portable verdicts, six scoped checks and every reached inventory decoding pin in (`req:nrz:work-observation-wire-decoder-evidence`). This work and the following decoder migrations proceed in parallel with LC closing without adding a prerequisite under (`dec:nrz:backlog-work-observation-order`).
+Completed: The shared Reader now charges inventory binders, constraints and rational values by declared count under (`dec:nrz:work-observation-wire-decoder-tariff`). The measured admissions and refusal controls are recorded in (`req:nrz:work-observation-wire-decoder-evidence`). Cover nodes, edges and root bindings remain with (`step:nrz:backlog-work-remaining-wire-decoders`). The remaining decoder migrations proceed in parallel with LC closing without adding a prerequisite under (`dec:nrz:backlog-work-observation-order`).
 
 **Step (Resolve remaining decoder layout charges)** · `step:nrz:backlog-work-remaining-wire-decoders`
 
 Use the census in (`sec:nrz:work-observation-wire-decoders`) in the order below. For each owner, derive the record bound and refusal order, then reconcile measured admissions under (`rule:nrz:reviewed-figure-changes`) before moving to the next owner.
 
-1. Price `cover::Node` and `cover::Edge` at lc_future_union/wire.rs:192,246 by cover form and edge visits. Include `RootBranchBinding` at lc_future_union/dependencies.rs:80 and bound the root table by its declared branch count.
+1. Price `cover::Node` and `cover::Edge` at lc_future_union/wire.rs:192,244 by cover form and edge visits. Include `RootBranchBinding` at lc_future_union/dependencies.rs:80 and bound the root table by its declared branch count.
 2. Cover lc_future_fibre_map/wire.rs paths, steps, premises and the boxed linear order.
 3. Cover lc_future_ray/wire.rs branches, vertices and comparisons. Keep the fixed four bytes per hull index at :422.
 4. Cover lc_joint/wire.rs forms. Keep the fixed four bytes per index at :226 and eight per pair at :339.

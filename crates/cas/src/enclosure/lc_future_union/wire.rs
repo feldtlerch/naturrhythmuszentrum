@@ -198,10 +198,8 @@ pub(super) fn decode_cover(
     let mut position = 0;
     for _ in 0..count {
         let domain = next(objects, &mut position)?;
-        let binder_count =
-            reader.count(BudgetKind::MatrixEntries, 0, size_of::<Handle>() as u64)?;
-        let constraint_count =
-            reader.count(BudgetKind::MatrixEntries, 0, size_of::<Handle>() as u64)?;
+        let binder_count = reader.records::<Handle>(0)?;
+        let constraint_count = reader.records::<Handle>(0)?;
         let mut binders = Vec::new();
         binders
             .try_reserve_exact(binder_count)
@@ -450,7 +448,7 @@ fn replay_inventory_inner(
     let authority_count = reader.count(BudgetKind::ProofNodes, 0, 0)?;
     let selector_count = reader.count(BudgetKind::ProofNodes, 0, 0)?;
     let has_rest = reader.boolean()?;
-    let value_count = reader.count(BudgetKind::MatrixEntries, 9, size_of::<Rational>() as u64)?;
+    let value_count = reader.records::<Rational>(9)?;
     let mut values = Vec::new();
     values
         .try_reserve_exact(value_count)

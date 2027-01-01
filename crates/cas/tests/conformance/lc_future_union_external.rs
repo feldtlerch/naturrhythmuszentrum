@@ -1484,7 +1484,7 @@ fn external_clipped_union_constructs_and_replays() -> TestResult {
         })
     ));
     let mut work_short = Budget::new(Limits {
-        work: 20_244_526,
+        work: 20_243_418,
         ..Limits::blind_cubic()
     })?;
     work_short.work(17, nrz_cas::Location::new("prior external union"))?;
@@ -1526,14 +1526,14 @@ fn external_clipped_union_constructs_and_replays() -> TestResult {
         assert!(short.usage().work >= 17);
     }
     let mut exact = Budget::new(Limits {
-        work: 20_244_527,
+        work: 20_243_419,
         staged_payload_bytes: 1_255_409,
         output_bytes: 281_137,
         ..Limits::blind_cubic()
     })?;
     exact.work(17, nrz_cas::Location::new("prior external union"))?;
     let receipt = sender.construct_lc_future_union(&request, &mut exact)?;
-    assert_eq!(exact.usage().work, 20_244_527);
+    assert_eq!(exact.usage().work, 20_243_419);
     let start = built.expected.start.clone();
     let end = PiAffine::rational(q(18, 5)?);
     let window = nrz_cas::enclosure::UnionWindowProposal {
@@ -1570,20 +1570,22 @@ fn external_clipped_union_constructs_and_replays() -> TestResult {
         &mut measured_window,
     )?;
     let window_work = measured_window.usage().work;
-    assert_eq!(window_work, 37_461_713);
+    assert_eq!(window_work, 37_460_605);
     for (limit, expected_ok) in [(window_work, true), (window_work - 1, false)] {
         let mut attempt = Budget::new(Limits {
             work: limit,
             ..Limits::blind_cubic()
         })?;
         attempt.work(17, window_prior)?;
-        let result = sender.check_lc_future_union_window(
-            &receipt,
-            &built.expected,
-            &window,
-            nrz_cas::enclosure::UnionWindowClaim::OuterFull,
-            &mut attempt,
-        );
+        let result = observed_scope(&mut attempt, window_prior, |ledger| {
+            sender.check_lc_future_union_window(
+                &receipt,
+                &built.expected,
+                &window,
+                nrz_cas::enclosure::UnionWindowClaim::OuterFull,
+                ledger,
+            )
+        })?;
         if expected_ok {
             result?;
             assert_eq!(attempt.usage().work, window_work);
@@ -1619,13 +1621,15 @@ fn external_clipped_union_constructs_and_replays() -> TestResult {
             }
             let mut attempt = Budget::new(limits)?;
             attempt.work(17, window_prior)?;
-            let result = sender.check_lc_future_union_window(
-                &receipt,
-                &built.expected,
-                &window,
-                nrz_cas::enclosure::UnionWindowClaim::OuterFull,
-                &mut attempt,
-            );
+            let result = observed_scope(&mut attempt, window_prior, |ledger| {
+                sender.check_lc_future_union_window(
+                    &receipt,
+                    &built.expected,
+                    &window,
+                    nrz_cas::enclosure::UnionWindowClaim::OuterFull,
+                    ledger,
+                )
+            })?;
             if expected_ok {
                 result?;
             } else {
@@ -1665,13 +1669,15 @@ fn external_clipped_union_constructs_and_replays() -> TestResult {
     })?;
     short_work.work(17, prior)?;
     assert!(matches!(
-        sender.check_lc_future_union_growth_ray(
-            &receipt,
-            &built.expected,
-            &growth,
-            nrz_cas::enclosure::UnionGrowthClaim::OuterFullRay,
-            &mut short_work,
-        ),
+        observed_scope(&mut short_work, prior, |ledger| {
+            sender.check_lc_future_union_growth_ray(
+                &receipt,
+                &built.expected,
+                &growth,
+                nrz_cas::enclosure::UnionGrowthClaim::OuterFullRay,
+                ledger,
+            )
+        })?,
         Err(Fault {
             kind: nrz_cas::FaultKind::Exhausted {
                 budget: nrz_cas::limits::BudgetKind::Work,
@@ -1681,7 +1687,7 @@ fn external_clipped_union_constructs_and_replays() -> TestResult {
         })
     ));
     assert!(short_work.usage().work >= 17);
-    assert_eq!(exact_work, 55_183_446);
+    assert_eq!(exact_work, 55_181_230);
     let mut exact_work_budget = Budget::new(Limits {
         work: exact_work,
         ..Limits::blind_cubic()
@@ -1729,13 +1735,15 @@ fn external_clipped_union_constructs_and_replays() -> TestResult {
             }
             let mut attempt = Budget::new(limits)?;
             attempt.work(17, prior)?;
-            let result = sender.check_lc_future_union_growth_ray(
-                &receipt,
-                &built.expected,
-                &growth,
-                nrz_cas::enclosure::UnionGrowthClaim::OuterFullRay,
-                &mut attempt,
-            );
+            let result = observed_scope(&mut attempt, prior, |ledger| {
+                sender.check_lc_future_union_growth_ray(
+                    &receipt,
+                    &built.expected,
+                    &growth,
+                    nrz_cas::enclosure::UnionGrowthClaim::OuterFullRay,
+                    ledger,
+                )
+            })?;
             if expected_ok {
                 result?;
             } else {
@@ -2090,7 +2098,7 @@ fn staged_selector_tree_rolls_back_and_replays() -> TestResult {
         },
         &mut exact,
     )?;
-    assert_eq!(exact.usage().work, 20_246_378);
+    assert_eq!(exact.usage().work, 20_245_270);
     let wire = receipt.certificate(&sender, &mut budget()?)?;
     let mut receiver = Cas::new(Limits::blind_cubic())?;
     let independent = prepare_union(&mut receiver)?;
@@ -2213,7 +2221,7 @@ fn two_selector_physical_union_constructs_and_replays() -> TestResult {
         &mut exact,
     )?;
     let wire = sender.export_lc_future_union(&receipt, &mut budget()?)?;
-    assert_eq!(exact.usage().work, 56_172_140);
+    assert_eq!(exact.usage().work, 56_169_157);
     let mut receiver = Cas::new(Limits::blind_cubic())?;
     let independent = prepare_union_with_selectors(&mut receiver, true, false, false)?;
     let replayed = receiver.check_lc_future_union(&independent.expected, &wire, &mut budget()?)?;
@@ -2309,11 +2317,11 @@ fn four_branch_attempt(limits: Limits, mutation: u8) -> TestResult<(Result<(), F
 fn two_selector_staged_boundaries() -> TestResult {
     let (exact, work) = four_branch_attempt(Limits::blind_cubic(), 0)?;
     exact?;
-    assert_eq!(work, 56_172_157);
+    assert_eq!(work, 56_169_174);
     for (limits, kind) in [
         (
             Limits {
-                work: 56_172_156,
+                work: 56_169_173,
                 ..Limits::blind_cubic()
             },
             nrz_cas::limits::BudgetKind::Work,
@@ -2342,7 +2350,7 @@ fn two_selector_staged_boundaries() -> TestResult {
     }
     for limits in [
         Limits {
-            work: 56_172_157,
+            work: 56_169_174,
             ..Limits::blind_cubic()
         },
         Limits {
@@ -2581,22 +2589,24 @@ fn fixed_rate_union_gap_recurs() -> TestResult {
         ) if at == built.expected.start && phase == PiAffine::rational(Rational::zero())
     ));
     let exact_work = measured.usage().work;
-    assert_eq!(exact_work, 75_927_438);
+    assert_eq!(exact_work, 75_925_222);
     for (limit, expected_ok) in [(exact_work, true), (exact_work - 1, false)] {
         let mut attempt = Budget::new(Limits {
             work: limit,
             ..Limits::blind_cubic()
         })?;
         attempt.work(17, prior)?;
-        let result = cas.check_lc_future_union_relative_period(
-            &receipt,
-            &built.expected,
-            &proposal,
-            nrz_cas::enclosure::UnionRelativeClaim::RecurringOuterGap {
-                witness: nrz_cas::enclosure::UnionGapSelector::Singleton(0),
-            },
-            &mut attempt,
-        );
+        let result = observed_scope(&mut attempt, prior, |ledger| {
+            cas.check_lc_future_union_relative_period(
+                &receipt,
+                &built.expected,
+                &proposal,
+                nrz_cas::enclosure::UnionRelativeClaim::RecurringOuterGap {
+                    witness: nrz_cas::enclosure::UnionGapSelector::Singleton(0),
+                },
+                ledger,
+            )
+        })?;
         if expected_ok {
             result?;
             assert_eq!(attempt.usage().work, exact_work);
@@ -2632,15 +2642,17 @@ fn fixed_rate_union_gap_recurs() -> TestResult {
             }
             let mut attempt = Budget::new(limits)?;
             attempt.work(17, prior)?;
-            let result = cas.check_lc_future_union_relative_period(
-                &receipt,
-                &built.expected,
-                &proposal,
-                nrz_cas::enclosure::UnionRelativeClaim::RecurringOuterGap {
-                    witness: nrz_cas::enclosure::UnionGapSelector::Singleton(0),
-                },
-                &mut attempt,
-            );
+            let result = observed_scope(&mut attempt, prior, |ledger| {
+                cas.check_lc_future_union_relative_period(
+                    &receipt,
+                    &built.expected,
+                    &proposal,
+                    nrz_cas::enclosure::UnionRelativeClaim::RecurringOuterGap {
+                        witness: nrz_cas::enclosure::UnionGapSelector::Singleton(0),
+                    },
+                    ledger,
+                )
+            })?;
             if expected_ok {
                 result?;
             } else {
@@ -2885,6 +2897,52 @@ fn zero_width_branch_gap_recurs() -> TestResult {
     Ok(())
 }
 
+/// Compare each scoped ceiling and refusal on the same store with a fresh ledger.
+fn observed_scope<T: Eq + std::fmt::Debug>(
+    ledger: &mut Budget,
+    prior: Location,
+    mut check: impl FnMut(&mut Budget) -> Result<T, Fault>,
+) -> TestResult<Result<T, Fault>> {
+    let mut observed = Budget::new(ledger.limits().clone())?;
+    observed.work(17, prior)?;
+    let plain = check(ledger);
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let recorded =
+        tracing::subscriber::with_default(Recorder(Arc::clone(&events)), || check(&mut observed));
+    assert_layout_operation(
+        &events,
+        &[
+            "check finite union window",
+            "check growing union ray",
+            "check relative union ray",
+        ],
+    );
+    assert_eq!(plain.as_ref().ok(), recorded.as_ref().ok());
+    assert_eq!(
+        plain.as_ref().err().map(|e| e.kind),
+        recorded.err().map(|e| e.kind)
+    );
+    assert_eq!(ledger.usage(), observed.usage());
+    if plain.is_err() {
+        check(&mut budget()?)?;
+    }
+    Ok(plain)
+}
+
+/// Require a named layout observation without depending on visit counts.
+fn assert_layout_operation(events: &Mutex<Vec<BTreeMap<String, String>>>, names: &[&str]) {
+    let events = events
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let found = events.iter().any(|event| {
+        event
+            .get("operation")
+            .is_some_and(|op| names.iter().any(|name| op.contains(name)))
+    });
+    drop(events);
+    assert!(found, "missing layout operation from {names:?}");
+}
+
 /// Exercise each public operation with a fresh owner and prior spend.
 fn portable_boundary(
     request: UnionVerdictRequest<'_>,
@@ -2908,15 +2966,34 @@ fn portable_boundary(
         store.retained_judgment_bytes(),
     );
     let ok = if operation == 2 {
-        match store.check_lc_future_union_verdict(&built.expected, request, bytes, 0, &mut ledger) {
-            Ok(verified) => {
-                assert_eq!(
-                    store.export_lc_future_union_verdict(&verified, &mut budget()?)?,
-                    bytes
-                );
-                true
-            }
-            Err(_) => false,
+        let replay =
+            store.check_lc_future_union_verdict(&built.expected, request, bytes, 0, &mut ledger);
+        if let Ok(verified) = replay {
+            assert_eq!(
+                store.export_lc_future_union_verdict(&verified, &mut budget()?)?,
+                bytes
+            );
+            true
+        } else {
+            assert_eq!(
+                prefix,
+                (
+                    store.retained_judgment_count(),
+                    store.retained_judgment_bytes()
+                )
+            );
+            let retry = store.check_lc_future_union_verdict(
+                &built.expected,
+                request,
+                bytes,
+                0,
+                &mut budget()?,
+            )?;
+            assert_eq!(
+                store.export_lc_future_union_verdict(&retry, &mut budget()?)?,
+                bytes
+            );
+            return Ok((false, ledger.usage().work));
         }
     } else {
         let child =
@@ -2926,9 +3003,20 @@ fn portable_boundary(
                 store.retained_judgment_count(),
                 store.retained_judgment_bytes(),
             );
-            store
-                .construct_lc_future_union_verdict(&child, &built.expected, request, 0, &mut ledger)
-                .is_ok()
+            let result = store.construct_lc_future_union_verdict(
+                &child,
+                &built.expected,
+                request,
+                0,
+                &mut ledger,
+            );
+            if let Ok(receipt) = &result {
+                assert_eq!(
+                    store.export_lc_future_union_verdict(receipt, &mut budget()?)?,
+                    bytes
+                );
+            }
+            result.is_ok()
         } else {
             let parent = store.construct_lc_future_union_verdict(
                 &child,
@@ -2941,9 +3029,11 @@ fn portable_boundary(
                 store.retained_judgment_count(),
                 store.retained_judgment_bytes(),
             );
-            store
-                .export_lc_future_union_verdict(&parent, &mut ledger)
-                .is_ok()
+            let exported = store.export_lc_future_union_verdict(&parent, &mut ledger);
+            if let Ok(wire) = &exported {
+                assert_eq!(wire, bytes);
+            }
+            exported.is_ok()
         }
     };
     assert!(ledger.usage().work >= 17);
@@ -3052,19 +3142,19 @@ fn portable_controls(
 fn portable_limits(request: UnionVerdictRequest<'_>, wire: &[u8]) -> TestResult {
     let rows = match request {
         UnionVerdictRequest::Window(..) => [
-            [37_925_214, 413_679, 1_666_822],
+            [37_924_106, 413_679, 1_666_822],
             [66_142, 479_801, 66_122],
-            [55_745_686, 413_679, 1_666_822],
+            [55_743_470, 413_679, 1_666_822],
         ],
         UnionVerdictRequest::GrowthRay(..) => [
-            [55_646_995, 413_695, 1_666_822],
+            [55_644_779, 413_695, 1_666_822],
             [66_150, 479_825, 66_130],
-            [73_467_467, 413_695, 1_666_822],
+            [73_464_143, 413_695, 1_666_822],
         ],
         UnionVerdictRequest::RelativePeriod(..) => [
-            [76_382_055, 401_831, 1_627_862],
+            [76_379_839, 401_831, 1_627_862],
             [64_826, 466_637, 64_806],
-            [93_468_556, 401_831, 1_627_862],
+            [93_465_232, 401_831, 1_627_862],
         ],
     };
 
@@ -3077,7 +3167,19 @@ fn portable_limits(request: UnionVerdictRequest<'_>, wire: &[u8]) -> TestResult 
                     1 => limits.output_bytes = limit,
                     _ => limits.staged_payload_bytes = limit,
                 }
-                let (ok, spent) = portable_boundary(request, wire, op, limits)?;
+                let (ok, spent) = portable_boundary(request, wire, op, limits.clone())?;
+                let seen = Arc::new(Mutex::new(Vec::new()));
+                let observed =
+                    tracing::subscriber::with_default(Recorder(Arc::clone(&seen)), || {
+                        portable_boundary(request, wire, op, limits)
+                    })?;
+                assert_eq!(observed, (ok, spent));
+                let name = match op {
+                    0 => "construct portable verdict",
+                    1 => "export portable verdict",
+                    _ => "replay portable verdict",
+                };
+                assert_layout_operation(&seen, &[name]);
                 assert_eq!(ok, expected_ok, "operation {op} resource {slot}");
                 if ok {
                     assert_eq!(spent, row[0]);

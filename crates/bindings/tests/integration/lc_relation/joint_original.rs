@@ -2833,7 +2833,7 @@ fn finite_union_boundaries() -> TestResult {
     );
     let staged = complete_byte_pin(BudgetKind::StagedPayloadBytes, finite_union_attempt)?;
     let output = complete_byte_pin(BudgetKind::OutputBytes, finite_union_attempt)?;
-    assert_eq!((work, staged, output), (32_633_430, 1_688_652, 553_874));
+    assert_eq!((work, staged, output), (32_631_214, 1_688_652, 553_874));
     Ok(())
 }
 
@@ -2861,7 +2861,7 @@ fn finite_union_lifting_boundaries() -> TestResult {
     );
     let staged = complete_byte_pin(BudgetKind::StagedPayloadBytes, finite_union_lifting_attempt)?;
     let output = complete_byte_pin(BudgetKind::OutputBytes, finite_union_lifting_attempt)?;
-    assert_eq!((work, staged, output), (32_693_743, 1_819_158, 718_800));
+    assert_eq!((work, staged, output), (32_691_527, 1_819_158, 718_800));
     Ok(())
 }
 
@@ -3350,9 +3350,9 @@ fn verdict_admission() -> TestResult {
             Ok((result, budget.usage().work))
         };
         let (work, output_bytes, staged_payload_bytes, operation) = match index {
-            0 => (43_142_799, 23_765, 2_016_913, "check union window"),
-            1 => (70_841_635, 23_765, 2_016_913, "check union growth ray"),
-            _ => (64_165_397, 32_630, 1_897_455, "check union relative period"),
+            0 => (43_140_583, 23_765, 2_016_913, "check union window"),
+            1 => (70_837_203, 23_765, 2_016_913, "check union growth ray"),
+            _ => (64_160_965, 32_630, 1_897_455, "check union relative period"),
         };
         let exact = Limits {
             work,
@@ -3391,12 +3391,19 @@ fn verdict_admission() -> TestResult {
                     },
                 ),
             ] {
-                let (refusal, prefix) = attempt(below)?;
+                let (refusal, prefix) = attempt(below.clone())?;
+                let (plain, retained) = crate::observer_dispatch::with_observer(
+                    tracing::subscriber::NoSubscriber::new(),
+                    || attempt(below),
+                )?;
+                assert_eq!(retained, prefix);
+                assert_eq!(exhaustion(&plain.expect_err("plain refusal")), Some(kind));
                 assert_eq!(
                     exhaustion(&refusal.expect_err("one below admission")),
                     Some(kind)
                 );
                 assert!(prefix > 17);
+                attempt(exact.clone())?.0?;
             }
             Ok(())
         })?;
@@ -3599,6 +3606,11 @@ fn portable_attempt(
     };
     if result.is_err() && route != 1 {
         assert_eq!(original.store().counts(), before);
+        if route == 0 {
+            inventory.construct_verdict(&mut original, request, &mut union_ledger()?)?;
+        } else {
+            inventory.replay_verdict(&mut original, request, wire, &mut union_ledger()?)?;
+        }
     }
     Ok((result, budget.usage().work))
 }
@@ -3824,19 +3836,19 @@ fn portable_admission() -> TestResult {
     assert_eq!(size_of::<nrz_bindings::LcJointPortableVerdict<'_>>(), 776);
     let pins = [
         [
-            (44_265_715, 690_291, 2_350_100),
+            (44_263_499, 690_291, 2_350_100),
             (151_726, 839_093, 151_626),
-            (72_122_053, 690_291, 2_350_100),
+            (72_117_621, 690_291, 2_350_100),
         ],
         [
-            (71_964_599, 690_307, 2_350_100),
+            (71_960_167, 690_307, 2_350_100),
             (151_734, 839_117, 151_634),
-            (99_820_937, 690_307, 2_350_100),
+            (99_814_289, 690_307, 2_350_100),
         ],
         [
-            (64_786_839, 481_557, 2_163_248),
+            (64_782_407, 481_557, 2_163_248),
             (88_762, 567_395, 88_662),
-            (94_113_612, 497_614, 2_163_248),
+            (94_106_964, 497_614, 2_163_248),
         ],
     ];
     for (index, request) in requests.into_iter().enumerate() {
@@ -3874,7 +3886,13 @@ fn portable_admission() -> TestResult {
                         BudgetKind::OutputBytes => below.output_bytes -= 1,
                         _ => below.staged_payload_bytes -= 1,
                     }
-                    let (refusal, prefix) = attempt(below)?;
+                    let (refusal, prefix) = attempt(below.clone())?;
+                    let (plain, retained) = crate::observer_dispatch::with_observer(
+                        tracing::subscriber::NoSubscriber::new(),
+                        || attempt(below),
+                    )?;
+                    assert_eq!(retained, prefix);
+                    assert_eq!(exhaustion(&plain.expect_err("plain refusal")), Some(kind));
                     assert_eq!(
                         exhaustion(&refusal.expect_err("one below portable admission")),
                         Some(kind)

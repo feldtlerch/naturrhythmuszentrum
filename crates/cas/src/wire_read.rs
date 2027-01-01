@@ -90,6 +90,11 @@ impl<'a, 'b> Reader<'a, 'b> {
 
     /// Reserve cumulative decoded memory before building a vector or owned string.
     pub(crate) fn allocation(&mut self, bytes: u64) -> Result<(), Fault> {
+        self.admit(bytes, bytes)
+    }
+
+    /// Check cumulative storage before prepaying the vector on the shared ledger.
+    fn admit(&mut self, bytes: u64, work: u64) -> Result<(), Fault> {
         let reader = self;
         crate::work_observation::observe!(reader.budget, AT, {
             reader.allocated = reader
@@ -99,7 +104,7 @@ impl<'a, 'b> Reader<'a, 'b> {
             reader
                 .budget
                 .check(BudgetKind::StagedPayloadBytes, reader.allocated, AT)?;
-            reader.budget.work(bytes, AT)
+            reader.budget.work(work, AT)
         })
     }
 
@@ -109,6 +114,27 @@ impl<'a, 'b> Reader<'a, 'b> {
         kind: BudgetKind,
         minimum: u64,
         item_bytes: u64,
+    ) -> Result<usize, Fault> {
+        self.vector_count(kind, minimum, item_bytes, |_, bytes| bytes)
+    }
+
+    /// Prepay one Work per declared inventory record, retaining concrete storage limits.
+    pub(crate) fn records<T>(&mut self, minimum: u64) -> Result<usize, Fault> {
+        self.vector_count(
+            BudgetKind::MatrixEntries,
+            minimum,
+            std::mem::size_of::<T>() as u64,
+            |count, _| count,
+        )
+    }
+
+    /// Select the tariff only after validating the frame and storage product.
+    fn vector_count(
+        &mut self,
+        kind: BudgetKind,
+        minimum: u64,
+        item_bytes: u64,
+        tariff: impl FnOnce(u64, u64) -> u64,
     ) -> Result<usize, Fault> {
         let reader = self;
         crate::work_observation::observe!(reader.budget, AT, {
@@ -127,11 +153,10 @@ impl<'a, 'b> Reader<'a, 'b> {
             if needed > size(remaining, AT)? {
                 return Err(invalid());
             }
-            reader.allocation(
-                count
-                    .checked_mul(item_bytes)
-                    .ok_or_else(|| Fault::capacity(BudgetKind::StagedPayloadBytes, AT))?,
-            )?;
+            let bytes = count
+                .checked_mul(item_bytes)
+                .ok_or_else(|| Fault::capacity(BudgetKind::StagedPayloadBytes, AT))?;
+            reader.admit(bytes, tariff(count, bytes))?;
             usize::try_from(count).map_err(|_| invalid())
         })
     }
@@ -539,5 +564,82 @@ impl<'a, 'b> Reader<'a, 'b> {
             multiplicity,
             selection,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AT, Budget, BudgetKind, Rational, Reader, invalid};
+    use crate::budget::Limits;
+    use crate::error::Fault;
+    use crate::testing::common::TestResult;
+
+    /// Record admission preserves the first refusal and the paid index.
+    /// ´test:unit:record-admission´
+    #[test]
+    fn record_admission() -> TestResult {
+        let mut ledger = Budget::new(Limits::blind_cubic())?;
+        let mut empty = Reader::new(&[0; 4], &mut ledger)?;
+        assert_eq!(empty.records::<Rational>(9)?, 0);
+        assert_eq!(empty.allocated, 0);
+        assert_eq!(empty.budget.usage().work, 4);
+
+        let staged = BudgetKind::StagedPayloadBytes;
+        let overflow = Fault::capacity(staged, AT).kind;
+        let refusal = |budget| Fault::exhausted(budget, 1, 2, AT).kind;
+        for (minimum, width, prior, expected) in [
+            (u64::MAX, 1, 0, invalid().kind),
+            (1, u64::MAX, 0, invalid().kind),
+            (0, u64::MAX, 0, overflow),
+            (0, 1, u64::MAX, overflow),
+        ] {
+            let mut budget = Budget::new(Limits::blind_cubic())?;
+            let mut reader = Reader::new(&[2, 0, 0, 0], &mut budget)?;
+            reader.allocated = prior;
+            let result = reader.count(BudgetKind::MatrixEntries, minimum, width);
+            assert_eq!(
+                result.expect_err("invalid frame or storage overflow").kind,
+                expected
+            );
+            assert_eq!(reader.budget.usage().work, 4);
+            assert_eq!(reader.allocated, prior);
+        }
+        for (entries, bytes, expected) in [
+            (1, 1, refusal(BudgetKind::MatrixEntries)),
+            (2, 1, refusal(staged)),
+            (2, 2, Fault::exhausted(BudgetKind::Work, 5, 6, AT).kind),
+        ] {
+            let mut budget = Budget::new(Limits {
+                matrix_entries: entries,
+                staged_payload_bytes: bytes,
+                work: 5,
+                ..Limits::blind_cubic()
+            })?;
+            let mut reader = Reader::new(&[2, 0, 0, 0], &mut budget)?;
+            let result = reader.records::<u8>(0);
+            assert_eq!(result.expect_err("admission refusal").kind, expected);
+            assert_eq!(reader.budget.usage().work, 4);
+            assert_eq!(reader.allocated, if entries == 1 { 0 } else { 2 });
+        }
+        Ok(())
+    }
+
+    /// A malformed first sign retains prepayment for both rational slots.
+    /// ´test:unit:record-prepayment´
+    #[test]
+    fn record_prepayment() -> TestResult {
+        let mut bytes = [0; 22];
+        bytes[0] = 2;
+        bytes[4] = 2;
+        let mut ledger = Budget::new(Limits::blind_cubic())?;
+        let mut reader = Reader::new(&bytes, &mut ledger)?;
+        assert_eq!(reader.records::<Rational>(9)?, 2);
+        assert_eq!(reader.budget.usage().work, 6);
+        assert_eq!(
+            reader.rational().expect_err("invalid sign").kind,
+            invalid().kind
+        );
+        assert_eq!(reader.budget.usage().work, 7);
+        Ok(())
     }
 }
