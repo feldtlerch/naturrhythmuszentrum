@@ -141,6 +141,7 @@ mod integer_cases;
 mod pi_bounds;
 
 mod decision_pi;
+mod elementary_chain;
 mod half_pi;
 mod half_pi_work;
 mod trig;

@@ -58,7 +58,7 @@ Propose T primitive `diff.atan@1`: D_x arctangent(u) = v/(1+u²). Its ordered pr
 
 **Decision (Executable differentiation slice)** · `dec:nrz:cas-trig-design-differentiation`
 
-Extend `calculus.rs` postorder production and independent derivative checking with exactly these three chain rules, sharing memoized expression/context/coordinate requests. The current `scalar_model.rs::Relation` has no definedness, differentiability or sign judgment, and `proof_view.rs::scalar_parts` rejects predicate and solving-sign statements. Existing scalar derivatives do not publish a separate differentiability fact. The checked semantic bridge now supplies the ordered premises of `diff.sin@1` and `diff.cos@1`. The `diff.atan@1` rule and the Complex projection extension of `real.sign` remain unresolved. Operators outside the existing executable slice plus these three additions retain their pending typed derivative requests (`alg:nrz:cas-design-differentiation`).
+The scalar relation carries the raw derivative. Typed applications check definedness, regularity and sign projections before scalar checking. The checked semantic bridge now supplies the ordered premises of `diff.sin@1` and `diff.cos@1`. The `diff.atan@1` rule and the Complex projection extension of `real.sign` remain unresolved. Operators outside the existing executable slice plus the registered unary extensions retain their pending typed derivative requests (`alg:nrz:cas-design-differentiation`).
 
 **Requirement (Reconstructed semantic premise bridge)** · `req:nrz:cas-trig-design-premise-bridge`
 

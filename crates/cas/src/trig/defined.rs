@@ -23,9 +23,22 @@ pub(crate) fn operand(cas: &Cas, function: &Handle, budget: &mut Budget) -> Resu
     if !matches!(
         value.operator,
         Operator::Sine | Operator::Cosine | Operator::Arctangent
-    ) || value.sort != Sort::Value(AtomicSort::Scalar(Field::Real))
-        || value.space.is_some()
-    {
+    ) {
+        return Err(invalid());
+    }
+    real_operand(cas, function, budget)
+}
+
+/// Check the common unary Real frame after the calling law selects its operator.
+pub(crate) fn real_operand(
+    cas: &Cas,
+    function: &Handle,
+    budget: &mut Budget,
+) -> Result<Handle, Fault> {
+    let value = cas
+        .state
+        .expression(cas.checked(function, budget)?, budget)?;
+    if value.sort != Sort::Value(AtomicSort::Scalar(Field::Real)) || value.space.is_some() {
         return Err(invalid());
     }
     let [child] = value.operands.as_slice() else {
@@ -83,7 +96,7 @@ pub(crate) fn check(
     if draft.certificate != Certificate::None || !draft.substitutions.is_empty() {
         return Err(invalid());
     }
-    let [guard] = premises else {
+    let [guard, ..] = premises else {
         return Err(invalid());
     };
     let Statement::PredicateFact { region, predicate } = &draft.conclusion else {
@@ -99,13 +112,23 @@ pub(crate) fn check(
     let [function] = condition.arguments.as_slice() else {
         return Err(invalid());
     };
-    let original = operand(cas, &cas.handle(*function), budget)?;
+    let original = if draft.rule == Primitive::TrigDefined {
+        if premises.len() != 1 {
+            return Err(invalid());
+        }
+        operand(cas, &cas.handle(*function), budget)?
+    } else {
+        crate::exp_log::defined::check(cas, draft, premises, *function, region, budget)?
+    };
     if guard.judgment.context != draft.context {
         return Err(invalid());
     }
     definedness(cas, &original, region, &guard.judgment.statement, budget)?;
     let mut result = ScopedConditions::default();
     crate::statement::merge(cas, &mut result, &guard.conditions, budget)?;
+    if let Some(sign) = premises.get(1) {
+        crate::statement::merge(cas, &mut result, &sign.conditions, budget)?;
+    }
     Ok(result)
 }
 

@@ -160,6 +160,18 @@ pub enum Primitive {
     RationalIdentity,
     /// Derivative of a rational or named constant.
     DifferentiateConstant,
+    /// Registered Real `diff.exp` law.
+    DifferentiateExp,
+    /// Registered Real `diff.log` law.
+    DifferentiateLog,
+    /// Registered Real `diff.sigmoid` law.
+    DifferentiateSigmoid,
+    /// Registered Real `diff.tanh` law.
+    DifferentiateTanh,
+    /// Registered Real `exp.defined` law.
+    ExpDefined,
+    /// Registered Real `log.defined` law.
+    LogDefined,
     /// Real sine chain rule.
     DifferentiateSin,
     /// Real cosine chain rule.
@@ -334,8 +346,16 @@ pub struct RuleSpec {
 
 impl Primitive {
     /// Only these schemas consume the ordered semantic chain premises.
-    pub(crate) const fn trig_chain(self) -> bool {
-        matches!(self, Self::DifferentiateSin | Self::DifferentiateCos)
+    pub(crate) const fn unary_chain(self) -> bool {
+        matches!(
+            self,
+            Self::DifferentiateSin
+                | Self::DifferentiateCos
+                | Self::DifferentiateExp
+                | Self::DifferentiateLog
+                | Self::DifferentiateSigmoid
+                | Self::DifferentiateTanh
+        )
     }
 
     /// Whether this rule requires native typed checking rather than scalar projection.
@@ -363,6 +383,8 @@ impl Primitive {
                 | Self::CosEven
                 | Self::AtanOdd
                 | Self::DefinedTotal
+                | Self::ExpDefined
+                | Self::LogDefined
                 | Self::TrigDefined
                 | Self::TrigJoint
                 | Self::TrigSupport
@@ -434,6 +456,12 @@ impl Primitive {
             Self::CosEven => ("trig.cos-even", 2),
             Self::AtanOdd => ("trig.atan-odd", 2),
             Self::DefinedTotal => ("defined.total", 1),
+            Self::DifferentiateExp => ("diff.exp", 2),
+            Self::DifferentiateLog => ("diff.log", 2),
+            Self::DifferentiateSigmoid => ("diff.sigmoid", 2),
+            Self::DifferentiateTanh => ("diff.tanh", 2),
+            Self::ExpDefined => ("exp.defined", 2),
+            Self::LogDefined => ("log.defined", 2),
             Self::TrigDefined => ("trig.defined", 2),
             Self::TrigJoint => ("trig.pythagorean", 2),
             Self::TrigSupport => ("trig.support", 2),
@@ -537,7 +565,9 @@ impl Primitive {
             | Self::IntegerResidueCover
             | Self::IntegerAffine
             | Self::IntegerResidueTransport => ConclusionKind::Integer,
-            Self::DefinedTotal | Self::TrigDefined => ConclusionKind::Predicate,
+            Self::DefinedTotal | Self::ExpDefined | Self::LogDefined | Self::TrigDefined => {
+                ConclusionKind::Predicate
+            }
             Self::HalfPiWitness => ConclusionKind::HalfPiWitness,
             Self::SymbolicHalfPi => ConclusionKind::SymbolicHalfPi,
             Self::TrigQuadrantFixed | Self::TrigQuadrantCover | Self::TrigPeriodic => {
@@ -582,7 +612,11 @@ impl Primitive {
             Self::RegionDecide | Self::RegionConstruct => ConclusionKind::Region,
             Self::Jacobian => ConclusionKind::Jacobian,
             Self::SquareFree => ConclusionKind::SquareFree,
-            Self::DifferentiateSin
+            Self::DifferentiateExp
+            | Self::DifferentiateLog
+            | Self::DifferentiateSigmoid
+            | Self::DifferentiateTanh
+            | Self::DifferentiateSin
             | Self::DifferentiateCos
             | Self::DifferentiateConstant
             | Self::DifferentiateVariable
@@ -641,7 +675,8 @@ impl Primitive {
             Self::ChainStep => PremiseShape::AtLeast(1),
             Self::ContextClose => PremiseShape::AtLeast(2),
             Self::Jacobian => PremiseShape::JacobianCells,
-            Self::Transitivity
+            Self::LogDefined
+            | Self::Transitivity
             | Self::AtanZero
             | Self::AtanOne
             | Self::HalfPiWitness
@@ -654,11 +689,15 @@ impl Primitive {
             | Self::DerivativeTransport => PremiseShape::Exact(2),
             Self::TrigReduction
             | Self::SymbolicHalfPi
+            | Self::DifferentiateExp
+            | Self::DifferentiateSigmoid
+            | Self::DifferentiateTanh
             | Self::DifferentiateSin
             | Self::DifferentiateCos => PremiseShape::Exact(3),
-            Self::TrigQuadrantFixed | Self::TrigQuadrantCover | Self::TrigPeriodic => {
-                PremiseShape::Exact(4)
-            }
+            Self::DifferentiateLog
+            | Self::TrigQuadrantFixed
+            | Self::TrigQuadrantCover
+            | Self::TrigPeriodic => PremiseShape::Exact(4),
             Self::IntegerEuclideanDivision
             | Self::IntegerResidueCover
             | Self::SeriesResidual
@@ -666,6 +705,7 @@ impl Primitive {
             | Self::SinOdd
             | Self::CosEven
             | Self::AtanOdd
+            | Self::ExpDefined
             | Self::TrigDefined
             | Self::TrigJoint
             | Self::TrigSupport
@@ -728,7 +768,7 @@ impl Primitive {
 }
 
 /// Every registered primitive, in ASCII key order; availability is separate metadata.
-pub const PRIMITIVES: [Primitive; 118] = [
+pub const PRIMITIVES: [Primitive; 124] = [
     Primitive::CaseCongruence,
     Primitive::CaseDomain,
     Primitive::CaseEliminate,
@@ -747,14 +787,18 @@ pub const PRIMITIVES: [Primitive; 118] = [
     Primitive::ChainStep,
     Primitive::DifferentiateConstant,
     Primitive::DifferentiateCos,
+    Primitive::DifferentiateExp,
     Primitive::DifferentiatePower,
     Primitive::Jacobian,
+    Primitive::DifferentiateLog,
     Primitive::DifferentiateNeg,
     Primitive::DifferentiateProduct,
     Primitive::DifferentiateQuotient,
+    Primitive::DifferentiateSigmoid,
     Primitive::DifferentiateSin,
     Primitive::DifferentiateSquareRoot,
     Primitive::DifferentiateSub,
+    Primitive::DifferentiateTanh,
     Primitive::DerivativeTransport,
     Primitive::DifferentiateVariable,
     Primitive::DistAe,
@@ -786,6 +830,7 @@ pub const PRIMITIVES: [Primitive; 118] = [
     Primitive::Symmetry,
     Primitive::Transitivity,
     Primitive::Exact,
+    Primitive::ExpDefined,
     Primitive::Solve(crate::solving::SolveSchema::RootAdjunction),
     Primitive::Solve(crate::solving::SolveSchema::ComponentSplit),
     Primitive::Solve(crate::solving::SolveSchema::ExtensionUnit),
@@ -798,6 +843,7 @@ pub const PRIMITIVES: [Primitive; 118] = [
     Primitive::JetPolynomial,
     Primitive::LimitCaseRestrict,
     Primitive::Solve(crate::solving::SolveSchema::ExactLinearEquivalence),
+    Primitive::LogDefined,
     Primitive::Solve(crate::solving::SolveSchema::PermutationOrbitCoverage),
     Primitive::Jets,
     Primitive::RationalIdentity,

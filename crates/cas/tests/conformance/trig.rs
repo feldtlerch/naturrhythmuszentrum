@@ -101,7 +101,13 @@ fn trig_invalid_admission() -> TestResult {
                 .ok_or("non-Real literal")?,
         );
     }
-    for (operator, _) in operators() {
+    let elementary = [
+        Operator::Exponential,
+        Operator::NaturalLog,
+        Operator::Sigmoid,
+        Operator::Tanh,
+    ];
+    for operator in operators().into_iter().map(|(op, _)| op).chain(elementary) {
         let valid = f.draft(operator.clone(), &[f.x.clone()]);
         let mut cases = Vec::new();
         for operand in &non_real {

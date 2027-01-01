@@ -50,18 +50,26 @@ fn two_coordinates(f: &mut Fixture) -> TestResult {
     Ok(())
 }
 
-fn proposal(operator: Operator, nested: bool) -> TestResult<(Fixture, Plan)> {
+pub(super) fn proposal(operator: Operator, nested: bool) -> TestResult<(Fixture, Plan)> {
     let mut f = prepared("0", "0", true, false)?;
     if nested {
         two_coordinates(&mut f)?;
     }
     let x = term(&mut f.cas, &f.header, Operator::Free("x".into()), &[])?;
-    let u = if nested {
+    let u = if nested && operator == Operator::Exponential {
+        term(&mut f.cas, &f.header, Operator::Exponential, &[x])?
+    } else if operator == Operator::NaturalLog {
+        let two = crate::Rational::parse("2", &mut default_budget()?)?;
+        term(&mut f.cas, &f.header, Operator::Rational(two), &[])?
+    } else if nested {
         term(&mut f.cas, &f.header, Operator::Sine, &[x])?
     } else {
         x
     };
-    let root = if operator == Operator::Add {
+    let root = if nested && operator == Operator::NaturalLog {
+        let log = term(&mut f.cas, &f.header, Operator::NaturalLog, &[u])?;
+        term(&mut f.cas, &f.header, Operator::Exponential, &[log])?
+    } else if operator == Operator::Add {
         let mut node = |op, operands: &[crate::Handle]| term(&mut f.cas, &f.header, op, operands);
         let mut constant = |n: &str| {
             node(
@@ -290,10 +298,13 @@ fn trig_chain_projections() -> TestResult {
     bare.judgment.statement = f.steps.first().ok_or("guard")?.conclusion.clone();
     assert!(!project(1, &bare, &f.context, slot)?);
     use crate::solving::{SolveStatement, StatementRealSign};
-    for polarity in [RealSignConclusion::Positive, RealSignConclusion::Negative] {
+    let positive = RealSignConclusion::Positive;
+    let negative = RealSignConclusion::Negative;
+    for (polarity, opposite) in [(positive, negative), (negative, positive)] {
         let role = SemanticPremise::StrictSign(polarity);
         for conclusion in [
             polarity,
+            opposite,
             RealSignConclusion::NonNegative,
             RealSignConclusion::NonZero,
         ] {

@@ -3,7 +3,7 @@
 //!
 //! # Generated derivatives and Jacobians
 //!
-//! Differentiation uses an explicit postorder stack and memoizes by expression, context and ordered variable key. It proposes constant, variable, negation, sum, difference, product, quotient, fixed-integer-power, strict-real half-power, sine and cosine formulas. Formulas in the finite coefficient fragment use checked simplification and derivative transport; any formula containing a root stays raw and retains its guards. Composite denominators retain factored syntax when coefficient expansion would introduce additional unknown guards. Zero and negative powers retain nonzero conditions; exponent one avoids a new zero power. Unknown functions and other unimplemented grammar produce an unresolved blocker naming the pending logical expression. No whole Jacobian is emitted until all ordered partials check. Shared expressions reuse proof work while the requested row and variable order remain explicit.
+//! Differentiation uses an explicit postorder stack and memoizes by expression, context and ordered variable key. It proposes constant, variable, negation, sum, difference, product, quotient, fixed-integer-power, strict-real half-power, sine, cosine, exponential, positive logarithm, sigmoid and tanh formulas. Formulas in the finite coefficient fragment use checked simplification and derivative transport; any formula containing a root stays raw and retains its guards. Composite denominators retain factored syntax when coefficient expansion would introduce additional unknown guards. Zero and negative powers retain nonzero conditions; exponent one avoids a new zero power. Unknown functions and other unimplemented grammar produce an unresolved blocker naming the pending logical expression. No whole Jacobian is emitted until all ordered partials check. Shared expressions reuse proof work while the requested row and variable order remain explicit.
 //!
 //! The three-output pendulum fixture checks a three-by-eight Jacobian, the shared final two columns and exact nominal coefficients. Its simultaneous operating-point substitutions are also applied to original domain judgments with the equality-instantiation schema. Independent hand formulas give the nonzero cells pi², -(621/625)pi² and -(1242/625)pi². Neither those symbolic derivatives nor their substitutions infer a covariance model or physical validity.
 
@@ -102,7 +102,7 @@ impl Deriver {
             let relation = Relation::Derivative {
                 variable: variable.to_owned(),
             };
-            if primitive.trig_chain() {
+            if primitive.unary_chain() {
                 let [child] = premises.as_slice() else {
                     return Err(pending_derivative());
                 };
@@ -112,6 +112,12 @@ impl Deriver {
             }
             let proposal = step(cas, primitive, relation.clone(), id, raw, premises);
             let proof = self.plan.push(proposal, budget)?;
+            // A standalone rational equality cannot cite the native positive
+            // projection. Keep the reciprocal attached to its checked sign.
+            if primitive == Primitive::DifferentiateLog {
+                self.memo.insert(key, (raw, proof));
+                continue;
+            }
             let (result, proof) = match crate::polynomial::normalize_derivative(cas, raw, budget) {
                 Ok(result) => (
                     result,
@@ -257,6 +263,10 @@ const fn primitive(operator: &Operator) -> Result<Primitive, Fault> {
     match operator {
         Operator::Rational(_) | Operator::Constant(_) => Ok(Primitive::DifferentiateConstant),
         Operator::Free(_) => Ok(Primitive::DifferentiateVariable),
+        Operator::Exponential => Ok(Primitive::DifferentiateExp),
+        Operator::NaturalLog => Ok(Primitive::DifferentiateLog),
+        Operator::Sigmoid => Ok(Primitive::DifferentiateSigmoid),
+        Operator::Tanh => Ok(Primitive::DifferentiateTanh),
         Operator::Sine => Ok(Primitive::DifferentiateSin),
         Operator::Cosine => Ok(Primitive::DifferentiateCos),
         Operator::Neg => Ok(Primitive::DifferentiateNeg),
@@ -296,6 +306,9 @@ fn formula(
     match operator {
         Operator::Rational(_) | Operator::Constant(_) => integer(cas, input, 0, budget),
         Operator::Free(key) => integer(cas, input, i64::from(key == variable), budget),
+        Operator::Exponential | Operator::NaturalLog | Operator::Sigmoid | Operator::Tanh => {
+            crate::exp_log::product(cas, input, operand(0)?, derivative(0)?, budget)
+        }
         Operator::Sine | Operator::Cosine => {
             let factor = if operator == Operator::Sine {
                 term(cas, input, Operator::Cosine, &[operand(0)?], budget)?

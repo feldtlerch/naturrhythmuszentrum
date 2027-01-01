@@ -48,6 +48,31 @@ pub(crate) fn certificate(
     })
 }
 
+/// Construct the identical Real sign application for embedding in an ordered proof.
+pub(crate) fn proposal(
+    cas: &Cas,
+    context: &Handle,
+    subject: &Handle,
+    budget: &mut Budget,
+) -> Result<ApplicationDraft, Fault> {
+    let region = cas.admissible_region(context, budget)?;
+    let certificate = certificate(cas, subject, &region, budget)?;
+    let conclusion = certificate.steps.last().ok_or_else(unavailable)?.conclusion;
+    let step = ApplicationDraft {
+        rule: crate::rule::Primitive::Solve(SolveSchema::RealSign),
+        context: context.clone(),
+        conclusion: Statement::Solve(Box::new(SolveStatement::RealSign(StatementRealSign {
+            subject: subject.clone(),
+            region,
+            conclusion,
+        }))),
+        premises: Vec::new(),
+        substitutions: Vec::new(),
+        certificate: Certificate::Solve(Box::new(SolveCertificate::RealSign(certificate))),
+    };
+    Ok(step)
+}
+
 impl Cas {
     /// Prove the strict sign of products, quotients, negations and positive integer powers.
     ///
@@ -66,23 +91,7 @@ impl Cas {
         budget: &mut Budget,
     ) -> Result<VerifiedWitness, Fault> {
         self.proof_limits(budget, |cas, budget| {
-            let region = cas.admissible_region(context, budget)?;
-            let certificate = certificate(cas, subject, &region, budget)?;
-            let conclusion = certificate.steps.last().ok_or_else(unavailable)?.conclusion;
-            let step = ApplicationDraft {
-                rule: crate::rule::Primitive::Solve(SolveSchema::RealSign),
-                context: context.clone(),
-                conclusion: Statement::Solve(Box::new(SolveStatement::RealSign(
-                    StatementRealSign {
-                        subject: subject.clone(),
-                        region,
-                        conclusion,
-                    },
-                ))),
-                premises: Vec::new(),
-                substitutions: Vec::new(),
-                certificate: Certificate::Solve(Box::new(SolveCertificate::RealSign(certificate))),
-            };
+            let step = proposal(cas, context, subject, budget)?;
             let payload_bytes = payload(cas, subject, budget)?;
             budget.with_retained_payload(payload_bytes, AT, |budget| {
                 cas.transaction(budget, |candidate, budget| {

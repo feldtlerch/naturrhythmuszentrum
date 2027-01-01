@@ -93,6 +93,7 @@ mod jacobian_matrices;
 
 mod jacobian_composition;
 
+mod elementary_chain;
 mod half_pi;
 mod half_pi_work;
 mod phase;

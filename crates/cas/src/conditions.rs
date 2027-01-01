@@ -320,7 +320,7 @@ impl<N: Clone + Ord, F: Clone + Ord> Conditions<N, F> {
         Ok(self.requirements.contains(guard) && !self.residuals.contains(guard))
     }
 
-    /// Record totality after the trig checker validated the operand and its guard.
+    /// Record totality after the unary checker validated the operand and its guard.
     pub(crate) fn retain_total(&mut self, term: N, budget: &mut Budget) -> Result<(), Fault> {
         charge(self.requirements.len(), budget)?;
         self.requirements.insert(Obligation {
@@ -453,9 +453,24 @@ impl<N: Clone + Ord, F: Clone + Ord> Conditions<N, F> {
             }),
         };
         if let Some(required) = required {
-            let trig = matches!(term.operator, Operator::Sine | Operator::Cosine)
-                && settled(&required, budget)?;
-            self.require_impl(source, required, trig, references, budget)?;
+            // The positive projection settles the exact reciprocal before
+            // factor reduction. Only unary steps consult checked derivatives
+            // here, avoiding extra premise scans on unrelated scalar rules.
+            if required.kind == GuardKind::NonZero && settled(&required, budget)? {
+                charge(self.requirements.len(), budget)?;
+                self.requirements.insert(required);
+                return Ok(());
+            }
+            let chain = matches!(
+                term.operator,
+                Operator::Sine
+                    | Operator::Cosine
+                    | Operator::Exponential
+                    | Operator::NaturalLog
+                    | Operator::Sigmoid
+                    | Operator::Tanh
+            ) && settled(&required, budget)?;
+            self.require_impl(source, required, chain, references, budget)?;
         }
         Ok(())
     }
@@ -475,7 +490,7 @@ impl<N: Clone + Ord, F: Clone + Ord> Conditions<N, F> {
         &mut self,
         source: &S,
         obligation: Obligation<N>,
-        trig_endpoint: bool,
+        chain_endpoint: bool,
         mut references: Option<&mut BTreeSet<N>>,
         budget: &mut Budget,
     ) -> Result<ConditionStatus, Fault> {
@@ -489,7 +504,7 @@ impl<N: Clone + Ord, F: Clone + Ord> Conditions<N, F> {
             }
             charge(self.requirements.len(), budget)?;
             let inherited = !self.requirements.insert(required.clone());
-            if trig_endpoint && inherited && required.kind == GuardKind::Defined {
+            if chain_endpoint && inherited && required.kind == GuardKind::Defined {
                 charge(self.residuals.len(), budget)?;
                 if !self.residuals.contains(&required) {
                     continue;

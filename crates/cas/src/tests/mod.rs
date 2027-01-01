@@ -64,6 +64,7 @@ mod work_trace;
 
 mod wire_memo;
 
+mod elementary_chain;
 mod half_pi;
 mod half_pi_work;
 mod integer_euclidean;

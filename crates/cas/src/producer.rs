@@ -125,7 +125,7 @@ impl Plan {
         context: LogicalId,
         checker: &mut Budget,
     ) -> Result<crate::proof_model::VerifiedWitness, Fault> {
-        if !self.steps.iter().any(|step| step.primitive.trig_chain()) {
+        if !self.steps.iter().any(|step| step.primitive.unary_chain()) {
             let scalar = self.verify(cas, context, checker)?;
             return crate::proof_view::native_witness(cas, scalar, checker);
         }
@@ -166,12 +166,26 @@ impl Plan {
                         .ok_or_else(mismatch)?,
                 );
             }
-            if source.primitive.trig_chain() {
-                let argument = crate::trig::defined::operand(cas, &source.left, budget)?;
-                if let Some(guard) =
-                    domain_chain(cas, context, argument, &mut drafts, &mut guards, budget)?
-                {
+            if source.primitive.unary_chain() {
+                let argument = crate::exp_log::operand(cas, &source.left, budget)?;
+                if let Some(guard) = domain_chain(
+                    cas,
+                    context,
+                    argument.clone(),
+                    &mut drafts,
+                    &mut guards,
+                    budget,
+                )? {
                     *premises.first_mut().ok_or_else(mismatch)? = guard;
+                }
+                if source.primitive == Primitive::DifferentiateLog {
+                    premises.push(positive_index(
+                        cas,
+                        context,
+                        &argument,
+                        &mut drafts,
+                        budget,
+                    )?);
                 }
             }
             let conclusion = crate::proof_view::scalar_statement(
@@ -231,6 +245,51 @@ fn next_index(drafts: &[ApplicationDraft], budget: &mut Budget) -> Result<u32, F
     u32::try_from(drafts.len()).map_err(|_| mismatch())
 }
 
+/// Use the existing exact sign engine with the original admissible region.
+fn positive_index(
+    cas: &Cas,
+    context: &crate::Handle,
+    argument: &crate::Handle,
+    drafts: &mut Vec<ApplicationDraft>,
+    budget: &mut Budget,
+) -> Result<u32, Fault> {
+    if let Some(fact) = crate::exp_log::defined::assumption(cas, context, argument, budget)? {
+        let index = next_index(drafts, budget)?;
+        drafts.push(fact);
+        return Ok(index);
+    }
+    let candidate = match crate::strict_sign::proposal(cas, context, argument, budget) {
+        Ok(value) => value,
+        Err(Fault {
+            kind: FaultKind::Invalid(InvalidCode::StrictSignUnavailable),
+            ..
+        }) => {
+            let term = cas
+                .state
+                .expression(cas.checked(argument, budget)?, budget)?;
+            let code = if matches!(&term.operator, Operator::Rational(value) if value.is_zero()) {
+                InvalidCode::RefutedDomain
+            } else {
+                InvalidCode::UnsupportedFragment
+            };
+            return Err(Fault::invalid(code, AT));
+        }
+        Err(fault) => return Err(fault),
+    };
+    let Statement::Solve(statement) = &candidate.conclusion else {
+        return Err(mismatch());
+    };
+    let crate::solving::SolveStatement::RealSign(sign) = statement.as_ref() else {
+        return Err(mismatch());
+    };
+    if sign.conclusion != crate::solving::RealSignConclusion::Positive {
+        return Err(Fault::invalid(InvalidCode::RefutedDomain, AT));
+    }
+    let position = next_index(drafts, budget)?;
+    drafts.push(candidate);
+    Ok(position)
+}
+
 /// Share a totality spine only when its base has unconditional Real totality.
 fn domain_chain(
     cas: &mut Cas,
@@ -245,7 +304,8 @@ fn domain_chain(
         budget.work(size(guards.len(), AT)?.saturating_add(1), AT)?;
         let id = cas.checked(&subject, budget)?;
         let expression = cas.state.expression(id, budget)?;
-        if !matches!(expression.operator, Operator::Sine | Operator::Cosine) {
+        let law = crate::exp_log::law(&expression.operator);
+        if law.is_none() && !matches!(expression.operator, Operator::Sine | Operator::Cosine) {
             if pending.is_empty()
                 || !matches!(
                     expression.operator,
@@ -262,9 +322,9 @@ fn domain_chain(
             }
             break Some(*index);
         }
-        let child = crate::trig::defined::operand(cas, &subject, budget)?;
+        let child = crate::exp_log::operand(cas, &subject, budget)?;
         pending.try_reserve(1).map_err(|_| Fault::allocation(AT))?;
-        pending.push(subject);
+        pending.push((subject, law.unwrap_or(Primitive::TrigDefined)));
         subject = child;
     };
     let region = cas.admissible_region(context, budget)?;
@@ -295,18 +355,22 @@ fn domain_chain(
         drafts.push(draft);
         index
     };
-    for function in pending.into_iter().rev() {
+    for (function, rule) in pending.into_iter().rev() {
+        let mut premises = vec![index];
+        if rule == Primitive::LogDefined {
+            let argument = crate::exp_log::operand(cas, &function, budget)?;
+            premises.push(positive_index(cas, context, &argument, drafts, budget)?);
+        }
         let predicate = crate::trig::defined::predicate(cas, &function, budget)?;
-        let previous = index;
         index = next_index(drafts, budget)?;
         drafts.push(ApplicationDraft {
-            rule: Primitive::TrigDefined,
+            rule,
             context: context.clone(),
             conclusion: Statement::PredicateFact {
                 region: region.clone(),
                 predicate,
             },
-            premises: vec![previous],
+            premises,
             substitutions: Vec::new(),
             certificate: Certificate::None,
         });

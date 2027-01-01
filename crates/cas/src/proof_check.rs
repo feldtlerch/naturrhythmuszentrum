@@ -276,6 +276,10 @@ fn compile_with_measurement(
             .payload_bytes
             .checked_add(pending)
             .ok_or_else(|| Fault::capacity(BudgetKind::StagedPayloadBytes, AT))?;
+        // Scalar-only graphs have no authenticated strict-sign slot.
+        if step.primitive == Primitive::DifferentiateLog {
+            return Err(mismatch());
+        }
         let previous = budget.reserve_temporary(retained, AT)?;
         let checked = compile_step(cas, context, step, &result.steps, budget);
         budget.restore_limits(previous);
@@ -321,7 +325,7 @@ pub(crate) fn compile_step_measured(
     compile_step_with_measurement(cas, context, step, earlier, budget, false)
 }
 
-/// Only checked derivative and Jacobian premises may discharge a trig endpoint.
+/// Only checked derivative and Jacobian premises may discharge a unary endpoint.
 fn derivative_settles(
     step: &ProofStep,
     earlier: &[CheckedStep],
@@ -340,6 +344,32 @@ fn derivative_settles(
         }
     }
     Ok(false)
+}
+
+/// Record only subject totality and, for circular functions, the new factor.
+fn unary_endpoints(
+    cas: &Cas,
+    step: &ProofStep,
+    earlier: &[CheckedStep],
+    conditions: &mut Conditions,
+    budget: &mut Budget,
+) -> Result<Option<LogicalId>, Fault> {
+    if !step.primitive.unary_chain() {
+        return Ok(None);
+    }
+    let left = cas.checked(&step.left, budget)?;
+    conditions.retain_total(left, budget)?;
+    if matches!(
+        step.primitive,
+        Primitive::DifferentiateSin | Primitive::DifferentiateCos
+    ) {
+        let subject = premise(step, earlier, 0)?.left;
+        let right = cas.checked(&step.right, budget)?;
+        let output = crate::trig::defined::chain_output(cas, left, right, subject, budget)?;
+        conditions.retain_total(output, budget)?;
+        return Ok(Some(output));
+    }
+    Ok(Some(left))
 }
 
 /// Share step checking while allowing a borrowed draft to supply its measurement.
@@ -398,18 +428,18 @@ fn compile_step_with_measurement(
                 state: &cas.state,
                 context,
             };
-            let chain = if step.primitive.trig_chain() {
-                let subject = premise(step, earlier, 0)?.left;
-                let output = crate::trig::defined::chain_output(cas, left, right, subject, budget)?;
-                conditions.retain_total(left, budget)?;
-                conditions.retain_total(output, budget)?;
-                Some(output)
-            } else {
-                None
-            };
-            // Consult the original premise frames only at trig endpoints. A closed
+            let chain = unary_endpoints(cas, step, earlier, &mut conditions, budget)?;
+            // Consult the original premise frames only at unary endpoints. A closed
             // equality may have used a local guard that cannot discharge this walk.
             let settled = |guard: &Obligation<_>, ledger: &mut Budget| {
+                if guard.kind == crate::conditions::GuardKind::NonZero {
+                    if step.primitive == Primitive::DifferentiateLog
+                        && guard.term == premise(step, earlier, 0)?.left
+                    {
+                        return Ok(true);
+                    }
+                    return Ok(chain.is_some() && derivative_settles(step, earlier, guard, ledger)?);
+                }
                 if chain.is_some_and(|output| guard.term == left || guard.term == output) {
                     return Ok(true);
                 }
