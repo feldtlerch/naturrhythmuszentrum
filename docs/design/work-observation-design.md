@@ -2264,6 +2264,87 @@ In crates/cas/src/enclosure/lc_future_union/fixture.rs:182–185 the missing-han
 
 Exact and one-below Work, OutputBytes and StagedPayloadBytes controls retain prior spend and exercise rollback and retry under (`req:nrz:work-observation-wire-decoder-evidence`). The byte ceilings stay fixed. Reader tests cover both count kinds, zero counts, short frames, storage refusal before record Work, mismatched root counts and failure after partial fill. Scoped observers and disabled controls agree on results and admission. No diagnostic event counts are pinned under (`rule:nrz:diagnostic-observation-no-pins`).
 
+**Decision (Prepay fibre-map path records)** · `dec:nrz:work-observation-fibre-map-path-tariff`
+
+In `read_paths` at crates/cas/src/enclosure/lc_future_fibre_map/wire.rs in 1f879c725cbcb4a76d3701bdf9fff5fa8790fef3, charge one Work per declared path P across local and root lists, step S across paths, premise M across linear orders and boxed order B reaching storage admission. The total is `P + S + M + B` under (`prin:nrz:work-symbolic-abstraction`). A declared vector pays in full at admission even when only a prefix decodes. A tag alone does not admit a box. Paying separately for the singleton preserves the storage refusal point after its children.
+
+|Line at that revision|Storage width|Admission|Installed minimum (bytes)|
+|---------------------|-------------|---------|-------------------------|
+|637|`size_of::<ParsedPath>()`|P|8|
+|644|`size_of::<ParsedStep>()`|S|1|
+|676|`size_of::<(u32, crate::Rational, bool)>()`|M|13|
+|696|`size_of::<ParsedLinearOrder>()`|B|One completed payload|
+
+Use `Reader::records<T>` with `BudgetKind::ProofNodes` at all three vector sites following (`dec:nrz:work-observation-cover-binding-tariff`). A complete premise needs 4 + 9 + 1 = 14 bytes for the ordinal, rational and flag. Keep the installed minimum of 13 so a 13-byte remainder still reaches storage and Work checks before field decoding can reject it. Keep the charged index, semantic limit, checked minimum product and remaining frame test in order. A short frame or minimum overflow refuses as invalid. Check the concrete storage product and cumulative addition for StagedPayloadBytes capacity overflow. Store the sum and check StagedPayloadBytes before prepaying the count on the caller's Work ledger, including a zero debit for an empty list. Convert to usize after payment, reserve exactly and fill. Preserve admitted spend on reservation failure, malformed children and later refusal.
+
+For the extended linear-order tag, finish the coordinate count, optional turn, premise vector and optional pi certificate first. Add a `pub(crate)` single-record helper beside `Reader::records<T>` that calls the private `Reader::admit` with the concrete box width and one Work before boxing. Keep the cumulative addition and StagedPayloadBytes check ahead of payment, with no extra index or ProofNodes count. Preserve the byte tariff for other allocation callers and the shared observation boundary under (`dec:nrz:work-observation-mirroring`). At lines 252 and 382 of the same revision, `size_of::<Handle>()` and `size_of::<Vec<u8>>()` serve staged storage only (Work delta 0).
+
+Each path reads one source and admits one link list. Each step reads one tag and can own at most one linear order. Each order has one premise list, at most one turn and at most one certificate with four rationals. A premise reads an ordinal, a multiplier and a flag. Thus at most P step lists and S premise lists can occur, with B bounded by S. The frame, ProofNodes and MatrixEntries limit the nested counts. Fixed guards retain their edge limits, and rational decoding, byte reads, typed references and proof checking keep their child charges. These bounds cover partial fills and cleanup under (`rule:nrz:work-bounded-effort`).
+
+**Requirement (Verify fibre-map path admission)** · `req:nrz:work-observation-fibre-map-path-evidence`
+
+All widths and Work transitions below are hand-predicted static estimates for x86_64 pending implementation measurements under (`rule:nrz:reviewed-figure-changes`). Start from the admissions in (`req:nrz:work-observation-cover-binding-evidence`). A vector header and source predict 32 bytes per path. A 72-byte Rational with an edge count predicts an 80-byte step using the spare discriminant values, and the ordinal and flag with a Rational predict an 80-byte premise. The coordinate count, optional turn, premise vector and optional pi certificate predict 8 + 80 + 24 + 304 = 416 bytes per boxed order. Replacing `32P + 80S + 80M + 416B` by `P + S + M + B` predicts a saving of `31P + 79S + 79M + 415B` Work. Concrete storage always follows the target layout.
+
+Each Forward transcript in these inventories has an empty local list and one root path with one linear-order link, three premises and one box. The phase, time and rate bounds supply the three premises. Each bindings leaf changes one initial endpoint. The inventory carries Forward transcripts even when the owner retains lifting handles. One bridge therefore pays 768 → 6 (−762), two pay 1,536 → 12 (−1,524) and four pay 3,072 → 24 (−3,048). The two-selector tree has four bridges. Splitting the cover in the paired fixture leaves both transcripts intact.
+
+Window checks decode one inventory. GrowthRay and RelativePeriod each include a window and decode two. Construction follows the scoped multiplicity, export copies authenticated bytes and receiving replay adds one inventory. Preserve the 17 prior Work in the scoped and portable checks. The remaining rows follow lc_future_union/fixture.rs, lc_future_union_external.rs and joint_original.rs. The fixture.rs rows run through `enclosure::lc_future_fibre_map::tests::clipped_shared_root_authenticates_both_pending_attachments`. The physical ray shares the decoded view with its tail. The decoded leaf control skips transcript parsing.
+
+|Control|Two-bridge inventories|Old → predicted Work (delta)|
+|-------|----------------------|----------------------------|
+|CAS Window scoped|1|37,459,652 → 37,458,128 (−1,524)|
+|CAS Window construct|1|37,923,153 → 37,921,629 (−1,524)|
+|CAS Window export|0|66,142 → 66,142 (0)|
+|CAS Window receive|2|55,741,564 → 55,738,516 (−3,048)|
+|CAS GrowthRay scoped|2|55,179,324 → 55,176,276 (−3,048)|
+|CAS GrowthRay construct|2|55,642,873 → 55,639,825 (−3,048)|
+|CAS GrowthRay export|0|66,150 → 66,150 (0)|
+|CAS GrowthRay receive|3|73,461,284 → 73,456,712 (−4,572)|
+|CAS RelativePeriod scoped|2|75,923,316 → 75,920,268 (−3,048)|
+|CAS RelativePeriod construct|2|76,377,933 → 76,374,885 (−3,048)|
+|CAS RelativePeriod export|0|64,826 → 64,826 (0)|
+|CAS RelativePeriod receive|3|93,462,373 → 93,457,801 (−4,572)|
+|Bindings Window scoped|1|43,139,312 → 43,137,788 (−1,524)|
+|Bindings Window construct|1|44,262,228 → 44,260,704 (−1,524)|
+|Bindings Window export|0|151,726 → 151,726 (0)|
+|Bindings Window receive|2|72,115,079 → 72,112,031 (−3,048)|
+|Bindings GrowthRay scoped|2|70,834,661 → 70,831,613 (−3,048)|
+|Bindings GrowthRay construct|2|71,957,625 → 71,954,577 (−3,048)|
+|Bindings GrowthRay export|0|151,734 → 151,734 (0)|
+|Bindings GrowthRay receive|3|99,810,476 → 99,805,904 (−4,572)|
+|Bindings RelativePeriod scoped|2|64,158,423 → 64,155,375 (−3,048)|
+|Bindings RelativePeriod construct|2|64,779,865 → 64,776,817 (−3,048)|
+|Bindings RelativePeriod export|0|88,762 → 88,762 (0)|
+|Bindings RelativePeriod receive|3|94,103,151 → 94,098,579 (−4,572)|
+|Raw replay|1|18,328,936 → 18,327,412 (−1,524)|
+|Paired reception|1|18,543,074 → 18,541,550 (−1,524)|
+|Split reception|1|19,254,984 → 19,253,460 (−1,524)|
+|Fresh construction|1|21,069,636 → 21,068,112 (−1,524)|
+|Repeat construction|1|21,069,619 → 21,068,095 (−1,524)|
+|Physical ray|1|38,187,421 → 38,185,897 (−1,524)|
+|Decoded leaf bridge|0|19,781,897 → 19,781,897 (0)|
+|CAS clipped|1|20,242,466 → 20,240,942 (−1,524)|
+|CAS staged|1|20,244,317 → 20,242,793 (−1,524)|
+|CAS two-selector|2|56,166,886 → 56,163,838 (−3,048)|
+|CAS two-selector with prior spend|2|56,166,903 → 56,163,855 (−3,048)|
+|Bindings forward|1|32,629,943 → 32,628,419 (−1,524)|
+|Bindings lifting|1|32,690,256 → 32,688,732 (−1,524)|
+
+Direct fibre-map encoding, publication and canonical comparison bypass `read_paths`. Their predicted Work deltas are zero. The following controls retain their exact and adjacent refusal boundaries.
+
+|Control|Old → predicted Work (delta)|
+|-------|----------------------------|
+|Encoding and order encoding|383,966 → 383,966 (0) and 443,883 → 443,883 (0)|
+|Publication and receiving comparison|519,630 → 519,630 (0) and 536,774 → 536,774 (0)|
+|Shared-root encoding|690,421 → 690,421 (0) and 696,819 → 696,819 (0)|
+|Shared-root publication|946,933 → 946,933 (0) and 984,308 → 984,308 (0)|
+|Leaf encoding and invertible comparison|369,973 → 369,973 (0) and 1,519,993 → 1,519,993 (0)|
+|External forward publication|894,367 → 894,367 (0) and 931,742 → 931,742 (0)|
+|External lifting publication|1,015,031 → 1,015,031 (0) and 1,017,245 → 1,017,245 (0)|
+|Fixture encoding|2,464,426 → 2,464,426 (0) and 2,537,885 → 2,537,885 (0)|
+|Fixture export|70,178 → 70,178 (0) and 70,760 → 70,760 (0)|
+
+Measure the four layouts and reconcile each prediction against exact cumulative Work and one-below refusal on the supported target before changing maintained figures. Each one-below Work limit moves by the corresponding signed delta. WitnessBytes, StagedPayloadBytes and OutputBytes ceilings and wire lengths have predicted delta 0. Check their exact and one-below boundaries. The missing cover handle refuses before path admission (delta 0). Exercise empty lists, steps without boxes, short frames, storage refusal before Work, Work refusal before reservation or boxing, malformed premises and incomplete pi fields. Confirm retained spend, rollback and retry, and compare enabled and disabled admission under (`req:nrz:work-observation-wire-decoder-evidence`). Keep diagnostic counts unpinned under (`rule:nrz:diagnostic-observation-no-pins`).
+
 ## Matrix numerical LC relations · `sec:nrz:work-observation-matrix-lc-relation`
 
 **Decision (Numerical LC relation debit ownership)** · `dec:nrz:work-observation-matrix-lc-relation-ownership`
