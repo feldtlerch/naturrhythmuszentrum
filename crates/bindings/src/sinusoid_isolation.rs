@@ -1,0 +1,384 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! Physical correspondence for finite event covers.
+use crate::{AdmissionError, Budget, LcWaveformBinding, Rational, SinusoidOrder, SinusoidRequest};
+use nrz_cas::enclosure::Interval;
+use nrz_cas::enclosure::sinusoid_isolation::{
+    Cell, Certificate, IsolationPlan, IsolationProposal, Predicate, Quantifier, Question, Window,
+};
+
+use nrz_cas::limits::BudgetKind;
+use nrz_cas::{Cas, Handle, Location};
+use std::rc::Rc;
+
+#[cfg(test)]
+mod tests;
+
+/// Ledger origin for physical reconstruction.
+const AT: Location = Location::new("physical sinusoid isolation");
+/// Refuse changed origins and ill-formed requests.
+const BAD: AdmissionError = AdmissionError::ValueMismatch;
+
+/// Independent physical inputs for an ordered covering question.
+#[derive(Debug)]
+pub struct SinusoidIsolationRequest<'a> {
+    /// Original waveform and first derivative.
+    pub first: &'a SinusoidRequest<'a>,
+    /// Independent second derivative of that waveform.
+    pub second: &'a SinusoidRequest<'a>,
+    /// Original parameter boxes in publication order.
+    pub cells: &'a [Cell],
+    /// Exact time faces and ownership.
+    pub window: Window,
+    /// Requested event class.
+    pub predicate: Predicate,
+    /// Scope of positive conclusions.
+    pub quantifier: Quantifier,
+    /// Maximum bracket width.
+    pub tau: Rational,
+    /// Export precision target.
+    pub epsilon: Rational,
+    /// Immutable source revisions in caller order.
+    pub versions: &'a [u64],
+}
+
+/// Local evidence for an independently reconstructed physical question.
+#[derive(Debug)]
+pub struct CheckedSinusoidIsolation<'a> {
+    /// Physical authority and original time domain.
+    request: &'a SinusoidIsolationRequest<'a>,
+    /// Ordered sum and its two derivatives.
+    expressions: [Handle; 3],
+    /// Registered local judgment.
+    evidence: Handle,
+}
+
+impl<'a> CheckedSinusoidIsolation<'a> {
+    /// Retain the whole proposal, including pending leaves on search exhaustion.
+    /// # Errors
+    /// Refuses invalid originals or failure during shared preparation.
+    pub fn propose(
+        request: &SinusoidIsolationRequest<'_>,
+        plan: IsolationPlan,
+        budget: &mut Budget,
+    ) -> Result<IsolationProposal, AdmissionError> {
+        request.run(
+            "propose",
+            size_of::<IsolationProposal>(),
+            budget,
+            |cas, q, b| Ok(cas.isolate_sinusoid(q, plan, b)?),
+        )
+    }
+
+    /// Write portable evidence while the caller keeps the original forest.
+    /// # Errors
+    /// Refuses invalid requests, malformed frames or insufficient resources.
+    pub fn encode(
+        request: &SinusoidIsolationRequest<'_>,
+        forest: &Certificate,
+        budget: &mut Budget,
+    ) -> Result<Vec<u8>, AdmissionError> {
+        request.run("encode", size_of::<Vec<u8>>(), budget, |cas, q, b| {
+            Ok(cas.encode_sinusoid_isolation(q, forest, b)?)
+        })
+    }
+
+    /// Independently check a portable forest in the receiving graph.
+    /// # Errors
+    /// Refuses changed questions, invalid evidence or insufficient resources.
+    pub fn replay(
+        request: &'a SinusoidIsolationRequest<'a>,
+        bytes: &[u8],
+        budget: &mut Budget,
+    ) -> Result<Self, AdmissionError> {
+        request.run("replay", size_of::<Self>(), budget, |cas, q, b| {
+            let evidence = cas.replay_sinusoid_isolation(q, bytes, b)?;
+            Ok(Self::checked(request, q, evidence))
+        })
+    }
+
+    /// Compare a local judgment to the original question and the entire forest.
+    /// # Errors
+    /// Refuses stale or foreign citations, mismatches and exhausted budgets.
+    pub fn attach(
+        request: &'a SinusoidIsolationRequest<'a>,
+        evidence: &Handle,
+        forest: &Certificate,
+        budget: &mut Budget,
+    ) -> Result<Self, AdmissionError> {
+        request.run("attach", size_of::<Self>(), budget, |cas, q, b| {
+            cas.sinusoid_isolation_claim(evidence, q, forest, b)?;
+            Ok(Self::checked(request, q, evidence.clone()))
+        })
+    }
+
+    /// All publication charges precede the evidence transaction.
+    fn checked(
+        request: &'a SinusoidIsolationRequest<'a>,
+        q: &Question<'_>,
+        evidence: Handle,
+    ) -> Self {
+        Self {
+            request,
+            expressions: [
+                q.first.source.clone(),
+                q.first.target.clone(),
+                q.second.clone(),
+            ],
+            evidence,
+        }
+    }
+
+    /// Authenticated physical request.
+    #[must_use]
+    pub const fn request(&self) -> &SinusoidIsolationRequest<'a> {
+        self.request
+    }
+
+    /// Original ordered sum.
+    #[must_use]
+    pub const fn source_expression(&self) -> &Handle {
+        &self.expressions[0]
+    }
+
+    /// Checked slope.
+    #[must_use]
+    pub const fn first_derivative_expression(&self) -> &Handle {
+        &self.expressions[1]
+    }
+
+    /// Checked curvature.
+    #[must_use]
+    pub const fn second_derivative_expression(&self) -> &Handle {
+        &self.expressions[2]
+    }
+
+    /// Graph-local covering judgment.
+    #[must_use]
+    pub const fn evidence(&self) -> &Handle {
+        &self.evidence
+    }
+}
+
+impl SinusoidIsolationRequest<'_> {
+    /// Preflight both inventories before either endpoint is admitted.
+    fn run<T>(
+        &self,
+        phase: &'static str,
+        output: usize,
+        budget: &mut Budget,
+        action: impl FnOnce(&mut Cas, &Question<'_>, &mut Budget) -> Result<T, AdmissionError>,
+    ) -> Result<T, AdmissionError> {
+        budget.with_work_phase("bindings.sinusoid_isolation", phase, |b| {
+            b.work(1, AT)?;
+            b.check(BudgetKind::OutputBytes, output as u64, AT)?;
+            self.origins(b)?;
+            self.scope(b)?;
+            let domain = self.first.owner.context();
+            let mut cas = domain.engine()?;
+            self.first.endpoints(&mut cas, b, |cas, first, b| {
+                self.second.endpoints(cas, b, |cas, second, b| {
+                    let question = Question {
+                        first: nrz_cas::enclosure::sinusoid_derivative::Question { ..*first },
+                        second: second.target,
+                        cells: self.cells,
+                        window: self.window.clone(),
+                        predicate: self.predicate,
+                        quantifier: self.quantifier,
+                        tau: self.tau.clone(),
+                        epsilon: self.epsilon.clone(),
+                        versions: self.versions,
+                    };
+                    action(cas, &question, b)
+                })
+            })
+        })
+    }
+
+    /// Preserve source identity across both independently declared targets.
+    fn origins(&self, b: &mut Budget) -> Result<(), AdmissionError> {
+        let (x, y) = (self.first, self.second);
+        // Five origin fields plus twelve scope units cover nine fields and four handle pairs.
+        b.work(5, AT)?;
+        if x.order != SinusoidOrder::First
+            || y.order != SinusoidOrder::Second
+            || !Rc::ptr_eq(x.owner, y.owner)
+            || !x.declaration.root().shares_allocation(y.declaration.root())
+        {
+            return Err(BAD);
+        }
+        x.check(b)?;
+        y.check(b)?;
+        let [.., left, _] = x.declaration.positions() else {
+            return Err(BAD);
+        };
+        let [.., right, _] = y.declaration.positions() else {
+            return Err(BAD);
+        };
+        if x.bindings.len() != y.bindings.len() {
+            return Err(BAD);
+        }
+        // One visit per paired row plus original key bytes under the isolation decision.
+        let rows = u64::try_from(x.bindings.len()).map_err(|_| AdmissionError::ResourceLimit)?;
+        let work = rows
+            .checked_add(LcWaveformBinding::key_bytes(x.bindings)?)
+            .ok_or(AdmissionError::ResourceLimit)?;
+        b.work(work, AT)?;
+        for (j, (a, c)) in x.bindings.iter().zip(y.bindings).enumerate() {
+            LcWaveformBinding::same_binding(a, c)?;
+            if x.position(j)? != y.position(j)? {
+                return Err(BAD);
+            }
+        }
+        let inputs = x.declaration.requested();
+        let other = y.declaration.requested();
+        if left != right || inputs.len() != other.len() {
+            return Err(BAD);
+        }
+        for (i, (a, c)) in inputs.iter().zip(other).enumerate() {
+            b.work(1, AT)?;
+            if i >= 4 && (i - 4) % 5 >= 3 {
+                continue;
+            }
+            if a.coordinates != c.coordinates || x.schedules[i].len() != y.schedules[i].len() {
+                return Err(BAD);
+            }
+            for (p, q) in x.schedules[i].iter().zip(y.schedules[i]) {
+                b.work(1, AT)?;
+                if p != q {
+                    return Err(BAD);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Bind each box to free original inputs, preserving order and multiplicity across cells.
+    fn scope(&self, b: &mut Budget) -> Result<(), AdmissionError> {
+        // Complete the fixed 5 + 12 tariff of dec:nrz:descriptor-binding-sinusoid-isolation.
+        b.work(12, AT)?;
+        if self.cells.is_empty() || self.versions.is_empty() {
+            return Err(BAD);
+        }
+        for n in [self.cells.len(), self.versions.len()] {
+            b.check(BudgetKind::MatrixEntries, n as u64, AT)?;
+        }
+        for r in [
+            &self.tau,
+            &self.epsilon,
+            &self.window.lower.a,
+            &self.window.lower.b,
+            &self.window.upper.a,
+            &self.window.upper.b,
+        ] {
+            r.check(b, AT)?;
+            let (n, d) = r.component_bits();
+            b.work(n.div_ceil(8) + d.div_ceil(8), AT)?;
+        }
+        if self.tau.is_negative()
+            || self.tau.is_zero()
+            || self.epsilon.is_negative()
+            || self.epsilon.is_zero()
+        {
+            return Err(BAD);
+        }
+        validate_window(&self.window, b)?;
+        let cas = self.first.owner.cas()?;
+        let time = &self.first.declaration.requested()[0].coordinates;
+        let header = cas.expression_header(time, b)?;
+        for cell in self.cells {
+            b.work(1, AT)?;
+            b.check(BudgetKind::MatrixEntries, cell.bounds.len() as u64, AT)?;
+            if cell.point.is_some() != (self.quantifier == Quantifier::Existential)
+                || cell
+                    .point
+                    .as_ref()
+                    .is_some_and(|p| p.len() != cell.bounds.len())
+            {
+                return Err(BAD);
+            }
+            for (i, bound) in cell.bounds.iter().enumerate() {
+                b.work(1 + i as u64, AT)?;
+                let h = &bound.coordinate;
+                if h == time
+                    || cell.bounds[..i].iter().any(|old| &old.coordinate == h)
+                    || cas.expression_header(h, b)? != header
+                {
+                    return Err(BAD);
+                }
+                let (nrz_cas::syntax::Operator::Free(key), _) = cas.expression(h, b)? else {
+                    return Err(BAD);
+                };
+                b.work(key.len() as u64, AT)?;
+                if !matches!(
+                    self.first.owner.declarations().get(key),
+                    Some(crate::Declaration::Input { .. })
+                ) {
+                    return Err(BAD);
+                }
+                if let Some(point) = &cell.point
+                    && !bound
+                        .interval
+                        .contains(&Interval::singleton(&point[i], b)?, b)?
+                {
+                    return Err(BAD);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Preflight orders exact faces before cas.admit builds endpoint syntax.
+fn validate_window(w: &Window, b: &mut Budget) -> Result<(), AdmissionError> {
+    if w.lower == w.upper {
+        return if w.owned == [true, true] {
+            Ok(())
+        } else {
+            Err(BAD)
+        };
+    }
+    let a = w.upper.a.sub(&w.lower.a, b)?;
+    let delta = w.upper.b.sub(&w.lower.b, b)?;
+    if delta.is_zero() {
+        return if a.is_negative() { Err(BAD) } else { Ok(()) };
+    }
+    let mut powers = [
+        Rational::from_ratio(16, 5, b)?,
+        Rational::from_ratio(-4, 239, b)?,
+    ];
+    let factors = [
+        Rational::from_ratio(-1, 25, b)?,
+        Rational::from_ratio(-1, 57_121, b)?,
+    ];
+    let mut sum = Rational::zero();
+    for index in 0..=u32::MAX {
+        b.work(1, AT)?;
+        let odd = Rational::from_ratio(2 * i64::from(index) + 1, 1, b)?;
+        let mut next = sum.clone();
+        let mut error = Rational::zero();
+        for (power, factor) in powers.iter_mut().zip(&factors) {
+            let term = power.div(&odd, b)?;
+            next = next.add(&term, b)?;
+            error = error.add(
+                &if term.is_negative() {
+                    term.negated(b)?
+                } else {
+                    term
+                },
+                b,
+            )?;
+            *power = power.mul(factor, b)?;
+        }
+        let center = a.add(&delta.mul(&sum, b)?, b)?;
+        let radius = error.mul(&delta, b)?;
+        if center.sub(&radius, b)?.is_negative() == center.add(&radius, b)?.is_negative() {
+            return if center.is_negative() {
+                Err(BAD)
+            } else {
+                Ok(())
+            };
+        }
+        sum = next;
+    }
+    Err(AdmissionError::ResourceLimit)
+}

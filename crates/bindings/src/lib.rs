@@ -77,8 +77,10 @@ mod original;
 mod pairing;
 mod phase_correspondence;
 mod sinusoid_derivative;
+mod sinusoid_isolation;
 pub use nrz_cas::enclosure::sinusoid_derivative::Order as SinusoidOrder;
 pub use sinusoid_derivative::{CheckedSinusoidDerivative, SinusoidRequest};
+pub use sinusoid_isolation::{CheckedSinusoidIsolation, SinusoidIsolationRequest};
 pub mod readings;
 mod registry;
 #[expect(

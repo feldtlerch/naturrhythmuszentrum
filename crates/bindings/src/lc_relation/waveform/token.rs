@@ -140,7 +140,7 @@ impl LcWaveformDeclarationToken {
             .bindings
             .binary_search_by_key(&expected.occurrence, |row| row.occurrence)
             .map_err(|_| AdmissionError::ValueMismatch)?;
-        same_binding(&self.0.bindings[index], expected)
+        LcWaveformBinding::same_binding(&self.0.bindings[index], expected)
     }
 
     /// Share the immutable owner through a funded retention/release edge.
@@ -186,35 +186,34 @@ fn compare(
         .try_fold(1_u64, |sum, count| {
             sum.checked_add(u64::try_from(count).ok()?)
         })
-        .and_then(|sum| sum.checked_add(super::key_bytes(expected).ok()?))
+        .and_then(|sum| sum.checked_add(LcWaveformBinding::key_bytes(expected).ok()?))
         .ok_or(AdmissionError::ResourceLimit)?;
     budget.work(work, AT)?;
     if original.bindings.len() != expected.len() {
         return Err(AdmissionError::ValueMismatch);
     }
     for (retained, offered) in original.bindings.iter().zip(expected) {
-        same_binding(retained, offered)?;
+        LcWaveformBinding::same_binding(retained, offered)?;
     }
     Ok(())
 }
 
-/// Compare all physical and exact symbol edges without numerical-value matching.
-fn same_binding(
-    retained: &LcWaveformBinding,
-    expected: &LcWaveformBinding,
-) -> Result<(), AdmissionError> {
-    let identity = retained.occurrence == expected.occurrence
-        && retained.selection == expected.selection
-        && retained.snapshot == expected.snapshot
-        && retained.original_key == expected.original_key
-        && retained.conversion == expected.conversion;
-    if !identity || retained.symbols.value() != expected.symbols.value() {
-        return Err(AdmissionError::ValueMismatch);
+impl LcWaveformBinding {
+    /// Compare all physical and exact symbol edges without numerical-value matching.
+    pub(crate) fn same_binding(retained: &Self, expected: &Self) -> Result<(), AdmissionError> {
+        let identity = retained.occurrence == expected.occurrence
+            && retained.selection == expected.selection
+            && retained.snapshot == expected.snapshot
+            && retained.original_key == expected.original_key
+            && retained.conversion == expected.conversion;
+        if !identity || retained.symbols.value() != expected.symbols.value() {
+            return Err(AdmissionError::ValueMismatch);
+        }
+        if retained.symbols.bound() != expected.symbols.bound()
+            || retained.symbols.error() != expected.symbols.error()
+        {
+            return Err(AdmissionError::CompanionMismatch);
+        }
+        Ok(())
     }
-    if retained.symbols.bound() != expected.symbols.bound()
-        || retained.symbols.error() != expected.symbols.error()
-    {
-        return Err(AdmissionError::CompanionMismatch);
-    }
-    Ok(())
 }

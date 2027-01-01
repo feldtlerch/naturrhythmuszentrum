@@ -373,7 +373,7 @@ impl LcWaveformDeclaration {
             .checked_mul(4)
             .and_then(|n| n.checked_add(1))
             .ok_or(AdmissionError::ResourceLimit)?;
-        let copied_key_bytes = key_bytes(bindings)?;
+        let copied_key_bytes = LcWaveformBinding::key_bytes(bindings)?;
         let requested_work = u64::try_from(requested.len())
             .map_err(|_| AdmissionError::ResourceLimit)?
             .checked_mul(3)
@@ -511,15 +511,17 @@ fn inventory_bytes(
         .ok_or(AdmissionError::ResourceLimit)
 }
 
-/// Copied original declaration key bytes, retained separately from inline rows.
-fn key_bytes(bindings: &[LcWaveformBinding]) -> Result<u64, AdmissionError> {
-    bindings
-        .iter()
-        .try_fold(0_u64, |sum, row| {
-            let bytes = row.original_key.as_ref().map_or(0, String::len);
-            sum.checked_add(u64::try_from(bytes).ok()?)
-        })
-        .ok_or(AdmissionError::ResourceLimit)
+impl LcWaveformBinding {
+    /// Copied original declaration key bytes, retained separately from inline rows.
+    pub(crate) fn key_bytes(bindings: &[Self]) -> Result<u64, AdmissionError> {
+        bindings
+            .iter()
+            .try_fold(0_u64, |sum, row| {
+                let bytes = row.original_key.as_ref().map_or(0, String::len);
+                sum.checked_add(u64::try_from(bytes).ok()?)
+            })
+            .ok_or(AdmissionError::ResourceLimit)
+    }
 }
 
 /// Validate explicit coordinate and root occurrence maps before owner publication.

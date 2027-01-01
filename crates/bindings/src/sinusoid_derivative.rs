@@ -187,6 +187,17 @@ impl SinusoidRequest<'_> {
         self.check(budget)?;
         let domain = self.owner.context();
         let mut cas = domain.engine()?;
+        self.endpoints(&mut cas, budget, action)
+    }
+
+    /// Build ordered sums after the caller validates both physical origins.
+    pub(crate) fn endpoints<T>(
+        &self,
+        cas: &mut Cas,
+        budget: &mut Budget,
+        action: impl FnOnce(&mut Cas, &Question<'_>, &mut Budget) -> Result<T, AdmissionError>,
+    ) -> Result<T, AdmissionError> {
+        let domain = self.owner.context();
         let expressions = self.declaration.requested();
         let count = (expressions.len() - 4) / 5;
         budget.with_retained_payload(
@@ -247,13 +258,13 @@ impl SinusoidRequest<'_> {
                     target: &target,
                     order: self.order,
                 };
-                action(&mut cas, &q, budget)
+                action(cas, &q, budget)
             },
         )
     }
 
     /// Require independent physical authority even for a zero coefficient.
-    fn check(&self, budget: &mut Budget) -> Result<(), AdmissionError> {
+    pub(crate) fn check(&self, budget: &mut Budget) -> Result<(), AdmissionError> {
         budget.work(1, AT)?;
         let requested = self.declaration.requested();
         for count in [requested.len(), self.bindings.len()] {
@@ -344,7 +355,10 @@ impl SinusoidRequest<'_> {
     }
 
     /// Resolve a checked binding occurrence to its actual physical position.
-    fn position(&self, index: usize) -> Result<&crate::LcWaveformPosition, AdmissionError> {
+    pub(crate) fn position(
+        &self,
+        index: usize,
+    ) -> Result<&crate::LcWaveformPosition, AdmissionError> {
         let row = self.bindings.get(index).ok_or(BAD)?;
         let occurrence = self
             .declaration

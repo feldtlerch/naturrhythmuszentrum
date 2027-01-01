@@ -1,0 +1,39 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! Physical endpoint ownership.
+use super::*;
+use nrz_cas::enclosure::sinusoid_isolation::Face;
+
+/// ´test:unit:sinusoid-isolation-positions´
+#[test]
+fn sinusoid_isolation_positions() -> Result<(), AdmissionError> {
+    let mut budget = Budget::new(crate::Limits::default())?;
+    let face = Face {
+        a: Rational::zero(),
+        b: Rational::one(),
+    };
+    let mut window = Window {
+        lower: face.clone(),
+        upper: face,
+        owned: [true, true],
+    };
+    validate_window(&window, &mut budget)?;
+    window.owned[1] = false;
+    assert!(validate_window(&window, &mut budget).is_err());
+    window.upper.a = Rational::one();
+    validate_window(&window, &mut budget)?;
+    window.upper.b = Rational::zero();
+    assert!(validate_window(&window, &mut budget).is_err());
+    window.lower.a = Rational::zero();
+    window.lower.b = Rational::zero();
+    window.upper.a = Rational::zero();
+    window.upper.b = Rational::from_ratio(2, 1, &mut budget)?;
+    validate_window(&window, &mut budget)?;
+    window.lower.b = Rational::one();
+    window.upper.b = Rational::zero();
+    window.upper.a = Rational::from_ratio(4, 1, &mut budget)?;
+    window.owned = [true, true];
+    validate_window(&window, &mut budget)?;
+    window.upper.a = Rational::from_ratio(3, 1, &mut budget)?;
+    assert!(validate_window(&window, &mut budget).is_err());
+    Ok(())
+}
