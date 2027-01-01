@@ -14,8 +14,8 @@ use nrz_cas::{FaultKind, InvalidCode};
 fn case_policy_preserves_native_manifest() {
     let policy = nrz_cas::request::SearchPolicy::default();
     assert_eq!(policy.costs.key(), "logical");
-    assert_eq!(policy.costs.version(), 30);
-    assert_eq!(nrz_cas::proof::PRIMITIVES.len(), 118);
+    assert_eq!(policy.costs.version(), 31);
+    assert_eq!(nrz_cas::proof::PRIMITIVES.len(), 124);
     let cases: Vec<_> = policy
         .costs
         .rules()

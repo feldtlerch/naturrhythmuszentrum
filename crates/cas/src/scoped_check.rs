@@ -133,10 +133,15 @@ fn chain_sources(
     else {
         return Err(invalid());
     };
-    if premises.len() != ScalarPremise::CHAIN.len() {
+    let logarithm = draft.rule == Primitive::DifferentiateLog;
+    if premises.len() != ScalarPremise::CHAIN.len() + usize::from(logarithm) {
         return Err(invalid());
     }
-    let subject = crate::trig::defined::operand(cas, function, budget)?;
+    let subject = crate::exp_log::operand(cas, function, budget)?;
+    if logarithm {
+        let sign = premises.last().ok_or_else(invalid)?;
+        crate::exp_log::defined::positive(cas, draft, sign, &subject, budget)?;
+    }
     for (role, source) in ScalarPremise::CHAIN.into_iter().zip(premises) {
         crate::proof_view::semantic_premise(
             cas,
@@ -178,8 +183,10 @@ fn scalar(
             }
         }
     }
-    if draft.rule.trig_chain() {
+    if draft.rule.unary_chain() {
         chain_sources(cas, draft, premises, budget)?;
+        // The native sign projection is checked above and merged below.
+        step.premises.truncate(3);
     }
     let mut earlier = Vec::new();
     earlier
@@ -189,9 +196,12 @@ fn scalar(
         if previous.judgment.context != draft.context {
             return Err(invalid());
         }
+        if draft.rule == Primitive::DifferentiateLog && index == 3 {
+            continue;
+        }
         // A native domain fact has no scalar endpoints. The checked regularity
         // source independently entails the same guard for scalar replay.
-        let previous = if draft.rule.trig_chain()
+        let previous = if draft.rule.unary_chain()
             && index == 0
             && !matches!(previous.judgment.statement, Statement::DerivativeOn { .. })
         {
@@ -270,7 +280,9 @@ fn rule_conditions(
         Primitive::DefinedTotal => {
             crate::defined_total::check(cas, draft, premises, budget, defined_total_owner)?
         }
-        Primitive::TrigDefined => crate::trig::defined::check(cas, draft, premises, budget)?,
+        Primitive::ExpDefined | Primitive::LogDefined | Primitive::TrigDefined => {
+            crate::trig::defined::check(cas, draft, premises, budget)?
+        }
         Primitive::TrigJoint => crate::trig::joint::check(cas, draft, premises, budget)?,
         Primitive::TrigSupport => crate::trig::support::check(cas, draft, premises, budget)?,
         Primitive::TrigPhaseArgument => {

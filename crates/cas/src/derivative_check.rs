@@ -102,7 +102,7 @@ pub(crate) fn variable(
 }
 
 /// Match the original Real argument before checking either ordered product.
-fn trig_chain(
+fn unary_chain(
     state: &State,
     step: &ProofStep,
     earlier: &[CheckedStep],
@@ -137,6 +137,17 @@ fn trig_chain(
         }
     }
     let (factor, child) = binary_in(state, right, &Operator::Mul, budget)?;
+    if crate::exp_log::law(&term.operator).is_some() {
+        return Ok(Some(child) == output
+            && crate::exp_log::factor_matches(
+                state,
+                step.primitive,
+                left,
+                *operand,
+                factor,
+                budget,
+            )?);
+    }
     let argument = match (step.primitive, &term.operator) {
         (Primitive::DifferentiateSin, Operator::Sine) => {
             unary_in(state, factor, &Operator::Cosine, budget)?
@@ -171,8 +182,8 @@ pub(crate) fn check(
     if !cas.state.expression(left, budget)?.scope.is_empty() {
         return Err(mismatch());
     }
-    let valid = if step.primitive.trig_chain() {
-        trig_chain(&cas.state, step, earlier, left, right, budget)?
+    let valid = if step.primitive.unary_chain() {
+        unary_chain(&cas.state, step, earlier, left, right, budget)?
     } else if step.primitive == Primitive::DerivativeTransport {
         if step.premises.len() != 2 {
             return Err(mismatch());

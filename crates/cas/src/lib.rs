@@ -459,6 +459,7 @@ mod region;
     reason = "the scoped dispatcher shares the structural checker"
 )]
 mod defined_total;
+mod exp_log;
 #[expect(
     clippy::redundant_pub_crate,
     reason = "scoped key helpers remain private implementation"
