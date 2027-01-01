@@ -62,7 +62,7 @@ impl Input<'_, '_> {
             .and_then(|n| self.retained.checked_add(n))
             .ok_or_else(|| Fault::capacity(BudgetKind::StagedPayloadBytes, AT))?;
         self.budget
-            .check(BudgetKind::OutputBytes, self.retained, AT)
+            .check(BudgetKind::StagedPayloadBytes, self.retained, AT)
     }
 
     /// Check the count and payload independently before the first reservation.
@@ -307,6 +307,6 @@ pub(super) fn read(
         nodes,
         complete,
     };
-    wire::compare(cas, q, &forest, bytes, b)?;
+    b.with_retained_payload(retained, AT, |b| wire::compare(cas, q, &forest, bytes, b))?;
     Ok((forest, retained))
 }

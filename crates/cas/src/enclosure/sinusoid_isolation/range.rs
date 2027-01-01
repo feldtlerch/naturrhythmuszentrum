@@ -133,20 +133,40 @@ impl Scope<'_> {
         recipe: &FiniteSumRecipe,
         b: &mut Budget,
     ) -> Result<i8, Fault> {
+        let mut sums = [if order == 0 {
+            recipe.claimed.clone()
+        } else {
+            scalar(0, b)?
+        }];
+        self.evaluate(time, order, &mut sums, &recipe.reductions, b)?;
+        let [sum] = sums;
+        if !recipe.claimed.contains(&sum, b)? {
+            return Err(invalid());
+        }
+        sign(&recipe.claimed, b)
+    }
+
+    /// Share the same phase enclosure across consecutive derivative orders.
+    pub(super) fn evaluate(
+        &self,
+        time: &Interval,
+        order: u8,
+        sums: &mut [Interval],
+        reductions: &[Reduction],
+        b: &mut Budget,
+    ) -> Result<(), Fault> {
         let [epoch, offset, level, modes @ ..] = self.values else {
             return Err(invalid());
         };
         let delta = time.sub(epoch, GRID, b)?;
-        let mut sum = if order == 0 {
-            offset.sub(level, GRID, b)?
-        } else {
-            scalar(0, b)?
-        };
+        if order == 0 {
+            *sums.first_mut().ok_or_else(invalid)? = offset.sub(level, GRID, b)?;
+        }
         let (chunks, extra) = modes.as_chunks::<3>();
-        if chunks.len() != recipe.reductions.len() || !extra.is_empty() {
+        if chunks.len() != reductions.len() || !extra.is_empty() {
             return Err(invalid());
         }
-        for (row, reduction) in chunks.iter().zip(&recipe.reductions) {
+        for (row, reduction) in chunks.iter().zip(reductions) {
             b.work(4, AT)?;
             let [frequency, cosine, sine] = row;
             let (cosine_bound, sine_bound) =
@@ -159,20 +179,28 @@ impl Scope<'_> {
                     minus(&frequency.mul(&x, GRID, b)?, b)?,
                 );
             }
-            sum = sum.add(&x.mul(&cosine_bound, GRID, b)?, GRID, b)?;
-            sum = sum.add(&y.mul(&sine_bound, GRID, b)?, GRID, b)?;
+            for (index, sum) in sums.iter_mut().enumerate() {
+                if index > 0 {
+                    (x, y) = (
+                        frequency.mul(&y, GRID, b)?,
+                        minus(&frequency.mul(&x, GRID, b)?, b)?,
+                    );
+                }
+                *sum = sum.add(&x.mul(&cosine_bound, GRID, b)?, GRID, b)?;
+                *sum = sum.add(&y.mul(&sine_bound, GRID, b)?, GRID, b)?;
+            }
         }
-        if !recipe.claimed.contains(&sum, b)? {
-            return Err(invalid());
-        }
-        Ok(
-            if recipe.claimed.lower().compare(&Rational::zero(), b)? == Ordering::Greater {
-                1
-            } else if recipe.claimed.upper().is_negative() {
-                -1
-            } else {
-                0
-            },
-        )
+        Ok(())
+    }
+}
+
+/// Strict separation only.
+pub(super) fn sign(bound: &Interval, b: &mut Budget) -> Result<i8, Fault> {
+    if bound.lower().compare(&Rational::zero(), b)? == Ordering::Greater {
+        Ok(1)
+    } else if bound.upper().is_negative() {
+        Ok(-1)
+    } else {
+        Ok(0)
     }
 }

@@ -9,6 +9,682 @@ use crate::enclosure::sinusoid_derivative::Mode;
 use crate::testing::common::{TestResult, default_budget};
 use crate::testing::half_pi::{prepared, term};
 
+/// ´test:unit:sinusoid-isolation-period´
+#[test]
+fn sinusoid_isolation_period() -> TestResult {
+    for signal in [
+        Signal::Pair,
+        Signal::Inflection,
+        Signal::Cancellation,
+        Signal::Zero,
+        Signal::Single,
+    ] {
+        exercise(signal)?;
+    }
+    Ok(())
+}
+
+/// Coefficient families with independently known event counts.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Signal {
+    /// Unit cosine pair.
+    Pair,
+    /// Two sine terms with cubic vanishing at pi.
+    Inflection,
+    /// Equal frequencies with opposite weights.
+    Cancellation,
+    /// Both rates and weights zero.
+    Zero,
+    /// One active cosine and one zero term.
+    Single,
+}
+
+/// Verify unresolved multiplicities and a forged contact against the same source.
+fn degenerate(
+    cas: &mut Cas,
+    q: &mut Question<'_>,
+    c: &Certificate,
+    signal: Signal,
+    b: &mut Budget,
+) -> TestResult {
+    let center = Face {
+        a: Rational::zero(),
+        b: Rational::one(),
+    };
+    q.window = Window {
+        lower: Face {
+            a: value("-1/8")?,
+            b: Rational::one(),
+        },
+        upper: Face {
+            a: value("1/8")?,
+            b: Rational::one(),
+        },
+        owned: [true, false],
+    };
+    q.predicate = Predicate::Touch;
+    let mut plan = bounded(q, c)?;
+    if signal == Signal::Inflection {
+        plan.nodes = 3;
+        plan.depth = 1;
+        plan.anchor_limit = 1;
+        plan.anchors.push(super::SuppliedAnchor {
+            face: center.clone(),
+            equality: super::anchors::prove(cas, q, &center, 0, 2, b)?,
+            stationary: Some(super::anchors::prove(cas, q, &center, 1, 2, b)?),
+            neighborhood: Some(q.window.clone()),
+        });
+    }
+    let mut partial = cas.isolate_sinusoid(q, plan, b)?.certificate;
+    assert!(!partial.complete);
+    for node in &partial.nodes {
+        if let Status::Terminal(leaf) = &node.status {
+            assert!(matches!(leaf.as_ref(), Leaf::Unresolved(1, Some(_))));
+        }
+    }
+    let wire = cas.encode_sinusoid_isolation(q, &partial, b)?;
+    cas.replay_sinusoid_isolation(q, &wire, b)?;
+    if signal == Signal::Inflection {
+        let equality = super::anchors::prove(cas, q, &center, 0, 2, b)?;
+        let stationary = super::anchors::prove(cas, q, &center, 1, 2, b)?;
+        partial.nodes[2].status = Status::Terminal(Box::new(Leaf::Endpoint(
+            false,
+            equality,
+            super::Anchor::Quadratic(q.window.clone(), stationary),
+            recipe([2, 4], "-6", "-1")?,
+            Disposition::Emit,
+        )));
+        let forged = cas.encode_sinusoid_isolation(q, &partial, b)?;
+        mismatch(cas.replay_sinusoid_isolation(q, &forged, b));
+    }
+    Ok(())
+}
+
+/// Check exact face ownership and a strict stationary point without subdivision.
+fn single(cas: &mut Cas, q: &mut Question<'_>, c: &Certificate, b: &mut Budget) -> TestResult {
+    q.window = Window {
+        lower: face("-1/32")?,
+        upper: face("1/32")?,
+        owned: [true, true],
+    };
+    for predicate in [Predicate::Maximum, Predicate::Minimum] {
+        q.predicate = predicate;
+        let forest = cas.isolate_sinusoid(q, bounded(q, c)?, b)?.certificate;
+        assert!(forest.complete);
+        let Status::Terminal(item) = &forest.nodes[0].status else {
+            return Err("expected extremum".into());
+        };
+        assert!(
+            matches!(item.as_ref(),Leaf::Isolated(_, action) if (*action == Disposition::Emit) == (predicate == Predicate::Maximum))
+        );
+        let wire = cas.encode_sinusoid_isolation(q, &forest, b)?;
+        cas.replay_sinusoid_isolation(q, &wire, b)?;
+    }
+    let half = Face {
+        a: Rational::zero(),
+        b: value("1/2")?,
+    };
+    q.predicate = Predicate::Falling;
+    q.window.lower = half.clone();
+    q.window.upper = Face {
+        a: value("1/16")?,
+        b: value("1/2")?,
+    };
+    let equality = super::anchors::prove(cas, q, &half, 0, 1, b)?;
+    let mut interior = bounded(q, c)?;
+    interior.depth = 1;
+    interior.nodes = 3;
+    interior.anchor_limit = 1;
+    interior.anchors.push(super::SuppliedAnchor {
+        face: half.clone(),
+        equality: equality.clone(),
+        stationary: None,
+        neighborhood: None,
+    });
+    let original = interior.admission(q, b)?;
+    let initial = interior.anchors[0].equality.capacity();
+    interior.anchors[0].equality.reserve_exact(4096);
+    let additional = interior.anchors[0].equality.capacity() - initial;
+    assert_eq!(
+        interior.admission(q, b)?,
+        original + u64::try_from(additional)?
+    );
+    q.window.lower.a = value("-1/32")?;
+    let settled = cas.isolate_sinusoid(q, interior, b)?.certificate;
+    assert!(settled.complete);
+    assert_eq!(settled.nodes.len(), 1);
+    q.window.lower = half.clone();
+    for (owned, wider, settled) in [
+        (true, false, false),
+        (true, true, true),
+        (false, false, true),
+    ] {
+        q.window.owned[0] = owned;
+        let mut plan = bounded(q, c)?;
+        let mut region = q.window.clone();
+        region.lower.a = value("-1/16")?;
+        region.upper.a = value("1/32")?;
+        plan.anchor_limit = 1;
+        plan.anchors.push(super::SuppliedAnchor {
+            face: half.clone(),
+            equality: equality.clone(),
+            stationary: None,
+            neighborhood: wider.then_some(region),
+        });
+        let result = cas.isolate_sinusoid(q, plan, b)?.certificate;
+        assert_eq!(result.complete, settled);
+        if settled {
+            let Status::Terminal(item) = &result.nodes[0].status else {
+                return Err("missing face".into());
+            };
+            let expected = if owned {
+                Disposition::Emit
+            } else {
+                Disposition::Excluded
+            };
+            assert!(
+                matches!(item.as_ref(), Leaf::Endpoint(false, _, super::Anchor::Simple(_), _, disposition) if *disposition == expected)
+            );
+        }
+        let wire = cas.encode_sinusoid_isolation(q, &result, b)?;
+        cas.replay_sinusoid_isolation(q, &wire, b)?;
+    }
+    Ok(())
+}
+
+/// Use one original graph for proposal and authentication.
+fn exercise(signal: Signal) -> TestResult {
+    use crate::test_api::Reference;
+    use crate::test_api::domain::ContextDraft;
+    use crate::test_api::syntax::Draft;
+    let fixture = prepared("0", "0", true, false)?;
+    let mut cas = fixture.cas;
+    cas.limits.work = 1_000_000_000;
+    cas.limits.arithmetic_steps = 1_000_000_000;
+    cas.limits.condition_steps = 10_000_000;
+    let first = signal_terms(signal, &mut cas, &fixture.header, Order::First)?;
+    let second = signal_terms(signal, &mut cas, &fixture.header, Order::Second)?;
+    let cells = [Cell {
+        bounds: Vec::new(),
+        point: None,
+    }];
+    let context = cas
+        .admit(
+            &[Draft::Context(ContextDraft::Root {
+                header: Reference::Existing(fixture.header.clone()),
+                admissible: Reference::Existing(fixture.domain.clone()),
+                assumptions: Vec::new(),
+            })],
+            &mut default_budget()?,
+        )?
+        .pop()
+        .ok_or("missing root")?;
+    let mut q = Question {
+        first: Derivative {
+            context: &context,
+            time: &first.time,
+            epoch: &first.zero,
+            offset: &first.zero,
+            level: &first.zero,
+            modes: &first.modes,
+            source: &first.source,
+            target: &first.target,
+            order: Order::First,
+        },
+        second: &second.target,
+        cells: &cells,
+        window: crossing(false)?,
+        predicate: Predicate::Falling,
+        quantifier: Quantifier::PerFibre,
+        tau: value("1/8")?,
+        epsilon: value("1/1000")?,
+        versions: &[1, 1],
+    };
+    let mut budget = Budget::new(cas.limits.clone())?;
+    let forest = Certificate {
+        pi: pi()?,
+        derivatives: [
+            cas.prove_sinusoid_derivative(&q.first, &mut budget)?,
+            cas.prove_sinusoid_derivative(
+                &Derivative {
+                    order: Order::Second,
+                    target: q.second,
+                    ..q.first
+                },
+                &mut budget,
+            )?,
+        ],
+        parameters: vec![(0..9).map(|_| ValueEvidence::Literal).collect()],
+        nodes: Vec::new(),
+        complete: false,
+    };
+    match signal {
+        Signal::Pair => {
+            proposal_limits(&mut cas, &q, &forest)?;
+            period(&mut cas, &mut q, &forest, &mut budget)
+        }
+        Signal::Single => single(&mut cas, &mut q, &forest, &mut budget),
+        _ => degenerate(&mut cas, &mut q, &forest, signal, &mut budget),
+    }
+}
+
+/// Exercise whole-period subdivision with externally constructed substitutions.
+fn period(cas: &mut Cas, q: &mut Question<'_>, c: &Certificate, b: &mut Budget) -> TestResult {
+    use super::{IsolationPlan, SuppliedAnchor, anchors};
+    let center = Face {
+        a: Rational::zero(),
+        b: Rational::one(),
+    };
+    q.window = Window {
+        lower: face("0")?,
+        upper: Face {
+            a: Rational::zero(),
+            b: value("2")?,
+        },
+        owned: [true, false],
+    };
+    q.tau = value("1/32")?;
+    q.predicate = Predicate::Level;
+    let zero = anchors::prove(cas, q, &center, 0, 2, b)?;
+    let stationary = anchors::prove(cas, q, &center, 1, 2, b)?;
+    let neighborhood = Window {
+        lower: Face {
+            a: value("-1/4")?,
+            b: Rational::one(),
+        },
+        upper: Face {
+            a: value("1/4")?,
+            b: Rational::one(),
+        },
+        owned: [true, true],
+    };
+    let plan = |include: bool| -> TestResult<IsolationPlan> {
+        let bound = value("1/1000")?;
+        Ok(IsolationPlan {
+            nodes: 127,
+            depth: 9,
+            attempts: 1,
+            anchor_limit: 1,
+            evidence: 128,
+            anchors: if include {
+                vec![SuppliedAnchor {
+                    face: center.clone(),
+                    equality: zero.clone(),
+                    stationary: Some(stationary.clone()),
+                    neighborhood: Some(neighborhood.clone()),
+                }]
+            } else {
+                Vec::new()
+            },
+            pi: pi()?,
+            schedule: vec![SincosTaylorClaim {
+                degree: 2,
+                radius: value("99/100")?,
+                sine_tail: bound,
+                cosine_tail: value("1/500")?,
+            }],
+            derivatives: c.derivatives.clone(),
+            parameters: vec![(0..9).map(|_| ValueEvidence::Literal).collect()],
+        })
+    };
+    for predicate in [
+        Predicate::Level,
+        Predicate::Falling,
+        Predicate::Rising,
+        Predicate::Touch,
+    ] {
+        q.predicate = predicate;
+        let mut limits = cas.limits.clone();
+        limits.work = 180_000_000;
+        let mut ledger = Budget::new(limits)?;
+        ledger.work(17, AT)?;
+        let mut configured = plan(true)?;
+        configured.anchor_limit = 2;
+        configured.anchors.insert(
+            0,
+            SuppliedAnchor {
+                face: center.clone(),
+                equality: zero.clone(),
+                stationary: None,
+                neighborhood: None,
+            },
+        );
+        let result = cas
+            .isolate_sinusoid(q, configured, &mut ledger)?
+            .certificate;
+
+        let wire = cas.encode_sinusoid_isolation(q, &result, &mut ledger)?;
+        let handle = cas.replay_sinusoid_isolation(q, &wire, &mut ledger)?;
+        let checked = cas.sinusoid_isolation_claim(&handle, q, &result, &mut ledger)?;
+        assert!(checked.forest().complete);
+        assert!(matches!(&result.nodes[0].status, Status::Split(z, _) if z == &center));
+        verify_period(&result, predicate, &mut ledger)?;
+        assert!(ledger.usage().work < ledger.limits().work);
+    }
+    let mut ledger = Budget::new(cas.limits.clone())?;
+    planned_stops(cas, q, plan, &mut ledger)?;
+    let partial = cas
+        .isolate_sinusoid(q, plan(false)?, &mut ledger)?
+        .certificate;
+    assert!(!partial.complete);
+    pending_contact(&partial, &center, &mut ledger)?;
+    let bytes = cas.encode_sinusoid_isolation(q, &partial, &mut ledger)?;
+    cas.replay_sinusoid_isolation(q, &bytes, &mut ledger)?;
+    interrupted_period(cas, q, plan(true)?)
+}
+
+/// Authenticate a proper subdivision after shared publication and a numerical stop.
+fn interrupted_period(cas: &mut Cas, q: &Question<'_>, plan: super::IsolationPlan) -> TestResult {
+    let mut limits = cas.limits.clone();
+    limits.work = 55_000_000;
+    let mut short = Budget::new(limits)?;
+    let result = cas.isolate_sinusoid(q, plan, &mut short)?;
+    limited::<()>(
+        Err(result.exhausted.ok_or("missing stop")?),
+        super::BudgetKind::Work,
+    );
+    assert!(!result.certificate.complete);
+    assert!(matches!(
+        result.certificate.nodes[0].status,
+        Status::Split(..)
+    ));
+    // The full requests and their partial sibling coexist in this store.
+    cas.limits.output_bytes = 2_097_152;
+    let mut fresh = Budget::new(cas.limits.clone())?;
+    let frame = cas.encode_sinusoid_isolation(q, &result.certificate, &mut fresh)?;
+    cas.replay_sinusoid_isolation(q, &frame, &mut fresh)?;
+    Ok(())
+}
+
+/// Each planned stop preserves the unsplit owner.
+fn planned_stops(
+    cas: &mut Cas,
+    q: &Question<'_>,
+    plan: impl Fn(bool) -> TestResult<super::IsolationPlan>,
+    ledger: &mut Budget,
+) -> TestResult {
+    for choice in 0..3 {
+        let mut limit = plan(false)?;
+        match choice {
+            0 => limit.nodes = 1,
+            1 => limit.depth = 0,
+            _ => {
+                limit.attempts = 0;
+                limit.schedule.clear();
+            }
+        }
+        let stopped = cas.isolate_sinusoid(q, limit, ledger)?.certificate;
+        assert!(!stopped.complete);
+        assert_eq!(stopped.nodes.len(), 1);
+        assert_eq!(stopped.nodes[0].window, q.window);
+        let wire = cas.encode_sinusoid_isolation(q, &stopped, ledger)?;
+        cas.replay_sinusoid_isolation(q, &wire, ledger)?;
+    }
+    Ok(())
+}
+
+/// Locate the exact omitted contact in the pending complement.
+fn pending_contact(partial: &Certificate, center: &Face, ledger: &mut Budget) -> TestResult {
+    let bounds = pi()?;
+    let circle = Interval::new(bounds.lower, bounds.upper, ledger)?;
+    for node in &partial.nodes {
+        if let Status::Terminal(leaf) = &node.status
+            && matches!(leaf.as_ref(), Leaf::Unresolved(..))
+            && !super::checker::before(center, &node.window.lower, &circle, ledger)?
+            && !super::checker::before(&node.window.upper, center, &circle, ledger)?
+        {
+            return Ok(());
+        }
+    }
+    Err("lost contact".into())
+}
+
+/// Use a single unresolved controller stop to isolate admission from refinement.
+fn bounded(q: &Question<'_>, c: &Certificate) -> TestResult<super::IsolationPlan> {
+    Ok(super::IsolationPlan {
+        nodes: q.cells.len(),
+        depth: 0,
+        attempts: 1,
+        anchor_limit: 0,
+        evidence: 3,
+        anchors: Vec::new(),
+        pi: pi()?,
+        schedule: vec![SincosTaylorClaim {
+            degree: 4,
+            radius: value("9/10")?,
+            sine_tail: value("1/1000000")?,
+            cosine_tail: value("1/1000000")?,
+        }],
+        derivatives: c.derivatives.clone(),
+        parameters: (0..q.cells.len())
+            .map(|_| {
+                (0..3 + 3 * q.first.modes.len())
+                    .map(|_| ValueEvidence::Literal)
+                    .collect()
+            })
+            .collect(),
+    })
+}
+
+/// Measure an already populated store on the caller's original prefix.
+fn proposal_limits(cas: &mut Cas, q: &Question<'_>, c: &Certificate) -> TestResult {
+    use crate::testing::work_trace::{observed, without_observation};
+    let limits = cas.limits.clone();
+    let before = snapshot(cas);
+    let mut cold = limits.clone();
+    // The first closure is staged before the second replay runs out.
+    cold.work = 800_000;
+    let mut start = Budget::new(cold)?;
+    start.work(17, AT)?;
+    limited(
+        cas.isolate_sinusoid(q, bounded(q, c)?, &mut start),
+        super::BudgetKind::Work,
+    );
+    assert_eq!(snapshot(cas), before);
+    assert!(start.usage().work > 700_000);
+    let mut run = |budget: &mut Budget| -> TestResult {
+        budget.work(17, AT)?;
+        cas.isolate_sinusoid(q, bounded(q, c)?, budget)?;
+        Ok(())
+    };
+    let mut warm = Budget::new(limits.clone())?;
+    run(&mut warm)?;
+    let mut untraced = Budget::new(limits.clone())?;
+    without_observation(|| run(&mut untraced))?;
+    let cost = untraced.usage().work;
+    let mut traced = Budget::new(limits.clone())?;
+    let (result, report) = observed(4096, || run(&mut traced));
+    result?;
+    assert!(report.complete);
+    assert_eq!(traced.usage().work, cost);
+    assert_eq!(cost, 10_475_299);
+    let mut plans = (0..3)
+        .map(|_| bounded(q, c))
+        .collect::<TestResult<Vec<_>>>()?;
+    let run = |ledger: &mut Budget| {
+        ledger.work(17, AT)?;
+        let plan = plans.pop().ok_or_else(super::invalid)?;
+        let proposal = cas.isolate_sinusoid(q, plan, ledger)?;
+        assert!(ledger.usage().work > 17);
+        if let Some(reason) = proposal.exhausted {
+            return Err(reason);
+        }
+        assert!(proposal.certificate.complete);
+        Ok(())
+    };
+    adjacent(&limits, run, cost, None, 1_382_370, None)?;
+    search_stops(cas, q, c, cost)?;
+    Ok(())
+}
+
+/// Distinguish retained evidence limits from exhausted execution.
+fn search_stops(cas: &mut Cas, q: &Question<'_>, c: &Certificate, cost: u64) -> TestResult {
+    let limits = cas.limits.clone();
+    let mut b = Budget::new(limits.clone())?;
+    let mut disabled = bounded(q, c)?;
+    disabled.evidence = 0;
+    let pending = cas.isolate_sinusoid(q, disabled, &mut b)?;
+    assert!(pending.exhausted.is_none());
+    assert!(!pending.certificate.complete);
+    assert_eq!(pending.certificate.nodes.len(), 1);
+    let bytes = cas.encode_sinusoid_isolation(q, &pending.certificate, &mut b)?;
+    cas.replay_sinusoid_isolation(q, &bytes, &mut b)?;
+    let cells = std::array::from_fn::<_, 2, _>(|_| Cell {
+        bounds: Vec::new(),
+        point: None,
+    });
+    let pair = Question {
+        first: Derivative {
+            context: q.first.context,
+            ..q.first
+        },
+        window: q.window.clone(),
+        tau: q.tau.clone(),
+        epsilon: q.epsilon.clone(),
+        cells: &cells,
+        ..*q
+    };
+    let mixed = cas.isolate_sinusoid(&pair, bounded(&pair, c)?, &mut b)?;
+    assert!(!mixed.certificate.complete);
+    assert!(mixed.exhausted.is_none());
+    let [first, second] = mixed.certificate.nodes.as_slice() else {
+        return Err("missing cell".into());
+    };
+    assert!(
+        matches!(&first.status, Status::Terminal(x) if matches!(x.as_ref(), Leaf::Isolated(..)))
+    );
+    assert!(
+        matches!(&second.status, Status::Terminal(x) if matches!(x.as_ref(), Leaf::Unresolved(0,None)))
+    );
+    let bytes = cas.encode_sinusoid_isolation(&pair, &mixed.certificate, &mut b)?;
+    cas.replay_sinusoid_isolation(&pair, &bytes, &mut b)?;
+    let mut retry = bounded(q, c)?;
+    retry.attempts = 2;
+    let mut coarse = retry.schedule[0].clone();
+    coarse.radius = Rational::zero();
+    retry.schedule.insert(0, coarse);
+    let mut once = bounded(q, c)?;
+    once.schedule[0] = retry.schedule[0].clone();
+    assert!(!cas.isolate_sinusoid(q, once, &mut b)?.certificate.complete);
+    let mut scarce = bounded(q, c)?;
+    scarce.evidence = 1;
+    scarce.attempts = 2;
+    scarce.schedule.push(scarce.schedule[0].clone());
+    let shortage = cas.isolate_sinusoid(q, scarce, &mut b)?;
+    assert!(
+        matches!(&shortage.certificate.nodes[0].status, Status::Terminal(x) if matches!(x.as_ref(), Leaf::Unresolved(1,None)))
+    );
+    let finished = cas.isolate_sinusoid(q, retry, &mut b)?;
+    assert!(finished.certificate.complete);
+    let mut low = limits.clone();
+    low.output_bytes = 1;
+    limited(
+        cas.encode_sinusoid_isolation(q, &finished.certificate, &mut Budget::new(low)?),
+        super::BudgetKind::OutputBytes,
+    );
+    let wire = cas.encode_sinusoid_isolation(q, &finished.certificate, &mut b)?;
+    cas.replay_sinusoid_isolation(q, &wire, &mut b)?;
+    let mut short = limits;
+    short.work = cost - 1;
+    let mut ledger = Budget::new(short)?;
+    ledger.work(17, AT)?;
+    let interrupted = cas.isolate_sinusoid(q, bounded(q, c)?, &mut ledger)?;
+    limited::<()>(
+        Err(interrupted.exhausted.ok_or("missing stop")?),
+        super::BudgetKind::Work,
+    );
+    assert!(!interrupted.certificate.complete);
+    let frame = cas.encode_sinusoid_isolation(q, &interrupted.certificate, &mut b)?;
+    cas.replay_sinusoid_isolation(q, &frame, &mut b)?;
+    Ok(())
+}
+
+/// Repeated pending rows have a larger decoded owner than their compact frame.
+fn dense(cas: &Cas, q: &Question<'_>, c: &mut Certificate, b: &mut Budget) -> TestResult {
+    let saved = std::mem::take(&mut c.nodes);
+    c.nodes = (0..255)
+        .map(|_| Node {
+            parent: None,
+            depth: 0,
+            window: q.window.clone(),
+            status: Status::Terminal(Box::new(Leaf::Unresolved(0, None))),
+        })
+        .collect();
+    let wire = cas.encode_sinusoid_isolation(q, c, b)?;
+    let n = u64::try_from(wire.len())?;
+    let (_, retained) = super::decode::read(cas, q, &wire, b)?;
+    assert!(retained > n);
+    let run = |ledger: &mut Budget| {
+        ledger.work(17, AT)?;
+        cas.decode_sinusoid_isolation(q, &wire, ledger).map(drop)
+    };
+    let mut baseline = Budget::new(cas.limits.clone())?;
+    run(&mut baseline)?;
+    let cost = baseline.usage().work;
+    assert_eq!((n, retained, cost), (99_038, 469_164, 1_398_606));
+    let high = 702_162;
+    adjacent(&cas.limits, run, cost, Some(n), high, Some(n))?;
+    c.nodes = saved;
+    Ok(())
+}
+
+/// Check directions independently of proposed brackets.
+fn verify_period(result: &Certificate, predicate: Predicate, ledger: &mut Budget) -> TestResult {
+    let mut counts = [0; 4];
+    for node in &result.nodes {
+        let Status::Terminal(leaf) = &node.status else {
+            continue;
+        };
+        match leaf.as_ref() {
+            Leaf::Isolated(_, action) => {
+                let rising = node.window.lower.a.compare(&value("3")?, ledger)?.is_gt();
+                let bracket = crossing(rising)?;
+                assert!(
+                    !node
+                        .window
+                        .lower
+                        .a
+                        .compare(&bracket.lower.a, ledger)?
+                        .is_lt()
+                );
+                assert!(
+                    !node
+                        .window
+                        .upper
+                        .a
+                        .compare(&bracket.upper.a, ledger)?
+                        .is_gt()
+                );
+                let requested = if rising {
+                    Predicate::Rising
+                } else {
+                    Predicate::Falling
+                };
+                assert_eq!(
+                    *action == Disposition::Emit,
+                    predicate == Predicate::Level || predicate == requested
+                );
+                counts[usize::from(rising)] += 1;
+            }
+            Leaf::Endpoint(right, _, super::Anchor::Quadratic(_, _), recipe, action) => {
+                assert!(recipe.claimed.upper().is_negative());
+                assert_eq!(*right, *action == Disposition::Excluded);
+                if !right {
+                    assert_eq!(
+                        *action == Disposition::Emit,
+                        matches!(predicate, Predicate::Level | Predicate::Touch)
+                    );
+                }
+                counts[2 + usize::from(*right)] += 1;
+            }
+            Leaf::RootFree(_) => {}
+            _ => return Err("unclassified period".into()),
+        }
+    }
+    assert_eq!(counts, [1; 4]);
+    Ok(())
+}
+
 /// Independent graph endpoints and erased inputs for mutations.
 struct Example {
     /// Scalar zero.
@@ -25,6 +701,16 @@ struct Example {
 
 /// Construct coefficients independently of the proposal code.
 fn endpoints(cas: &mut Cas, header: &crate::Handle, order: Order) -> TestResult<Example> {
+    signal_terms(Signal::Pair, cas, header, order)
+}
+
+/// Preserve ordered erased coefficients and literal zero frequencies.
+fn signal_terms(
+    signal: Signal,
+    cas: &mut Cas,
+    header: &crate::Handle,
+    order: Order,
+) -> TestResult<Example> {
     let mut node = |op, args: &[crate::Handle]| term(cas, header, op, args);
     let time = node(Operator::Free("x".into()), &[])?;
     let mut number = |n: &str| {
@@ -36,13 +722,26 @@ fn endpoints(cas: &mut Cas, header: &crate::Handle, order: Order) -> TestResult<
     let zero = number("0")?;
     let one = number("1")?;
     let two = number("2")?;
-    let rates = [one.clone(), two];
-    let modes = rates
+    let nil = &zero;
+    let unit = &one;
+    let minus_one = if signal == Signal::Cancellation {
+        number("-1")?
+    } else {
+        zero.clone()
+    };
+    let rows = match signal {
+        Signal::Pair => [(unit, unit, nil), (&two, unit, nil)],
+        Signal::Inflection => [(unit, nil, &two), (&two, nil, unit)],
+        Signal::Cancellation => [(unit, unit, nil), (unit, &minus_one, nil)],
+        Signal::Zero => [(nil, nil, nil), (nil, nil, nil)],
+        Signal::Single => [(unit, unit, nil), (&two, nil, nil)],
+    };
+    let modes = rows
         .into_iter()
-        .map(|rate| Mode {
-            rate,
-            cosine: one.clone(),
-            sine: zero.clone(),
+        .map(|(rate, cosine, sine)| Mode {
+            rate: rate.clone(),
+            cosine: cosine.clone(),
+            sine: sine.clone(),
         })
         .collect::<Vec<_>>();
     let delta = node(Operator::Sub, &[time.clone(), zero.clone()])?;
@@ -53,8 +752,8 @@ fn endpoints(cas: &mut Cas, header: &crate::Handle, order: Order) -> TestResult<
         let phase = node(Operator::Mul, &[a.clone(), delta.clone()])?;
         let cos = node(Operator::Cosine, std::slice::from_ref(&phase))?;
         let sin = node(Operator::Sine, &[phase])?;
-        let ac = node(Operator::Mul, &[a.clone(), one.clone()])?;
-        let az = node(Operator::Mul, &[a.clone(), zero.clone()])?;
+        let ac = node(Operator::Mul, &[a.clone(), mode.cosine.clone()])?;
+        let az = node(Operator::Mul, &[a.clone(), mode.sine.clone()])?;
         let minus = node(Operator::Neg, &[ac])?;
         let (c, s) = if order == Order::First {
             (az, minus)
@@ -64,7 +763,7 @@ fn endpoints(cas: &mut Cas, header: &crate::Handle, order: Order) -> TestResult<
             (c, node(Operator::Neg, &[product])?)
         };
         for (sum, left, right) in [
-            (&mut source, one.clone(), zero.clone()),
+            (&mut source, mode.cosine.clone(), mode.sine.clone()),
             (&mut target, c, s),
         ] {
             let first = node(Operator::Mul, &[left, cos.clone()])?;
@@ -229,6 +928,9 @@ fn sinusoid_isolation_replay() -> TestResult {
         mismatch(super::checker::membership(&cas, &q, &cells[0], &mut budget));
         q.first.context = root;
         controls(&mut cas, &mut q, &mut forest, &bytes, fresh)?;
+        if !fresh {
+            dense(&cas, &q, &mut forest, &mut budget)?;
+        }
         refused_coordinates(&mut cas, &q)?;
         if !fresh {
             forest.complete = true;
@@ -523,9 +1225,9 @@ fn boundaries(
         let mut baseline = Budget::new(cas.limits.clone())?;
         run(&mut baseline)?;
         let cost = baseline.usage().work;
-        let (expected, high) = [(251_468, 83_432), (761_952, 217_392), (334_906, 217_392)][action];
+        let (expected, high) = [(251_468, 83_432), (761_952, 298_140), (334_906, 217_392)][action];
         assert_eq!(cost, expected);
-        adjacent(cas, run, cost, n, high, n)?;
+        adjacent(&cas.limits, run, cost, Some(n), high, Some(n))?;
     }
     let mut wrong_version = bytes.to_vec();
     wrong_version[7] = b'9';
@@ -923,14 +1625,16 @@ fn limited<T>(result: Result<T, super::Fault>, target: super::BudgetKind) {
 
 /// Change a single typed resource with all other measured ceilings fixed.
 fn adjacent(
-    cas: &Cas,
-    run: impl Fn(&mut Budget) -> Result<(), super::Fault>,
+    limits: &crate::budget::Limits,
+    mut run: impl FnMut(&mut Budget) -> Result<(), super::Fault>,
     cost: u64,
-    n: u64,
+    witness_limit: Option<u64>,
     high: u64,
-    output: u64,
+    output_limit: Option<u64>,
 ) -> TestResult {
     use super::BudgetKind::{OutputBytes, StagedPayloadBytes, WitnessBytes, Work};
+    let n = witness_limit.unwrap_or(limits.witness_bytes);
+    let output = output_limit.unwrap_or(limits.output_bytes);
     for (work, witness, stage, published, refusal) in [
         (cost, n, high, output, None),
         (cost - 1, n, high, output, Some(Work)),
@@ -938,14 +1642,23 @@ fn adjacent(
         (cost, n, high - 1, output, Some(StagedPayloadBytes)),
         (cost, n, high, output - 1, Some(OutputBytes)),
     ] {
-        let mut policy = cas.limits.clone();
+        let mut policy = limits.clone();
         policy.work = work;
         policy.witness_bytes = witness;
         policy.staged_payload_bytes = stage;
         policy.output_bytes = published;
         let mut budget = Budget::new(policy)?;
+        if (witness_limit.is_none() && refusal == Some(WitnessBytes))
+            || (output_limit.is_none() && refusal == Some(OutputBytes))
+        {
+            continue;
+        }
         let result = run(&mut budget);
         if let Some(kind) = refusal {
+            assert!(
+                result.is_err(),
+                "unexpected success at {kind:?} for {work}, {witness}, {stage}, {published}"
+            );
             limited(result, kind);
         } else {
             result?;
@@ -1025,6 +1738,7 @@ fn cell_header(
     Ok((header, context, n))
 }
 
+/// ´test:unit:sinusoid-isolation-level-cell´
 /// A box level changes only the original level and its ordered witness slots.
 #[test]
 fn sinusoid_isolation_level_cell() -> TestResult {
@@ -1092,6 +1806,7 @@ fn sinusoid_isolation_level_cell() -> TestResult {
     };
     level_proof(&mut cas, &q, &mut forest, &mut budget)?;
     cell_controls(&mut cas, &q, &forest, n, &mut budget)?;
+    varying_level(&mut cas, &q, &forest, &mut budget)?;
     Ok(())
 }
 
@@ -1144,6 +1859,46 @@ fn cell_controls(
     mismatch(admit(&bad, b));
     bad.point = None;
     mismatch(super::checker::membership(cas, q, &bad, b));
+    Ok(())
+}
+
+/// The retained levels include both signs, hence different contact events.
+fn varying_level(cas: &mut Cas, q: &Question<'_>, c: &Certificate, b: &mut Budget) -> TestResult {
+    let ValueEvidence::OriginalEnclosure(policy, proof) = &c.parameters[0][2] else {
+        return Err("missing level evidence".into());
+    };
+    let mut plan = bounded(q, c)?;
+    let base_bytes = plan.admission(q, b)?;
+    plan.parameters[0][2] = ValueEvidence::OriginalEnclosure(*policy, proof.clone());
+    let owner = size_of::<crate::enclosure::EnclosureCertificate>() as u64;
+    let backing = crate::enclosure::certificate_bytes(proof);
+    assert_eq!(plan.admission(q, b)?, base_bytes + owner + backing);
+    let request = Question {
+        first: Derivative {
+            context: q.first.context,
+            ..q.first
+        },
+        window: Window {
+            lower: face("3")?,
+            upper: face("33/10")?,
+            owned: [true, true],
+        },
+        tau: q.tau.clone(),
+        epsilon: q.epsilon.clone(),
+        predicate: Predicate::Touch,
+        ..*q
+    };
+    let forest = cas.isolate_sinusoid(&request, plan, b)?.certificate;
+    assert!(!forest.complete);
+    let frame = cas.encode_sinusoid_isolation(&request, &forest, b)?;
+    cas.replay_sinusoid_isolation(&request, &frame, b)?;
+    let missing = Question {
+        quantifier: Quantifier::Existential,
+        ..request
+    };
+    let mut incomplete = bounded(&missing, c)?;
+    incomplete.parameters[0][2] = ValueEvidence::OriginalEnclosure(*policy, proof.clone());
+    mismatch(cas.isolate_sinusoid(&missing, incomplete, b));
     Ok(())
 }
 

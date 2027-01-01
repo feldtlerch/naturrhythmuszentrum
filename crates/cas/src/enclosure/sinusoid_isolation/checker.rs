@@ -9,7 +9,7 @@ use super::{
 use std::cmp::Ordering;
 
 /// Exact containment or conservative rational separation.
-fn before(x: &Face, y: &Face, pi: &Interval, b: &mut Budget) -> Result<bool, Fault> {
+pub(super) fn before(x: &Face, y: &Face, pi: &Interval, b: &mut Budget) -> Result<bool, Fault> {
     let a = x.a.sub(&y.a, b)?;
     let delta = x.b.sub(&y.b, b)?;
     let endpoint = if delta.is_negative() {
@@ -21,21 +21,21 @@ fn before(x: &Face, y: &Face, pi: &Interval, b: &mut Budget) -> Result<bool, Fau
 }
 
 /// Enclose the exact face with its original sign.
-fn at(f: &Face, pi: &Interval, b: &mut Budget) -> Result<Interval, Fault> {
+pub(super) fn at(f: &Face, pi: &Interval, b: &mut Budget) -> Result<Interval, Fault> {
     let x = Interval::singleton(&f.a, b)?;
     let y = Interval::singleton(&f.b, b)?;
     x.add(&y.mul(pi, GRID, b)?, GRID, b)
 }
 
 /// Keep ownership out of numerical closures.
-fn hull(w: &Window, pi: &Interval, b: &mut Budget) -> Result<Interval, Fault> {
+pub(super) fn hull(w: &Window, pi: &Interval, b: &mut Budget) -> Result<Interval, Fault> {
     let left = at(&w.lower, pi, b)?;
     let right = at(&w.upper, pi, b)?;
     Interval::new(left.lower().clone(), right.upper().clone(), b)
 }
 
 /// Every request and every node uses this same checked ordering.
-fn valid(w: &Window, pi: &Interval, b: &mut Budget) -> Result<(), Fault> {
+pub(super) fn valid(w: &Window, pi: &Interval, b: &mut Budget) -> Result<(), Fault> {
     if w.lower == w.upper {
         if w.owned != [true, true] {
             return Err(invalid());
@@ -84,7 +84,7 @@ fn split(
 }
 
 /// Derive emission from the established sign instead of trusting a proposed flag.
-fn disposition(
+pub(super) fn disposition(
     q: &Question<'_>,
     owned: bool,
     sign: i8,
@@ -135,7 +135,7 @@ fn expression(cas: &mut Cas, q: &Question<'_>, f: &Face, b: &mut Budget) -> Resu
 }
 
 /// Only a closed, exactly substituted defined-and-equal proof counts.
-fn equality(
+pub(super) fn equality(
     cas: &mut Cas,
     q: &Question<'_>,
     face: &Face,
@@ -419,7 +419,7 @@ pub(super) fn membership(
 }
 
 /// Reconstruct the ordered coefficient inventory once per cell.
-fn constants(
+pub(super) fn constants(
     cas: &mut Cas,
     q: &Question<'_>,
     c: &Certificate,
@@ -466,15 +466,6 @@ pub(super) fn run(
     b: &mut Budget,
 ) -> Result<(), Fault> {
     b.work(1, AT)?;
-    if q.first.order != Order::First
-        || q.tau.is_negative()
-        || q.tau.is_zero()
-        || q.epsilon.is_negative()
-        || q.epsilon.is_zero()
-        || q.versions.is_empty()
-    {
-        return Err(invalid());
-    }
     let count = size(c.nodes.len(), AT)?;
     let roots = size(q.cells.len(), AT)?;
     let entries = size(q.first.modes.len(), AT)?
@@ -490,22 +481,42 @@ pub(super) fn run(
         );
     b.check(BudgetKind::StagedPayloadBytes, bytes, AT)?;
     b.with_retained_payload(bytes, AT, |b| {
-        c.pi.check(b)?;
-        let pi = Interval::new(c.pi.lower.clone(), c.pi.upper.clone(), b)?;
-        valid(&q.window, &pi, b)?;
-        let second = Derivative {
-            order: Order::Second,
-            target: q.second,
-            ..q.first
-        };
-        for (question, proof) in [&q.first, &second].into_iter().zip(&c.derivatives) {
-            let handle = cas.replay_sinusoid_derivative(question, proof, b)?;
-            cas.sinusoid_derivative_claim(&handle, question, b)?;
-        }
+        let pi = premises(cas, q, c, b)?;
         tails(c, b)?;
         let scopes = constants(cas, q, c, b)?;
         forest(cas, q, c, &pi, &scopes, b)
     })
+}
+
+/// Validate shared scalar inputs independently of the subdivision.
+pub(super) fn premises(
+    cas: &mut Cas,
+    q: &Question<'_>,
+    c: &Certificate,
+    b: &mut Budget,
+) -> Result<Interval, Fault> {
+    if q.first.order != Order::First
+        || q.tau.is_negative()
+        || q.tau.is_zero()
+        || q.epsilon.is_negative()
+        || q.epsilon.is_zero()
+        || q.versions.is_empty()
+    {
+        return Err(invalid());
+    }
+    c.pi.check(b)?;
+    let pi = Interval::new(c.pi.lower.clone(), c.pi.upper.clone(), b)?;
+    valid(&q.window, &pi, b)?;
+    let second = Derivative {
+        order: Order::Second,
+        target: q.second,
+        ..q.first
+    };
+    for (question, proof) in [&q.first, &second].into_iter().zip(&c.derivatives) {
+        let handle = cas.replay_sinusoid_derivative(question, proof, b)?;
+        cas.sinusoid_derivative_claim(&handle, question, b)?;
+    }
+    Ok(pi)
 }
 
 /// Compare original theorem data in encounter order, preserving each phase check.

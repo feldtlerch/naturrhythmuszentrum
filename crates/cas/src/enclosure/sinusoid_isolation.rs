@@ -4,7 +4,10 @@
 mod anchors;
 mod checker;
 mod decode;
+mod producer;
 mod range;
+
+pub use producer::{IsolationPlan, IsolationProposal, SuppliedAnchor};
 #[cfg(test)]
 mod tests;
 mod wire;
@@ -124,7 +127,7 @@ pub enum ValueEvidence {
 }
 
 /// Untrusted circular bounds in source order.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum Reduction {
     /// Entire circular range.
     Full,
